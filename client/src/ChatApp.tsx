@@ -87,10 +87,9 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const [model, setModel] = useState<ModelHeader | undefined>(undefined);
   const [modelNotice, setModelNotice] = useState('');
   // The Settings dialog: open at the top, or at the model controls (the sidebar's Change).
-  const [settingsOpen, setSettingsOpen] = useState<false | 'top' | 'model'>(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   // An admin's pause on every model call (X-Hearth-Paused on every answer): when it ends, or null.
   const [pausedUntil, setPausedUntil] = useState<string | null>(null);
-  const [revealChange, setRevealChange] = useState(false);
   // The open chat's context use, reported by ConversationView.
   const [context, setContext] = useState<ContextUse | null>(null);
   // When the open chat ran, from its first and last message (reported by ConversationView).
@@ -365,28 +364,11 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           </ul>
         </nav>
         {model && (
-          // The whole name shows; an admin's Change appears over its end on hover (or keyboard focus),
-          // and on a touch screen a tap on the line reveals it.
-          <div
-            className={`sidebar-model${me.isAdmin ? ' admin' : ''}${revealChange ? ' revealed' : ''}`}
-            onClick={me.isAdmin ? () => setRevealChange((r) => !r) : undefined}
-          >
+          // Which model answers, for everyone, highlighted when an admin has switched it (Settings).
+          <div className="sidebar-model">
             <span className="muted model-label" title={`${model.model}: ${model.isDefault ? 'the default model' : 'switched by an admin'}`}>
               Model: <span className={model.isDefault ? undefined : 'switched'}>{model.model}</span>
             </span>
-            {me.isAdmin && (
-              <button
-                type="button"
-                className="link change"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRevealChange(false);
-                  setSettingsOpen('model');
-                }}
-              >
-                Change
-              </button>
-            )}
           </div>
         )}
         <div className="sidebar-foot">
@@ -429,14 +411,15 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             {!showMemories && privateChat === null && active && <span className="chat-number">· chat {active.id}</span>}
             {!showMemories && spanText && <span className="chat-span">({spanText})</span>}
           </span>
-          <button type="button" className="icon settings-toggle" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen('top')}>
-            <GearIcon />
-          </button>
           {!showMemories && privateChat === null && context && <ContextMeter context={context} />}
           {/* Shown only when hearth runs as a Home Screen app (no browser toolbar, so no reload); the
               name at the top of the chat list reloads too. */}
           <button type="button" className="icon reload" aria-label="Reload hearth" title="Reload" onClick={() => location.reload()}>
             ↻
+          </button>
+          {/* At the far right, where it never moves: the meter comes and goes with the page. */}
+          <button type="button" className="icon settings-toggle" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen(true)}>
+            <GearIcon />
           </button>
         </header>
         {error && (
@@ -476,7 +459,6 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             isAdmin={!!me.isAdmin}
             settings={settings}
             onSettings={saveSettings}
-            focus={settingsOpen === 'model' ? 'model' : undefined}
             pausedUntil={pausedUntil}
             onPause={(pause) => setPausedUntil(pause?.until ?? null)}
             onClose={() => setSettingsOpen(false)}

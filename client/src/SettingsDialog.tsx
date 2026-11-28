@@ -14,17 +14,14 @@ type Props = {
   isAdmin: boolean;
   settings: UserSettings;
   onSettings: (patch: { showTimes: boolean }) => Promise<void>;
-  /** Opened from the sidebar's Change: scrolled to the model controls. */
-  focus?: 'model';
   onClose: () => void;
   pausedUntil: string | null;
   onPause: (pause: ModelPause | null) => void;
   onSwitched: (active: ActiveModel) => void;
 };
 
-export function SettingsDialog({ assistant, isAdmin, settings, onSettings, focus, onClose, pausedUntil, onPause, onSwitched }: Props) {
+export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onClose, pausedUntil, onPause, onSwitched }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const modelSection = useRef<HTMLElement>(null);
   // A tap or click on the dimmed backdrop closes it, as Escape does: a modal dialog reports those as
   // clicks on itself, outside its box. Only when the press started out there too, so a text selection
   // dragged past the edge doesn't close it.
@@ -35,11 +32,7 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, focus
   };
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    dialog.current?.showModal();
-    // After the dialog has focused its first field (which scrolls to the top), not before.
-    if (focus === 'model') requestAnimationFrame(() => modelSection.current?.scrollIntoView({ block: 'start' }));
-  }, [focus]);
+  useEffect(() => dialog.current?.showModal(), []);
 
   const failed = (fallback: string) => (err: unknown) => setError(err instanceof ApiError ? err.message : fallback);
 
@@ -77,15 +70,9 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, focus
         </section>
       )}
       {isAdmin && (
-        <section className="settings-section" ref={modelSection} aria-labelledby="settings-admin">
+        <section className="settings-section" aria-labelledby="settings-admin">
           <h3 id="settings-admin">For everyone (admin)</h3>
-          <ModelControls
-            pausedUntil={pausedUntil}
-            onPause={onPause}
-            onSwitched={onSwitched}
-            // The list arrives after the dialog opens; only then is there room to bring the controls to the top.
-            onLoaded={focus === 'model' ? () => requestAnimationFrame(() => modelSection.current?.scrollIntoView({ block: 'start' })) : undefined}
-          />
+          <ModelControls pausedUntil={pausedUntil} onPause={onPause} onSwitched={onSwitched} />
         </section>
       )}
       <div className="dialog-actions">

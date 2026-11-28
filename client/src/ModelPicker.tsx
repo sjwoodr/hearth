@@ -23,25 +23,17 @@ export function ModelControls({
   onSwitched,
   pausedUntil,
   onPause,
-  onLoaded,
 }: {
   onSwitched: (active: ActiveModel) => void;
   pausedUntil: string | null;
   onPause: (pause: ModelPause | null) => void;
-  /** Once the model list has loaded (or failed to). */
-  onLoaded?: () => void;
 }) {
   const [data, setData] = useState<{ active: ActiveModel; models: ModelInfo[]; pause: ModelPause | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    api
-      .models()
-      .then(setData, (err) => setError(err instanceof Error ? err.message : String(err)))
-      .finally(() => onLoaded?.());
-    // Once, when the controls appear.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    api.models().then(setData, (err) => setError(err instanceof Error ? err.message : String(err)));
   }, []);
 
   async function setPause(run: () => Promise<{ pause: ModelPause | null }>) {

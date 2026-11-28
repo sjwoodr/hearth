@@ -133,22 +133,21 @@ button.icon:hover, button.link:hover { color: var(--accent); }
 /* Title, chat number, when it ran. On a narrow screen the span gives way first, then the title; the
    number never does, so it's always readable. The span's zero basis is what orders it: it only gets
    the room left after the title and number (shrink weights alone still nicked a short title). */
-.chat-title { display: flex; align-items: baseline; gap: 0.35em; min-width: 0; overflow: hidden; font-weight: 600; white-space: nowrap; }
+/* Its margin pushes what follows (context meter, reload, Settings) to the right edge. */
+.chat-title { display: flex; align-items: baseline; gap: 0.35em; min-width: 0; overflow: hidden; font-weight: 600; white-space: nowrap; margin-right: auto; }
 .chat-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chat-number { flex: none; font-weight: 400; color: var(--muted); }
 /* Plain weight, so the title still leads. */
 .chat-span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--muted); }
 .menu-toggle { display: none; }
 /* Reload: only as a Home Screen app, where there's no browser toolbar (CSS display-mode). */
-.reload { display: none; margin-left: auto; padding: 0.2rem 0.5rem; font-size: 1.3rem; line-height: 1; color: var(--muted); }
+.reload { display: none; padding: 0.2rem 0.5rem; font-size: 1.3rem; line-height: 1; color: var(--muted); }
 @media (display-mode: standalone) { .reload { display: inline-block; } }
 /* The chat's context use, at the right of the title bar; the detail shows on hover or tap. */
-.context-meter { position: relative; margin-left: auto; flex: none; padding: 0.15rem 0.45rem; border: 1px solid var(--border); border-radius: 999px; background: none; color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; cursor: help; }
-.context-meter + .reload { margin-left: 0; }
-/* Settings, everyone's: the gear sits left of the context meter and takes the push to the right. */
-.settings-toggle { margin-left: auto; display: inline-flex; align-items: center; padding: 0.25rem 0.35rem; color: var(--muted); }
+.context-meter { position: relative; flex: none; padding: 0.15rem 0.45rem; border: 1px solid var(--border); border-radius: 999px; background: none; color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; cursor: help; }
+/* Settings, everyone's: the gear at the far right of the title bar. */
+.settings-toggle { flex: none; display: inline-flex; align-items: center; padding: 0.25rem 0.35rem; color: var(--muted); }
 .settings-toggle:hover { color: var(--text); }
-.settings-toggle + .context-meter, .settings-toggle + .reload { margin-left: 0; }
 .context-meter.near { color: var(--warning); border-color: currentColor; }
 .context-detail { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; width: max-content; max-width: min(260px, calc(100vw - 32px)); padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.85rem; text-align: left; white-space: normal; box-shadow: 0 4px 12px rgb(0 0 0 / 0.15); }
 .context-meter:hover .context-detail, .context-meter.open .context-detail { display: block; }
@@ -468,23 +467,12 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
   .sidebar { transition: none; }
 }
 
-/* The model in use (an admin can switch it for everyone) and the admin's picker. */
+/* The model in use, for everyone (an admin switches it in Settings). */
 .sidebar-model {
   position: relative; padding: 0.5rem 16px 0; font-size: 0.85rem; border-top: 1px solid var(--border);
 }
 /* The full name, wrapping if it must: nothing is cut off. */
 .sidebar-model .model-label { display: block; overflow-wrap: anywhere; }
-.sidebar-model.admin { cursor: pointer; }
-/* Change sits over the end of the line, hidden until hover, keyboard focus or a tap reveals it. */
-.sidebar-model .change {
-  position: absolute; right: 8px; bottom: -0.15rem; padding-left: 1.5rem; opacity: 0; pointer-events: none;
-  background: linear-gradient(to right, transparent, var(--surface) 1.25rem);
-  transition: opacity 0.12s;
-}
-.sidebar-model.revealed .change, .sidebar-model:focus-within .change { opacity: 1; pointer-events: auto; }
-@media (hover: hover) {
-  .sidebar-model:hover .change { opacity: 1; pointer-events: auto; }
-}
 .sidebar-model .switched { color: var(--accent); font-weight: 600; }
 .sidebar-model + .sidebar-foot { border-top: none; }
 .notice { margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;

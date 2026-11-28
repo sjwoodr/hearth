@@ -745,10 +745,12 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   "too much like reading a book", so try Pocket TTS on live messages; a settings page for everyone with admin
   controls inside; a speed knob 0.5×-1.5×, then one per language, as he wants English at 1-1.25× and French
   at 0.75×; a debug switch for times on every message). **Settings** is a
-  dialog behind a gear left of the context meter (`client/src/SettingsDialog.tsx`): Reading aloud (voices,
+  dialog behind a gear at the far right of the title bar, after the context meter and the app's reload, so it
+  never moves as the meter comes and goes (`client/src/SettingsDialog.tsx`; it started left of the meter): Reading aloud (voices,
   moved off the Memories page, and the speed) for everyone; Debug (show times, `users.show_times`) and For
-  everyone (pause and model switch, `ModelControls`, which was the model dialog; the sidebar's Change opens
-  Settings there) for admins. Per-user, not admin: the engine is chosen through the voice, per language, so
+  everyone (pause and model switch, `ModelControls`, which was the model dialog) for admins. The sidebar's model
+  line is plain text for everyone (owner's call: its admin-only Change was a second way in, fiddly on a phone).
+   Per-user, not admin: the engine is chosen through the voice, per language, so
   Eve in English can sit beside LFM3-Omni's French, which the owner understands better than Pocket TTS's
   (`tts-alternatives` look, same day). **Pocket TTS** (`server/pocket-tts.ts`): voice ids `pocket:<name>`
   beside the speech model's; one `pocket-tts serve` per language (HEARTH_POCKET_TTS_ENGLISH_URL, _FRENCH_URL);
@@ -768,8 +770,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   Tested on tones and a harmonic "voice" (length, pitch within 3%, loudness within 10%, same output however
   the stream is cut). Checked in WebKit and Chromium at phone width, light and dark, against the real local
   servers and Ollama: sections by role, both engines' voices grouped, samples through Pocket TTS, choices
-  kept across a reload, times shown, Change landing on the model controls (it first landed at the bottom:
-  the list loads after the dialog opens, so it scrolls again then). Mutation-checked (21 sabotages, all
+  kept across a reload, times shown. Mutation-checked (21 sabotages, all
   caught after two tests were tightened). Not measured: how the stretch sounds to the owner at 0.5×.
   **A speed per language** (same night): `users.english_speech_rate`, `french_speech_rate` (migration 025,
   each from 024's one `speech_rate`, now unread); `PUT /settings` takes `speechRates` (some languages) and

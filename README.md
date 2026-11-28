@@ -302,7 +302,7 @@ In an English sentence, quoted French (*« je suis allé »*, *“je suis prêt�
 phrase of two words or more (*the **passé composé***) are read in the French voice, each a short request
 of its own, so there's a brief pause on either side of the quote. Hear in the popup reads what you
 selected in its own language and uses the French voice when it can't tell (a single word). Each user picks
-both in **Settings** (the gear at the top right, beside the context meter), with a sample of each; the
+both in **Settings** (the gear at the top right, right of the context meter), with a sample of each; the
 defaults are `HEARTH_SPEECH_VOICE_ENGLISH` (`female-american-english`) and `HEARTH_SPEECH_VOICE_FRENCH`
 (`female-french`). Each list holds Pocket TTS's voices (below) when it runs, then every voice the speech
 model has (39 for LFM3-Omni: female and male for 19 languages, plus its own, which is American English), so
@@ -522,8 +522,8 @@ from private content.
 above). An admin also sees **Debug** (show the time on every message, theirs and the assistant's; only for
 them) and **For everyone**: the pause and the model switch below.
 
-**Switching the model (admins).** The sidebar shows the model in use; an admin's **Change** opens Settings
-at the list of every chat model Ollama has pulled (embedding models are left out), with its size and what
+**Switching the model (admins).** The sidebar shows everyone the model in use (highlighted when it isn't the
+default). An admin switches it in Settings, from the list of every chat model Ollama has pulled (embedding models are left out), with its size and what
 it can do: photos (`vision`), Think (`thinking`) and web search (`tools`). A switch is for everyone,
 because one model fits in memory: it's stored in the `settings` table, so the api and the worker pick
 it up within seconds, and chat, thinking, titles, image descriptions and summaries all use it. What
