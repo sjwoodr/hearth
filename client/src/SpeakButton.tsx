@@ -17,20 +17,25 @@ const StopIcon = () => (
 
 /**
  * Plays `text()` aloud in the user's voices (French sentences in the French one, the rest in the
- * English), or all of it in `language`'s; or stops it. Nothing shows when the server can't read
- * aloud. What it started stops if it goes away (another chat opened, the popup closed).
+ * English; `fallback`'s when a sentence shows neither), or all of it in `language`'s; or stops it.
+ * Nothing shows when the server can't read aloud. What it started stops if it goes away (another chat
+ * opened, the popup closed). `paragraph`: the small speaker at the end of one paragraph of a reply.
  */
 export function SpeakButton({
   id,
   text,
   label,
   language,
+  fallback,
+  paragraph = false,
   children,
 }: {
   id: string;
   text: () => string;
   label: string;
   language?: SpeechLanguage;
+  fallback?: SpeechLanguage;
+  paragraph?: boolean;
   children?: string;
 }) {
   const speech = useSpeech();
@@ -48,11 +53,11 @@ export function SpeakButton({
     <>
       <button
         type="button"
-        className={`icon speak${on ? ' on' : ''}${on && speech.waiting ? ' waiting' : ''}${children ? ' with-label' : ''}`}
+        className={`icon speak${paragraph ? ' paragraph' : ''}${on ? ' on' : ''}${on && speech.waiting ? ' waiting' : ''}${children ? ' with-label' : ''}`}
         aria-label={on ? 'Stop reading aloud' : label}
         aria-pressed={on}
         title={on ? 'Stop' : language ? `${label} (${voiceLabel(speech.chosen[language])})` : label}
-        onClick={() => toggleSpeaking(id, text(), language)}
+        onClick={() => toggleSpeaking(id, text(), { language, fallback })}
       >
         {on ? <StopIcon /> : <SpeakerIcon />}
         {children && <span>{children}</span>}

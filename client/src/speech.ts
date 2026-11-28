@@ -105,12 +105,13 @@ export function stopSpeaking(): void {
 
 /**
  * Reads `text` (speech text, see shared/speech.ts) aloud, or stops it if `key` is what's playing. Each
- * sentence goes to the voice for its language, or all of it to `language`'s. Call from a tap.
+ * sentence goes to the voice for its language (`fallback`'s when it shows none), or all of it to
+ * `language`'s. Call from a tap.
  */
-export function toggleSpeaking(key: string, text: string, language?: SpeechLanguage): void {
+export function toggleSpeaking(key: string, text: string, opts: { language?: SpeechLanguage; fallback?: SpeechLanguage } = {}): void {
   if (state.playing === key) return stopSpeaking();
   stopSpeaking();
-  const parts = speechParts(text, { language });
+  const parts = speechParts(text, opts);
   // The voices as they are now: a change while this plays applies to the next thing read.
   const voices = state.chosen;
   if (!parts.length || !voices.english || !voices.french) return;

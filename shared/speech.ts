@@ -74,6 +74,10 @@ export function speechText(markdown: string): string {
     .trim();
 }
 
+// An emphasised French phrase (two words or more) in an English sentence is quoted, so speechParts reads
+// it in the French voice; a lone word stays in the sentence's voice, rather than a request of its own.
+const emphasised = (inner: string) => (/\s/.test(inner.trim()) && speechLanguage(inner) === 'french' ? `« ${inner} »` : inner);
+
 function inline(line: string): string {
   return line
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
@@ -82,9 +86,9 @@ function inline(line: string): string {
     .replace(/https?:\/\/\S+/g, '')
     .replace(/<\/?[a-zA-Z][^>]*>/g, '')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
-    .replace(/(?<![\p{L}\p{N}*])\*(?=\S)(.+?)(?<=\S)\*(?![\p{L}\p{N}*])/gu, '$1')
-    .replace(/(?<![\p{L}\p{N}_])_(?=\S)(.+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, '$1')
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, (_m, _mark: string, inner: string) => emphasised(inner))
+    .replace(/(?<![\p{L}\p{N}*])\*(?=\S)(.+?)(?<=\S)\*(?![\p{L}\p{N}*])/gu, (_m, inner: string) => emphasised(inner))
+    .replace(/(?<![\p{L}\p{N}_])_(?=\S)(.+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, (_m, inner: string) => emphasised(inner))
     .replace(/~~(.+?)~~/g, '$1')
     // "je mange → nous mangeons": a pause, not "right arrow".
     .replace(/\s*(?:→|⇒|->|=>)\s*/g, ', ')
@@ -120,27 +124,59 @@ const ENGLISH_WORDS = new Set(
     'the and is are was were be been being i you he she it we they me him her his its our their them my ' +
     'your this that these those to of in for with from at by about into than then there here what which who ' +
     'when where why how not but if so just can could would should will do does did have has had get got ' +
-    'yes no very too also really because like more some all any one out up know think want good great say said'
+    'yes no very too also really because like more some all any one out up know think want good great say said ' +
+    // and what an English explanation of French grammar leans on, so its frame outweighs the terms it names
+    'use uses used take takes verb verbs word words means mean always most only both each every'
   ).split(' '),
 );
 // An elided article or pronoun (j'ai, l'eau, qu'il, c'est): only French writes a letter, an apostrophe
 // and then the word. English's ('s, n't, 're) come after the word.
 const ELISION = /(?<!\p{L})(?:c|j|l|d|qu|n|m|t|s)'(?=\p{L})/giu;
 const ACCENTED = /[éèêëàâçùûîïôœ]/;
+// The verbs a grammar explanation names ("The passé composé uses avoir or être…"): an English sentence
+// about French is full of them, so they count half, like an accented word, and its frame decides.
+const FRENCH_TERMS = new Set(['avoir', 'être', 'faire', 'aller']);
 
 /**
- * The language a sentence is in, by counting words only one of the two uses (accented words and
- * elisions count as French); undefined when they tie, as "Exactement !", a name or a number do.
+ * The language a sentence is in, by counting words only one of the two uses: a sentence's frame (its
+ * little words, French elisions) counts a whole sign each, the French terms an English explanation
+ * names (accented words, the verbs above) half. Undefined when they tie, as a name or a number do.
  */
 export function speechLanguage(text: string): SpeechLanguage | undefined {
   const plain = text.replace(/[\u2018\u2019\u02bc]/g, "'").toLowerCase();
   let french = plain.match(ELISION)?.length ?? 0;
   let english = 0;
   for (const word of plain.replace(ELISION, ' ').match(/\p{L}+/gu) ?? []) {
-    if (FRENCH_WORDS.has(word) || ACCENTED.test(word)) french++;
+    if (FRENCH_TERMS.has(word)) french += 0.5;
+    else if (FRENCH_WORDS.has(word)) french++;
+    else if (ACCENTED.test(word)) french += 0.5;
     else if (ENGLISH_WORDS.has(word)) english++;
   }
   return french > english ? 'french' : english > french ? 'english' : undefined;
+}
+
+// Quoted text: « … » (French's own marks, so always French), or “ … ” and "…" (French when they read so).
+const QUOTED = /«\s*([^»]*?)\s*»|“([^”]*)”|"([^"\n]*)"/g;
+const quotedFrench = (m: RegExpMatchArray) => {
+  const inner = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+  return /\p{L}/u.test(inner) && (m[1] !== undefined || speechLanguage(inner) === 'french') ? inner : undefined;
+};
+
+/** `text` without its quoted French: an English sentence's frame, what its own language is judged by. */
+const withoutQuotedFrench = (text: string) => text.replace(QUOTED, (...args) => (quotedFrench(args as unknown as RegExpMatchArray) ? ' ' : args[0]));
+
+/** An English stretch cut at its quoted French, each quote to be read in the French voice. */
+function splitQuotedFrench(text: string): SpeechPart[] {
+  const out: SpeechPart[] = [];
+  let at = 0;
+  for (const m of text.matchAll(QUOTED)) {
+    const inner = quotedFrench(m);
+    if (inner === undefined) continue;
+    out.push({ text: text.slice(at, m.index).trim(), language: 'english' }, { text: inner, language: 'french' });
+    at = m.index! + m[0].length;
+  }
+  out.push({ text: text.slice(at).trim(), language: 'english' });
+  return out;
 }
 
 const ENDS_A_THOUGHT = /[.!?…:;,»"”')\]]$/;
@@ -151,25 +187,42 @@ const SENTENCE_GAP = /(?<=[.!?…](?:\s?[»"”’')\]])*)\s+(?![»”’)\]])/u
 /**
  * Text cut into pieces for one speech request each, each in one language: whole sentences of the same
  * language packed up to `max` characters, an overlong one cut at its clauses, else words. A sentence
- * with no sign of either language takes the one before it (the first, the text's as a whole). A line
- * that ends without punctuation gets a full stop, so a list read as one piece still pauses between its
- * items. `language` reads it all in one (the word popup's French).
+ * is judged by its frame, and each side of a colon on its own ("Here's how: je suis allé…"); in an
+ * English one, quoted French (« … », or “ … ” that reads as French) is cut out and read in the French
+ * voice. A sentence with no sign of either language takes the one before it (the first, the text's as a
+ * whole, else `fallback`: English for replies, French for a word from the popup). A line that ends
+ * without punctuation gets a full stop, so a list read as one piece still pauses between its items.
+ * `language` reads it all in one.
  */
-export function speechParts(text: string, opts: { max?: number; language?: SpeechLanguage } = {}): SpeechPart[] {
+export function speechParts(
+  text: string,
+  opts: { max?: number; language?: SpeechLanguage; fallback?: SpeechLanguage } = {},
+): SpeechPart[] {
   const max = opts.max ?? SPEECH_CHUNK_CHARS;
-  let language: SpeechLanguage = opts.language ?? speechLanguage(text) ?? 'english';
+  let language: SpeechLanguage = opts.language ?? speechLanguage(text) ?? opts.fallback ?? 'english';
   const pieces: SpeechPart[] = [];
+  const add = (stretch: string, lang: SpeechLanguage) => {
+    for (const clause of splitTo(stretch, max, /(?<=[,;:])\s+/)) {
+      for (const piece of splitTo(clause, max, /\s+/, true)) {
+        // A stray "..." or closing quote has nothing to say, and alone it would be refused.
+        if (/[\p{L}\p{N}]/u.test(piece)) pieces.push({ text: piece, language: lang });
+      }
+    }
+  };
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (!/[\p{L}\p{N}]/u.test(line)) continue;
     const ended = ENDS_A_THOUGHT.test(line) ? line : `${line}.`;
     for (const sentence of ended.split(SENTENCE_GAP)) {
-      language = opts.language ?? speechLanguage(sentence) ?? language;
-      for (const clause of splitTo(sentence, max, /(?<=[,;:])\s+/)) {
-        for (const piece of splitTo(clause, max, /\s+/, true)) {
-          // A stray "..." or closing quote has nothing to say, and alone it would be refused.
-          if (/[\p{L}\p{N}]/u.test(piece)) pieces.push({ text: piece, language });
-        }
+      if (opts.language) {
+        add(sentence, opts.language);
+        continue;
+      }
+      for (const segment of sentence.split(/(?<=:)\s+/)) {
+        const frame = speechLanguage(withoutQuotedFrench(segment));
+        language = frame ?? speechLanguage(segment) ?? language;
+        if (frame === 'english') for (const part of splitQuotedFrench(segment)) add(part.text, part.language);
+        else add(segment, language);
       }
     }
   }

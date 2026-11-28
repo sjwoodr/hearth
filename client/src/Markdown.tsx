@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import Markdown, { type ExtraProps, type Options } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
+import { markSpeakBlocks, type HastNode } from '../../shared/speak-blocks.ts';
+import { speechText } from '../../shared/speech.ts';
+import { SpeakButton } from './SpeakButton.tsx';
 
 /**
  * Copies text to the clipboard. `navigator.clipboard` only exists in a secure context (HTTPS or
@@ -106,11 +109,42 @@ const replyPlugins = [remarkGfm];
 // What someone typed keeps its line breaks, as a chat should; Markdown would otherwise join single lines.
 const typedPlugins = [remarkGfm, remarkBreaks];
 
-/** A message's Markdown, rendered. `typed`: written by a person (keeps single line breaks). */
-export function MessageMarkdown({ text, typed = false }: { text: string; typed?: boolean }) {
-  const rehypePlugins = useHighlighter(text.includes('```') || text.includes('~~~'));
+/**
+ * A speaker at the end of each paragraph (shared/speak-blocks.ts): a rehype plugin marks where they go
+ * and keeps the Markdown each reads; the marker spans become speakers `${id}-p0`, `-p1`… One player
+ * plays at a time, so a paragraph's stops the whole reply's and the other way round.
+ */
+function useParagraphSpeakers(id: string | undefined, text: string) {
+  return useMemo(() => {
+    if (!id) return undefined;
+    const blocks: string[] = [];
+    const plugin = () => (tree: HastNode) => {
+      blocks.length = 0;
+      blocks.push(...markSpeakBlocks(tree, text));
+    };
+    const span = ({ node: _node, ...props }: ComponentProps<'span'> & ExtraProps) => {
+      const i = (props as Record<string, unknown>)['data-speak-block'];
+      if (i === undefined) return <span {...props} />;
+      const n = Number(i);
+      return <SpeakButton id={`${id}-p${n}`} text={() => speechText(blocks[n] ?? '')} label={`Read paragraph ${n + 1} aloud`} paragraph />;
+    };
+    return { plugin, components: { ...components, span } };
+  }, [id, text]);
+}
+
+/**
+ * A message's Markdown, rendered. `typed`: written by a person (keeps single line breaks). `speakId`: a
+ * finished reply's speaker id, for a speaker after each of its paragraphs when it has two or more.
+ */
+export function MessageMarkdown({ text, typed = false, speakId }: { text: string; typed?: boolean; speakId?: string }) {
+  const highlight = useHighlighter(text.includes('```') || text.includes('~~~'));
+  const speakers = useParagraphSpeakers(speakId, text);
   return (
-    <Markdown remarkPlugins={typed ? typedPlugins : replyPlugins} rehypePlugins={rehypePlugins} components={components}>
+    <Markdown
+      remarkPlugins={typed ? typedPlugins : replyPlugins}
+      rehypePlugins={speakers ? [...highlight, speakers.plugin] : highlight}
+      components={speakers?.components ?? components}
+    >
       {text}
     </Markdown>
   );

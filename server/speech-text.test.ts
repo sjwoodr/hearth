@@ -53,6 +53,14 @@ describe('speechText', () => {
     expect(speechText('| Pronom | Être |\n|---|:---:|\n| je | suis |')).toBe('Pronom, Être\n\nje, suis');
   });
 
+  it('quotes an emphasised French phrase, so an English sentence reads it in the French voice', () => {
+    expect(speechText('The **passé composé** takes *avoir*, and _je suis allé_ is a classic example.')).toBe(
+      'The « passé composé » takes avoir, and « je suis allé » is a classic example.',
+    );
+    // A lone word stays in the sentence's voice, and English emphasis is just dropped.
+    expect(speechText('Use **être** here, it is **really important**.')).toBe('Use être here, it is really important.');
+  });
+
   it('turns arrows into a pause and leaves emoji and LaTeX symbol markup out', () => {
     expect(speechText('je mange → nous mangeons 😊👍🏽 🇫🇷')).toBe('je mange, nous mangeons');
     expect(speechText('aller $\\rightarrow$ allé')).toBe('aller, allé');
@@ -128,6 +136,26 @@ describe('speechLanguage', () => {
     expect(said(french)).toEqual(french.map((s) => [s, 'french']));
   });
 
+  it('judges an English explanation of French by its frame, not the French terms it names', () => {
+    const english = [
+      'The passé composé uses avoir or être as the helper verb.',
+      'Use être with verbs of movement like aller, venir, partir and arriver.',
+      'The imparfait describes what was happening, while the passé composé tells what happened.',
+      'Remember: après que takes the indicative, but avant que takes the subjunctive.',
+      'Most verbs take avoir, but reflexive ones always take être.',
+      'Try the crème brûlée or the pâté.', // three accented words against two English ones
+    ];
+    const french = [
+      'Il faut être patient avec soi-même.',
+      'Je vais aller au marché demain.',
+      'Désolé !',
+      'Bien sûr.',
+      'Tu dois faire tes devoirs.',
+    ];
+    expect(said(english)).toEqual(english.map((s) => [s, 'english']));
+    expect(said(french)).toEqual(french.map((s) => [s, 'french']));
+  });
+
   it("can't tell from a name, a number or a word both languages share", () => {
     for (const s of ['Marie.', '2026.', 'Bravo !', 'Super.', 'Steve, Paris, Montreal']) {
       expect(speechLanguage(s)).toBeUndefined();
@@ -170,9 +198,55 @@ describe('speechParts: languages', () => {
     expect(speechParts('Oui. ... !!! Non. »', { max: 4 }).map((p) => p.text)).toEqual(['Oui.', 'Non.']);
   });
 
-  it('reads it all in one language when told to (a word from the popup)', () => {
+  it('reads it all in one language when told to', () => {
     expect(read('market', 'french')).toEqual(['french: market.']);
     expect(read("C'est bon. That's good.", 'english')).toEqual(["english: C'est bon. That's good."]);
+    expect(read('You can say « je suis allé ».', 'english')).toEqual(['english: You can say « je suis allé ».']);
+  });
+
+  it("falls back to the caller's language only when a text shows neither (the word popup's French)", () => {
+    const popup = (text: string) => speechParts(text, { fallback: 'french' }).map((p) => `${p.language}: ${p.text}`);
+    expect(popup('chat')).toEqual(['french: chat.']);
+    expect(popup('Tuesday morning')).toEqual(['french: Tuesday morning.']);
+    expect(popup('tout à fait')).toEqual(['french: tout à fait.']);
+    expect(popup("You're picking up the subjunctive faster than you think. I like that.")).toEqual([
+      "english: You're picking up the subjunctive faster than you think. I like that.",
+    ]);
+    expect(read('chat')).toEqual(['english: chat.']); // replies keep English as theirs
+  });
+
+  it('cuts quoted French out of an English sentence for the French voice', () => {
+    expect(read('You can say « je suis allé » or « je suis allée », depending on who is speaking.')).toEqual([
+      'english: You can say',
+      'french: je suis allé',
+      'english: or',
+      'french: je suis allée',
+      'english: , depending on who is speaking.',
+    ]);
+    // « » are French's own marks, so even a word with no sign of French goes to the French voice.
+    expect(read('That one is a faux ami: « actuellement » means currently, not actually.')).toEqual([
+      'english: That one is a faux ami:',
+      'french: actuellement',
+      'english: means currently, not actually.',
+    ]);
+    expect(read('Your sentence “je suis prêt” is perfect.')).toEqual(['english: Your sentence', 'french: je suis prêt', 'english: is perfect.']);
+    expect(read('Write "je mange" here.')).toEqual(['english: Write', 'french: je mange', 'english: here.']);
+  });
+
+  it('leaves English quotes, and quotes in a French sentence, where they are', () => {
+    expect(read('He said "hello there" and left.')).toEqual(['english: He said "hello there" and left.']);
+    expect(read('Il a dit « je viens » hier, mais il n’est pas venu.')).toEqual(['french: Il a dit « je viens » hier, mais il n’est pas venu.']);
+    expect(read("Correction : « J'ai allé », « Je suis allé »")).toEqual(["french: Correction : « J'ai allé », « Je suis allé »"]);
+  });
+
+  it('gives each side of a colon its own language', () => {
+    expect(read('The verb être is irregular: je suis, tu es, il est.')).toEqual(['english: The verb être is irregular:', 'french: je suis, tu es, il est.']);
+    expect(read("Here's how you'd say it: je suis allé au marché hier.")).toEqual([
+      "english: Here's how you'd say it:",
+      'french: je suis allé au marché hier.',
+    ]);
+    expect(read('Remember: the verb comes first.')).toEqual(['english: Remember: the verb comes first.']);
+    expect(read('Il est 10:30, on y va.')).toEqual(['french: Il est 10:30, on y va.']);
   });
 
   it('never packs two languages into one piece, or a piece past the limit', () => {

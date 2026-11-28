@@ -696,10 +696,27 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   "Perform TTS in French using a female voice", and given English text that prompt sounds British. So each
   sentence is read in the voice for its language (`speechLanguage`: French-only words, accented words and
   elisions against English-only words; a tie takes the sentence before), neighbours of one language packed
-  together, never two languages in one request; Hear is always French. Defaults `female-american-english`
+  together, never two languages in one request. Defaults `female-american-english`
   and `female-french` (owner's choice). Through the real model in a browser: each piece went to its
-  language's voice, first sound ~0.26 s, no gap at the switches. Known leftover: a little French quoted
-  in an English sentence is read in the English voice. Nothing stored but `users.english_voice` and
+  language's voice, first sound ~0.26 s, no gap at the switches. **Routing by a sentence's frame, and
+  quoted French in the French voice** (2026-11-28; owner heard British English twice): Hear in the popup was
+  hard-wired to the French voice, so a selected English sentence came out British; it now reads the
+  selection in its own language and falls back to French only when it can't tell (`fallback: 'french'`, a
+  lone word stays French). Replies: an English sentence naming French terms ("The passé composé uses avoir
+  or être…") counted as French and went to the French voice; now elisions and French-only little words
+  count 1 each, accented words and grammar verbs (`FRENCH_TERMS`) ½, and a few explanation words joined
+  the English list, so the frame decides. In an English sentence, « … » (always), and “ … ” / "…" that read
+  as French, are cut out to the French voice (`splitQuotedFrench`, judged on the frame without them); an
+  emphasised French phrase of 2+ words becomes « … » in `speechText` (a lone word stays: a request per word
+  is choppy); each side of ": " is judged on its own. Cost, measured through lfm3-omni: every piece carries
+  its own silence (English ~0.26 s before, ~0.2 s after; French less), so each quote adds a ~0.3-0.4 s
+  pause either side. **A speaker per paragraph** (owner's request, same day): replies with 2+ top-level
+  blocks get a small one at the end of each block's last line (`shared/speak-blocks.ts`, a rehype plugin in
+  `Markdown.tsx`; a list is one block, a heading reads with the next block, code/tables/rules get none); ids
+  `reply-<id>-p<n>`, one player at a time. Checked in WebKit and Chromium at phone width with the speech API
+  stubbed in the page (every request's text and voice recorded): each paragraph and the whole reply routed as
+  above, and the owner's sentence through Hear went to the English voice. Mutation-checked (24 sabotages, all
+  caught after one test was added). Nothing stored but `users.english_voice` and
   `french_voice` (migration 017; 016's `users.voice` moved to the language it names and is left unread); the text never goes in a log (a test spies on `console.error`). Hidden when the model
   can't speak (`/api/show` lists no voices; asked once per 10 min, a failure retried after 30 s). iOS:
   Web Audio starts inside the tap with a silent buffer, and `navigator.audioSession.type = 'playback'` so
@@ -738,7 +755,8 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/images.ts` | image checks, `PendingImages`, describe requests, `withImageText` for text-only readers |
 | `server/word-lookup.ts`, `client/src/WordLookup.tsx`, `shared/tapped-word.ts` | word lookup popup: `POST /api/word` on its own small model (`HEARTH_WORD_MODEL`). The client finds the word from the tap's position, so messages aren't split into spans; taps are pointer events because phones don't reliably send `click` for plain text |
 | `server/web-search.ts` | `web_search` tool, search instructions, SearXNG client, `PendingSearches` |
-| `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence to its language's voice), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, in the word popup and the voice picker (Memories, About <name>) |
+| `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence, colon side and quoted French phrase to its language's voice; `fallback` for the popup), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, after each paragraph, in the word popup and the voice picker (Memories, About <name>) |
+| `shared/speak-blocks.ts` | `markSpeakBlocks`: which top-level blocks of a reply get a paragraph speaker and the Markdown each reads, marked on the hast tree from a rehype plugin in `client/src/Markdown.tsx` (tested on react-markdown's real trees in `server/speak-blocks.test.ts`) |
 | `server/persona.ts` | who each user's assistant is: name and description (`personas`, `persona_history`, last 20 kept), `assistantNameFor` (used by the prompt, summaries and extraction); routes in `memory-routes.ts` (`GET`/`PUT /persona`, `POST /persona/restore`, `DELETE /persona/history/:id`), page in `client/src/MemoriesView.tsx` (its About <name> tab) |
 | `server/chat-notes.ts` | the model's private per-chat notes: `save_notes` tool and instructions, `getNotes`/`saveNotes` (user-scoped), `PrivateNotes` (in memory); read only by `bin/hearth chats notes` |
 | `shared/memory-budget.ts` | the memory allowance per reply (`MEMORY_BUDGET_TOKENS`), `estimateTokens` (re-exported by `context.ts`), `alwaysUse` for the Memories page's always-remembered counter |

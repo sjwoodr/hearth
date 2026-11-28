@@ -284,16 +284,24 @@ knows common idioms, but in testing it missed *vendre la mèche*.
 
 ## Listen
 
-The speaker under a reply reads it aloud, and **Hear** in the word popup says the word or phrase. Press
-the speaker again to stop. Code blocks, link addresses, Markdown and emoji are left out.
+The speaker under a reply reads it aloud, and **Hear** in the word popup says the word or phrase. A reply
+of two or more paragraphs also has a small speaker at the end of each one, which reads just that
+paragraph (a whole list counts as one, a heading goes with what follows it, code and tables get none).
+Press a speaker again to stop; starting one stops any other. Code blocks, link addresses, Markdown and
+emoji are left out.
 
 **Two voices, one per language.** The model's voices are a language and a gender, and each only sounds
 right in its own language: the French voice reading English sounds British. So a reply is read sentence
 by sentence, French sentences in the French voice and the rest in the English one. A sentence counts as
-French when it has more French-only words (*je*, *est*, *avec*…, accented words, *j'*/*l'*/*qu'*) than
-English-only ones (*the*, *is*, *with*…); one with neither (*Bravo !*, a name) goes with the sentence
-before it. An English sentence that quotes a little French (*the word « marché » means market*) is read
-in the English voice, accent and all. Hear in the popup always uses the French voice. Each user picks
+French by its frame: French-only little words (*je*, *est*, *avec*…) and *j'*/*l'*/*qu'* count a whole
+sign each against English-only ones (*the*, *is*, *with*, *uses*, *verb*…), while the French terms an
+English explanation names (accented words, *avoir*, *être*, *faire*, *aller*) count half, so *The passé
+composé uses avoir or être* stays English. One with neither (*Bravo !*, a name) goes with the sentence
+before it, and each side of a colon is judged on its own (*The verb être is irregular: je suis, tu es*).
+In an English sentence, quoted French (*« je suis allé »*, *“je suis prêt”*) and an emphasised French
+phrase of two words or more (*the **passé composé***) are read in the French voice, each a short request
+of its own, so there's a brief pause on either side of the quote. Hear in the popup reads what you
+selected in its own language and uses the French voice when it can't tell (a single word). Each user picks
 both on the Memories page (About <name>, **Voice**, with a sample of each); the defaults are
 `HEARTH_SPEECH_VOICE_ENGLISH` (`female-american-english`) and `HEARTH_SPEECH_VOICE_FRENCH`
 (`female-french`), and each list is every voice the speech model has (39 for LFM3-Omni: female and male

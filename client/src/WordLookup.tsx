@@ -163,8 +163,9 @@ export function WordLookup({ scroller }: { scroller: RefObject<HTMLDivElement | 
         <p className="word-popup-text" lang="fr">
           {text}
         </p>
-        {/* Looked-up words are French, so always the French voice (one sign-less word would read as English). */}
-        <SpeakButton id={`word:${text}`} text={() => text} label={`Hear “${text}”`} language="french">
+        {/* Mostly French words and phrases, so French unless the selection is clearly English (a sentence of a
+            reply): a lone word with no sign of either ("chat", "message") stays French. */}
+        <SpeakButton id={`word:${text}`} text={() => text} label={`Hear “${text}”`} fallback="french">
           Hear
         </SpeakButton>
       </div>

@@ -223,6 +223,18 @@ button.icon.speak.waiting .speaker-icon { animation: speak-wait 0.9s ease-in-out
 .speaker-icon { display: block; flex: none; }
 .muted .speaker-icon { display: inline-block; vertical-align: -0.2em; }
 .speak-error { font-size: 0.75rem; color: var(--error); }
+/* The speaker at the end of a paragraph of a long reply: small and quiet, on the paragraph's last line.
+   Faded until the reply is pointed at, where there's a pointer to point with; on a phone it just shows. */
+button.icon.speak.paragraph { position: relative; display: inline-flex; vertical-align: -0.15em; margin-left: 0.2rem; padding: 0.05rem 0.2rem; opacity: 0.55; }
+/* A finger-sized target around the small icon, without making the line any taller. */
+button.icon.speak.paragraph::after { content: ''; position: absolute; inset: -0.6rem -0.5rem; }
+button.icon.speak.paragraph .speaker-icon { width: 14px; height: 12px; }
+button.icon.speak.paragraph.on, button.icon.speak.paragraph:focus-visible { opacity: 1; }
+@media (hover: hover) {
+  .message button.icon.speak.paragraph { opacity: 0.2; transition: opacity 0.15s; }
+  .message:hover button.icon.speak.paragraph, .message button.icon.speak.paragraph:hover { opacity: 0.7; }
+  .message button.icon.speak.paragraph.on, .message button.icon.speak.paragraph:focus-visible { opacity: 1; }
+}
 .voice-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.4rem; }
 .voice select { max-width: 100%; }
 .voice-language { flex-basis: 100%; margin-top: 0.4rem; }

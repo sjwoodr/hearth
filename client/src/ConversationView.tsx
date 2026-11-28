@@ -927,7 +927,12 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
   const body = raw ? (
     <pre className="raw">{content}</pre>
   ) : (
-    <MessageMarkdown text={role === 'user' ? content : plainSymbols(content)} typed={role === 'user'} />
+    <MessageMarkdown
+      text={role === 'user' ? content : plainSymbols(content)}
+      typed={role === 'user'}
+      // A finished, saved reply also gets a speaker per paragraph; the whole-reply one stays under it.
+      speakId={canSpeak && id !== undefined ? `reply-${id}` : undefined}
+    />
   );
   return (
     <div className={`bubble ${role}`}>
