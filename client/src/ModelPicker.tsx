@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { api, type ActiveModel, type ModelInfo, type ModelPause } from './api.ts';
 
 const CAPABILITIES = ['vision', 'thinking', 'tools'] as const;
@@ -31,6 +31,14 @@ export function ModelPicker({
   onPause: (pause: ModelPause | null) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  // A tap or click on the dimmed backdrop closes it, as Escape does: a modal dialog reports those as
+  // clicks on itself, outside its box. Only when the press started out there too, so a text selection
+  // dragged past the edge doesn't close it.
+  const pressedOutside = useRef(false);
+  const outside = (e: MouseEvent<HTMLDialogElement>) => {
+    const box = dialog.current?.getBoundingClientRect();
+    return !!box && e.target === dialog.current && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+  };
   const [data, setData] = useState<{ active: ActiveModel; models: ModelInfo[]; pause: ModelPause | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -69,7 +77,14 @@ export function ModelPicker({
   }
 
   return (
-    <dialog ref={dialog} className="model-picker" onClose={onClose} aria-labelledby="model-picker-title">
+    <dialog
+      ref={dialog}
+      className="model-picker"
+      onClose={onClose}
+      onPointerDown={(e) => (pressedOutside.current = outside(e))}
+      onClick={(e) => pressedOutside.current && outside(e) && dialog.current?.close()}
+      aria-labelledby="model-picker-title"
+    >
       <h2 id="model-picker-title">Model</h2>
       {error && (
         <p className="error" role="alert">
