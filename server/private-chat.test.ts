@@ -3,6 +3,7 @@ import type { Hono } from 'hono';
 import { NOTES_INSTRUCTIONS } from './chat-notes.ts';
 import { PRIVATE_SEARCH_TTL_MS } from './private-chat.ts';
 import { call, listen, ORIGIN, NOW, setupApp, signIn, type TestApp } from './testing.ts';
+import { pauseNote, sentAt } from './pause.ts';
 import type { DB } from './db.ts';
 
 const CHAT = 'a1b2c3d4-private';
@@ -61,6 +62,58 @@ describe('private chats', () => {
       { role: 'assistant', content: 'That sounds rough. What happened?' },
       { role: 'user', content: "Alice works at a bakery.\n\n[alice's message]\nHe moved every deadline up a week." },
     ]);
+  });
+
+  it("starts the user's messages with when the browser says they were sent, notes a break, and still writes nothing", async () => {
+    const ctx = setupApp();
+    const cookie = await signIn(ctx, 'alice');
+    const before = everything(ctx.db);
+    // NOW is 2026-10-02 12:00 UTC: back the next morning.
+    const times = ['2026-10-01 21:00:00', '2026-10-01 21:00:10', '2026-10-01 21:02:00', '2026-10-01 21:02:05', '2026-10-02 11:58:00'];
+    const sent = [user('Back from the market.'), assistant('What did you get?'), user('Figs, mostly.'), assistant('Good choice.'), user('Morning!')];
+    await send(ctx.app, cookie, sent.map((m, i) => ({ ...m, at: times[i] })));
+    const prompt = ctx.model.calls.at(-1)!.slice(1);
+    expect(prompt.slice(0, -1).map((m) => m.content)).toEqual([
+      `${sentAt(times[0]!, undefined)} Back from the market.`,
+      'What did you get?',
+      `${sentAt(times[2]!, times[1])} Figs, mostly.`,
+      'Good choice.',
+    ]);
+    expect(prompt[2]!.content).toMatch(/^\[\d{1,2}:\d{2} [AP]M\] Figs/); // the same evening: the time alone
+    const newest = prompt.at(-1)!.content;
+    expect(newest).toContain(pauseNote(times[3]!, times[4]!));
+    expect(newest.endsWith(`[alice's message]\n${sentAt(times[4]!, times[3])} Morning!`)).toBe(true);
+    expect(everything(ctx.db)).toEqual(before);
+  });
+
+  it('sends the replies it holds back cleaned, as a stored chat saves them: no stamp copied from the user', async () => {
+    const ctx = setupApp();
+    const cookie = await signIn(ctx, 'alice');
+    await send(ctx.app, cookie, [user('hi'), assistant('[10:35 PM] Hello! It is $\\rightarrow$ late.'), user('ha')]);
+    expect(ctx.model.calls.at(-1)![2]!.content).toBe('Hello! It is → late.');
+  });
+
+  it("sends the chat without times when the browser sends none, or ones it can't trust", async () => {
+    const ctx = setupApp();
+    const cookie = await signIn(ctx, 'alice');
+    const chat = (times: (string | undefined)[]) =>
+      [user('one'), assistant('two'), user('three')].map((m, i) => (times[i] === undefined ? m : { ...m, at: times[i] }));
+    const cases = [
+      [undefined, undefined, undefined], // a page from before times were sent
+      ['2026-10-02 11:00:00', undefined, '2026-10-02 11:01:00'], // one missing
+      ['2026-10-02 11:00:00', '2026-10-02 10:00:00', '2026-10-02 11:01:00'], // out of order
+      ['2026-10-02 11:00:00', '2026-10-02 11:00:10', '2026-10-02 13:00:00'], // an hour ahead of the server
+      ['2026-10-02 11:00:00', '2026-10-02 11:00:10.5', '2026-10-02 11:01:00'], // not the format it should be
+    ];
+    for (const times of cases) {
+      await send(ctx.app, cookie, chat(times));
+      const prompt = ctx.model.calls.at(-1)!.slice(1);
+      expect(prompt.slice(0, 2).map((m) => m.content), JSON.stringify(times)).toEqual(['one', 'two']);
+      expect(prompt.at(-1)!.content).not.toMatch(/\[(?:[A-Z][a-z]{2} )?\d{1,2}:\d{2} [AP]M\]|\[Sent about/);
+    }
+    // A clock a minute ahead is still believed.
+    await send(ctx.app, cookie, chat(['2026-10-02 11:00:00', '2026-10-02 11:00:10', '2026-10-02 12:01:00']));
+    expect(ctx.model.calls.at(-1)![1]!.content).toBe(`${sentAt('2026-10-02 11:00:00', undefined)} one`);
   });
 
   it('accepts only user and assistant turns, ending with the user, within size limits', async () => {

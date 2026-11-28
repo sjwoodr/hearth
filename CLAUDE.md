@@ -582,8 +582,26 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   leaving ("head out", "have to go", "bed soon", "not far off"). Mutation-checked (27 sabotages, all caught).
 - **The time of day rides on a chat's first message and the first after a break** (`timeNote` in
   `pause.ts`, server `TZ`): with only the date, chat 66's 8:34 PM opener got "I hope your Tuesday is off to
-  a decent start", and base replays said "Good morning". Not on every message: those are the turns where
-  a greeting guesses the time, and a clock on every turn invites "it's late, get some rest".
+  a decent start", and base replays said "Good morning".
+  **Every user message starts with its send time** (`sentAt` in `pause.ts`, applied in `buildPrompt`; 2026-11-28,
+  owner's request after chat 74): `[5:15 PM]`, the weekday on a chat's first message and when the day changes.
+  The notes ride on one turn only, so a question about the time 25 s after a break note had no clock and went
+  by a time mentioned earlier, ten hours off. Stamps are worked out from `created_at` across the whole chat
+  (folding never changes one), so everything before the newest message reads the same next turn and the cache
+  holds; only user messages, so the model has no stamps of its own. Probe on made-up chats seeded at chosen times
+  (scratch servers, main vs branch, live UD model, TZ=UTC at ~10:30 PM, 8 runs per case; ad hoc, scratchpad):
+  "what time do you think it is?" after a morning time was mentioned: 0/8 → **8/8** (main guessed the afternoon,
+  twice "1:43 PM where I am"); dough set to rise for three hours two hours earlier, "how much longer?": 0/8 →
+  **8/8** (main said nearly three hours). The worry that a clock on every turn invites "it's late, get some rest"
+  didn't show: three late-night casual chats x8, two turns each, 0/48 send-offs either way (one "the rest of the
+  night" in passing); replies a bit shorter (median 154 vs 193 characters), question endings 21 vs 24 of 48; the
+  next reply's first word 0.63 s vs 0.59 s median. **2/64 replies began with a copied stamp** ("[10:30 PM] It is
+  10:30 PM.") despite "don't write one in your own replies", so `plainSymbols` takes one off the start of a reply
+  (on save and on render), and private chats clean the replies the browser sends back. Leftover: 1/8 said "if I'm
+  reading your timestamps correctly". **Private chats send their times** (the page has kept `created_at` per
+  message for the divider; it used to strip it): `privateTimes` accepts them all or none (a time missing, out of
+  order or 5+ minutes ahead of the server), and they now get the stamps and the break note stored chats get.
+  Mutation-checked (19 sabotages, all caught after an image test gained a stamp check).
 - **The model keeps private notes per chat with a `save_notes` tool** (`server/chat-notes.ts`, table
   `chat_notes`, 2026-11-17). From chat 63, a serialized mystery that wandered: one new named character per
   chapter, ~12 threads never closed, the premise swapped twice, and no culprit, because nothing could hold
@@ -765,6 +783,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `shared/plain-symbols.ts` | LaTeX symbol markup → plain characters, gpt-oss citation marks dropped; imported by server and client |
 | `shared/think-effort.ts` | Think effort levels (Medium/High/Max), labels, `higherEffort` for "Think harder"; budgets from `config.thinkingBudgets` |
 | `shared/time-gap.ts` | a break between two messages in words (3 h or more): the model's pause note (`server/pause.ts`) and the chat's "4 days later" divider |
+| `server/pause.ts` | what the model is told about time: `pauseNote` (a break), `timeNote` (weekday and time on an opener or after a break), `sentAt` (the send time on each user message) |
 | `shared/pending-text.ts` | what the chat shows before a reply's first word (search, queue, thinking, loading, still working); tested in `server/pending-text.test.ts` |
 | `server/migrations/NNN_name.sql` | applied in order, tracked in `PRAGMA user_version`; add a new file, never edit an old one. `db.ts`: `migrate`, `checkSchema`; `migrate.ts`: the `pnpm migrate` entry point |
 | `.github/workflows/ci.yml` | tests + types on every PR and on main (branches only via PRs, so one run per push); images built on PRs, pushed to GHCR from main (`sha-<short>`, `main`); then `deploy` commits the tag to the GitOps repo (environment `gitops`, main only: deploy key + repo name as secrets). `chart.yml`: the Helm chart (lint, kubeconform, helm unittest) when it changes |

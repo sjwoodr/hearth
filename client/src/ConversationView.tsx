@@ -95,9 +95,9 @@ const PRIVATE_DROPPED = "The connection dropped before the reply finished. A pri
 /** A private chat's id: random, made here. Not crypto.randomUUID, which needs HTTPS (hearth runs on plain HTTP on a LAN). */
 const newPrivateId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-/** The chat as a private request sends it: no ids, dates or image bytes. */
+/** The chat as a private request sends it: no ids or image bytes, and when each was sent, for the model's sense of time. */
 const privateHistory = (messages: ViewMessage[]): PrivateMessage[] =>
-  messages.map((m) => ({ role: m.role, content: m.content, imageCount: m.image_count, sources: m.sources }));
+  messages.map((m) => ({ role: m.role, content: m.content, imageCount: m.image_count, sources: m.sources, at: m.created_at }));
 /** How often a page that lost its stream checks whether the reply is saved yet. */
 const CATCH_UP_POLL_MS = 2000;
 

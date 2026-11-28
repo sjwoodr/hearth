@@ -3,8 +3,8 @@ import { estimateTokens, fitHistory } from './context.ts';
 import { titleFrom } from './conversations.ts';
 import type { ChatMessage } from './ollama.ts';
 import { NOTES_INSTRUCTIONS } from './chat-notes.ts';
-import { timeNote } from './pause.ts';
-import { login, NOW, ORIGIN, sessionCookie, setupApp, type TestApp } from './testing.ts';
+import { sentAt, timeNote } from './pause.ts';
+import { login, NOW, ORIGIN, sessionCookie, setupApp, unstamp, unstamped, type TestApp } from './testing.ts';
 import { createUser } from './users.ts';
 
 async function signIn(ctx: ReturnType<typeof setupApp>, username: string) {
@@ -58,7 +58,7 @@ describe('chatting', () => {
       expect.objectContaining({ role: 'user', content: 'Tell me about   contesting.' }),
       expect.objectContaining({ role: 'assistant', content: 'Hello there.' }),
     ]);
-    expect(ctx.model.calls[0]).toEqual([
+    expect(ctx.model.calls[0]!.map(unstamped)).toEqual([
       // A model that can call tools (unknown here, so allowed) also reads how to use its notes.
       { role: 'system', content: `You are hearth.\n\n${NOTES_INSTRUCTIONS}` },
       // A chat's first message carries the time of day; the stored copy doesn't.
@@ -73,7 +73,7 @@ describe('chatting', () => {
     await say(ctx.app, cookie, id, 'First');
     ctx.model.reply = ['Second answer'];
     await say(ctx.app, cookie, id, 'Second');
-    expect(ctx.model.calls[1]!.map((m) => `${m.role}:${m.content}`)).toEqual([
+    expect(ctx.model.calls[1]!.map((m) => `${m.role}:${unstamp(m.content)}`)).toEqual([
       `system:You are hearth.\n\n${NOTES_INSTRUCTIONS}`,
       'user:First',
       'assistant:Hello there.',
@@ -123,6 +123,60 @@ describe('chatting', () => {
     expect((await call(ctx.app, cookie, 'DELETE', `/conversations/${id}`)).status).toBe(200);
     expect((await call(ctx.app, cookie, 'GET', `/conversations/${id}`)).status).toBe(404);
     expect((ctx.db.prepare('SELECT count(*) AS n FROM messages').get() as { n: number }).n).toBe(0);
+  });
+});
+
+describe("the send time on the user's messages", () => {
+  const STAMP = String.raw`\[(?:[A-Z][a-z]{2} )?\d{1,2}:\d{2} [AP]M\]`;
+  const userMessages = (prompt: { role: string; content: string }[]) => prompt.filter((m) => m.role === 'user').map((m) => m.content);
+  const setTimes = (ctx: ReturnType<typeof setupApp>, id: number, times: string[]) => {
+    const ids = ctx.db.prepare('SELECT id FROM messages WHERE conversation_id = ? ORDER BY id').all(id) as { id: number }[];
+    times.forEach((t, i) => ctx.db.prepare('UPDATE messages SET created_at = ? WHERE id = ?').run(t, ids[i]!.id));
+  };
+
+  it('starts each of their messages with when it was sent, from the stored time; never the replies, never stored', async () => {
+    const ctx = setupApp();
+    const cookie = await signIn(ctx, 'alice');
+    const id = await newChat(ctx.app, cookie);
+    await say(ctx.app, cookie, id, 'first');
+    await say(ctx.app, cookie, id, 'second');
+    setTimes(ctx, id, ['2026-02-14 17:40:00', '2026-02-14 17:40:20', '2026-02-14 17:45:00', '2026-02-14 17:45:10']);
+    await say(ctx.app, cookie, id, 'third');
+
+    const prompt = ctx.model.calls.at(-1)!;
+    const [first, second, third] = userMessages(prompt);
+    expect(first).toBe(`${sentAt('2026-02-14 17:40:00', undefined)} first`);
+    expect(first).toMatch(/^\[[A-Z][a-z]{2} /); // the chat's first message names the day
+    expect(second).toBe(`${sentAt('2026-02-14 17:45:00', '2026-02-14 17:40:20')} second`);
+    expect(second).toMatch(new RegExp(`^\\[\\d{1,2}:\\d{2} [AP]M\\] second$`)); // the same day: the time alone
+    // Days later: after the notes, the newest names its day.
+    expect(third).toMatch(new RegExp(`\\[alice's message\\]\\n\\[[A-Z][a-z]{2} \\d{1,2}:\\d{2} [AP]M\\] third$`));
+    expect(prompt.filter((m) => m.role === 'assistant').map((m) => m.content)).toEqual(['Hello there.', 'Hello there.']);
+    const stored = ctx.db.prepare('SELECT content FROM messages WHERE conversation_id = ? ORDER BY id').all(id) as { content: string }[];
+    expect(stored.map((m) => m.content)).toEqual(['first', 'Hello there.', 'second', 'Hello there.', 'third', 'Hello there.']);
+  });
+
+  it('never changes a stamp once written, so everything before the newest message reads the same next turn', async () => {
+    const ctx = setupApp();
+    const cookie = await signIn(ctx, 'alice');
+    const id = await newChat(ctx.app, cookie);
+    for (const text of ['one', 'two', 'three']) await say(ctx.app, cookie, id, text);
+    const [, second, third] = ctx.model.calls;
+    expect(third!.slice(0, second!.length)).toEqual(second); // the cached start still matches
+    expect(userMessages(third!).every((m) => new RegExp(`^${STAMP} `).test(m))).toBe(true);
+  });
+
+  it('works the day out from the whole chat, so folding the message before into the summary changes no stamp', async () => {
+    const ctx = setupApp();
+    const cookie = await signIn(ctx, 'alice');
+    const id = await newChat(ctx.app, cookie);
+    await say(ctx.app, cookie, id, 'first');
+    await say(ctx.app, cookie, id, 'second');
+    setTimes(ctx, id, ['2026-02-14 17:40:00', '2026-02-14 17:40:20', '2026-02-14 17:45:00', '2026-02-14 17:45:10']);
+    const firstReply = (ctx.db.prepare('SELECT id FROM messages WHERE conversation_id = ? ORDER BY id LIMIT 1 OFFSET 1').get(id) as { id: number }).id;
+    ctx.db.prepare("UPDATE conversations SET summary = 'Earlier.', summary_through_message_id = ? WHERE id = ?").run(firstReply, id);
+    await say(ctx.app, cookie, id, 'third');
+    expect(userMessages(ctx.model.calls.at(-1)!)[0]).toBe(`${sentAt('2026-02-14 17:45:00', '2026-02-14 17:40:20')} second`);
   });
 });
 

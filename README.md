@@ -558,11 +558,17 @@ changed after the first difference. So the prompt is ordered to keep its start s
 always-remembered memories and the running summary in the system prompt, then the history. The facts
 recalled for each message change every time, so they're attached to that message (in the prompt only;
 the stored message is untouched). So is a note on how long the user was away, when the newest message
-comes 3 hours or more after the one before it ("Sent about 4 days after the previous message"): the
-history carries no times, so a chat picked up days later otherwise reads as one sitting. After a day
-or more the note also asks the model to greet them like someone it missed. A chat's first message
-and the first after a break also carry the user's weekday and time ("It's Tuesday 8:34 PM for
-Steve", in the server's time zone, `TZ`), so an evening hello isn't answered with "good morning". A
+comes 3 hours or more after the one before it ("Sent about 4 days after the previous message"), so a
+chat picked up days later doesn't read as one sitting. After a day or more the note also asks the
+model to greet them like someone it missed. A chat's first message and the first after a break also
+carry the user's weekday and time ("It's Tuesday 8:34 PM for Steve", in the server's time zone, `TZ`),
+so an evening hello isn't answered with "good morning". **Each of the user's messages starts with when
+it was sent**, in the prompt only: `[5:15 PM]`, with the weekday on a chat's first message and when
+the day changes (`[Sat 5:15 PM]`). The notes ride on one turn, so without it the message after them had
+no clock: asked the time, the model went by a time mentioned earlier in the chat or guessed. A stamp
+never changes once written, so the cached prompt start still matches (unlike a clock in the system
+prompt, which would change every minute). Replies carry none, and one copied to the start of a reply
+is taken off before it's shown or saved. A
 message that mentions something coming up ("I have to start getting ready in 30 minutes", "show's at
 8:30, I'll head out in a bit") carries a note that the user is still here and will say when they're
 going (`server/coming-up.ts`, keyword rules): without it the model often wrapped the chat up there ("I'll
@@ -759,7 +765,9 @@ Setup: SearXNG in Docker on 127.0.0.1:8888 with `json` in `search.formats`
 into the database, so it isn't remembered (no memory extraction), summarized, titled, searchable or
 in a backup, and `bin/hearth` can't show it. The browser holds the conversation and sends all of it
 with each message (`POST /api/private/:chatId/messages`, a random id made by the page); the server
-builds the prompt, streams the reply and forgets it. It still reads what hearth already remembers
+builds the prompt, streams the reply and forgets it. The page sends when each message was sent, so
+the prompt gets the same send times and break note as a saved chat (all or none: a time missing, out of
+order or ahead of the server's clock and the chat goes without them). It still reads what hearth already remembers
 about you (recall and always-remembered memories), so it knows who "my boss" is, but learns nothing
 new. The view is greyer, with a lock in the title bar and a note at the top. Leaving it (or reloading
 or closing the tab) ends it, and the page asks first once it has messages. A long private chat drops

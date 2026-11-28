@@ -4,7 +4,7 @@ import { fitHistory } from './context.ts';
 import { IMAGE_TOKENS, MAX_IMAGE_BYTES, MAX_IMAGES, parseImages, PendingImages, withImageText } from './images.ts';
 import { summarizeIfLong } from './summarize.ts';
 import { timeNote } from './pause.ts';
-import { call, NOW, setupApp, signIn, type TestApp } from './testing.ts';
+import { call, NOW, setupApp, signIn, unstamp, unstamped, type TestApp } from './testing.ts';
 
 const b64 = (bytes: number[], padding = 32) => Buffer.from([...bytes, ...Array(padding).fill(7)]).toString('base64');
 const PNG = b64([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -87,7 +87,8 @@ describe('images in a chat', () => {
 
     const { res } = await post(ctx.app, cookie, `/conversations/${id}/messages`, { content: 'What does this say?', images: [PNG] });
     expect(res.status).toBe(200);
-    expect(ctx.model.calls[0]!.at(-1)).toEqual({ role: 'user', content: `${timeNote('alice', NOW)}\n\n[alice's message]\nWhat does this say?`, images: [PNG] });
+    expect(unstamped(ctx.model.calls[0]!.at(-1)!)).toEqual({ role: 'user', content: `${timeNote('alice', NOW)}\n\n[alice's message]\nWhat does this say?`, images: [PNG] });
+    expect(ctx.model.calls[0]!.at(-1)!.content).toMatch(/\n\[[A-Z][a-z]{2} \d{1,2}:\d{2} [AP]M\] What does this say\?$/); // with its send time
 
     // Described as a continuation of the prompt just answered, so Ollama can reuse its cache.
     await vi.waitFor(() => expect(ctx.model.describeCalls).toHaveLength(1));
@@ -105,7 +106,7 @@ describe('images in a chat', () => {
     await post(ctx.app, cookie, `/conversations/${id}/messages`, { content: 'And the second line?' });
     const history = ctx.model.calls[1]!;
     expect(history.some((m) => m.images)).toBe(false);
-    expect(history[1]!.content).toBe('[Attached an image, described:\nA page of French homework.]\n\nWhat does this say?');
+    expect(unstamp(history[1]!.content)).toBe('[Attached an image, described:\nA page of French homework.]\n\nWhat does this say?');
     expect(ctx.model.describeCalls).toHaveLength(1);
   });
 
@@ -130,7 +131,7 @@ describe('images in a chat', () => {
     expect((await post(ctx.app, cookie, `/conversations/${id}/messages`, { content: '', images: [] })).res.status).toBe(400);
     const { res } = await post(ctx.app, cookie, `/conversations/${id}/messages`, { content: '', images: [PNG, JPEG] });
     expect(res.status).toBe(200);
-    expect(ctx.model.calls[0]!.at(-1)).toEqual({ role: 'user', content: `${timeNote('alice', NOW)}\n\n[alice's message]\n`, images: [PNG, JPEG] });
+    expect(unstamped(ctx.model.calls[0]!.at(-1)!)).toEqual({ role: 'user', content: `${timeNote('alice', NOW)}\n\n[alice's message]\n`, images: [PNG, JPEG] });
     expect(ctx.model.recallQueries.at(-1)!.message).toBe('');
   });
 
@@ -156,7 +157,7 @@ describe('images in a chat', () => {
 
     ctx.model.description = 'Described later.';
     await post(ctx.app, cookie, `/conversations/${id}/messages`, { content: 'second', images: [OTHER_PNG] });
-    expect(ctx.model.calls[1]![1]).toEqual({ role: 'user', content: 'first', images: [PNG] });
+    expect(unstamped(ctx.model.calls[1]![1]!)).toEqual({ role: 'user', content: 'first', images: [PNG] });
 
     // The leftover is described alone; the one just answered continues the prompt.
     await vi.waitFor(() => expect(ctx.model.describeCalls).toHaveLength(3));
@@ -183,7 +184,7 @@ describe('images in a chat', () => {
       await new Promise((r) => setTimeout(r, 0));
       await post(ctx.app, cookie, `/conversations/${id}/messages`, { content: `again ${i}` });
     }
-    expect(ctx.model.calls.at(-1)![1]!.content).toBe('[Attached an image, no longer available]\n\nlook');
+    expect(unstamp(ctx.model.calls.at(-1)![1]!.content)).toBe('[Attached an image, no longer available]\n\nlook');
     expect(ctx.model.describeCalls).toHaveLength(3);
   });
 

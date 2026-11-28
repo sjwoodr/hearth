@@ -16,7 +16,7 @@ import {
 } from './lookback.ts';
 import { lookBacks } from './metrics.ts';
 import type { EmbedFn } from './ollama.ts';
-import { call, setupApp, signIn, type TestApp } from './testing.ts';
+import { call, setupApp, signIn, unstamp, type TestApp } from './testing.ts';
 import { createUser, nameOf } from './users.ts';
 
 // A toy embedding: which of a few topic words a text has, so similarity is predictable.
@@ -433,7 +433,7 @@ describe('in the prompt', () => {
     await say(ctx.app, cookie, id, 'the washer broke');
     const prompt = ctx.model.calls.at(-1)!;
     expect(prompt[0]!.content).not.toContain('Priya');
-    expect(prompt.at(-1)!.content).toMatch(/^\[Earlier in this chat: Priya lent the washer\.\]\n\n\[alice's message\]\nthe washer broke$/);
+    expect(unstamp(prompt.at(-1)!.content)).toMatch(/^\[Earlier in this chat: Priya lent the washer\.\]\n\n\[alice's message\]\nthe washer broke$/);
     expect(prompt.slice(0, -1).some((m) => m.content.includes('Priya'))).toBe(false);
     expect(ctx.model.lookBackQueries.at(-1)).toEqual({ userId: expect.any(Number), conversationId: id, message: 'the washer broke' });
     const saved = ctx.db.prepare('SELECT content FROM messages WHERE conversation_id = ?').all(id) as { content: string }[];

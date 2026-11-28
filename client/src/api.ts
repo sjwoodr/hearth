@@ -120,7 +120,7 @@ export type Remembered = { id: number; content: string };
 export type Recalled = { start: number; best: number; said: { role: 'user' | 'assistant'; text: string }[] };
 
 /** A private chat's message as sent back with each new one. */
-export type PrivateMessage = { role: 'user' | 'assistant'; content: string; imageCount?: number; sources?: Source[] | null };
+export type PrivateMessage = { role: 'user' | 'assistant'; content: string; imageCount?: number; sources?: Source[] | null; at?: string };
 
 export type SearchHit = {
   conversationId: number;

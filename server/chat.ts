@@ -4,7 +4,7 @@ import { stream } from 'hono/streaming';
 import { ActiveReplies } from './active-replies.ts';
 import { getNotes, notesForPrompt, notesFromCall, NOTES_INSTRUCTIONS, PrivateNotes, SAVE_NOTES_TOOL, savedInTurn, saveNotes } from './chat-notes.ts';
 import { fitHistory } from './context.ts';
-import { pauseNote, timeNote } from './pause.ts';
+import { pauseNote, sentAt, timeNote } from './pause.ts';
 import { comingUpNote } from './coming-up.ts';
 import { assistantNameFor } from './persona.ts';
 import { titleLines } from './retitle.ts';
@@ -34,7 +34,7 @@ import { isEffort, type Effort } from '../shared/think-effort.ts';
 import type { DB } from './db.ts';
 import type { MemorySections } from './memories.ts';
 import type { ChatFn, ChatMessage, ToolCall } from './ollama.ts';
-import { parsePrivateHistory, PRIVATE_CHAT_ID, PrivateSearches } from './private-chat.ts';
+import { parsePrivateHistory, PRIVATE_CHAT_ID, PrivateSearches, privateTimes } from './private-chat.ts';
 import { parseNoExtraction } from '../shared/no-extraction.ts';
 import { searchMessages } from './search.ts';
 import type { SessionUser } from './sessions.ts';
@@ -317,14 +317,18 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const state = getContextState(db, conversationId);
     const all = listMessages(db, user.id, conversationId);
     const messages = all.filter((m) => m.id > state.summary_through_message_id);
+    // Their messages start with when they were sent (`sentAt`), worked out from the whole chat so a
+    // stamp never changes once written; the replies don't, so the model has no stamps of its own to copy.
+    const stamps = new Map(all.map((m, i) => [m.id, m.role === 'user' ? `${sentAt(m.created_at, all[i - 1]?.created_at)} ` : '']));
     const history: ChatMessage[] = messages.map((m) => {
+      const stamp = stamps.get(m.id) ?? '';
       const pending = m.image_count > 0 ? pendingImages.get(m.id) : undefined;
       if (pending) {
-        const message: ChatMessage = { role: m.role, content: m.content, images: pending.images };
+        const message: ChatMessage = { role: m.role, content: stamp + m.content, images: pending.images };
         imageSource.set(message, m.id);
         return message;
       }
-      return { role: m.role, content: withSources(withImageText(m.content, m.image_count, m.image_note), m.sources) };
+      return { role: m.role, content: stamp + withSources(withImageText(m.content, m.image_count, m.image_note), m.sources) };
     });
     // Measured from the message before it even when that one is folded into the summary.
     const [before, newest] = all.slice(-2);
@@ -814,14 +818,19 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const decision = thinkingFor(model, decideThinking(body?.think, body?.effort, latest.content, previousReply, images.length > 0));
     const search = searchFor(model);
     privateSearches.forget(key);
-    // Images go with the message they came with (sent again for a retry); earlier ones are gone.
+    // The browser's times stamp the user's messages and note a break, as the database's do for stored chats.
+    const times = privateTimes(messages, deps.now?.() ?? new Date());
+    const stamp = (i: number) => (times && messages[i]!.role === 'user' ? `${sentAt(times[i]!, times[i - 1])} ` : '');
+    // Images go with the message they came with (sent again for a retry); earlier ones are gone. The browser
+    // holds replies as streamed, so they're cleaned here as a stored chat's are on saving (no copied stamp).
     const history: ChatMessage[] = messages.map((m, i) =>
       i === messages.length - 1 && images.length
-        ? { role: m.role, content: m.content, images }
-        : { role: m.role, content: withSources(withImageText(m.content, m.imageCount, null), m.sources) },
+        ? { role: m.role, content: stamp(i) + m.content, images }
+        : { role: m.role, content: stamp(i) + withSources(withImageText(m.role === 'assistant' ? plainSymbols(m.content) : m.content, m.imageCount, null), m.sources) },
     );
+    const pause = times && times.length > 1 ? pauseNote(times.at(-2)!, times.at(-1)!) : '';
     const notesOn = notesFor(model);
-    const turn = await assemble(user, history, latest.content, decision, search, { notesOn, notes: notesOn ? privateNotes.get(key) : '' });
+    const turn = await assemble(user, history, latest.content, decision, search, { notesOn, notes: notesOn ? privateNotes.get(key) : '', pause });
     return streamReply(c, privateTarget(key), turn, { decision, search, notes: notesOn, model: model.name });
   });
 

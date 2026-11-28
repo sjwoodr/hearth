@@ -73,6 +73,11 @@ export type FakeModel = {
 /** Pinned so the date in the search instructions is predictable. */
 export const NOW = new Date('2026-10-02T12:00:00Z');
 
+/** Prompt text without the send time on the start of a user's message (`sentAt`; its own tests check it). */
+export const unstamp = (content: string) => content.replace(/^\[(?:[A-Z][a-z]{2} )?\d{1,2}:\d{2} [AP]M\] /m, '');
+/** A prompt message without its send time. */
+export const unstamped = <T extends { content: string }>(message: T): T => ({ ...message, content: unstamp(message.content) });
+
 export const THINKING_TOKENS = 25;
 
 /**

@@ -8,7 +8,7 @@ import type { ChatMessage, EmbedFn, JsonFn } from './ollama.ts';
 import { searchMessages, toFtsQuery } from './search.ts';
 import { createSummarySweep, KEEP_RECENT_TOKENS, SUMMARIZE_ABOVE_TOKENS, summarizeIfLong } from './summarize.ts';
 import { timeNote } from './pause.ts';
-import { login, NOW, ORIGIN, sessionCookie, setupApp, type TestApp } from './testing.ts';
+import { login, NOW, ORIGIN, sessionCookie, setupApp, unstamp, unstamped, type TestApp } from './testing.ts';
 import { cleanTitle } from './titles.ts';
 import { createUser } from './users.ts';
 
@@ -100,7 +100,7 @@ describe('retry', () => {
     const evs = await events(await call(ctx.app, ctx.alice, 'POST', `/conversations/${id}/retry`));
     expect(evs.map((e) => e.type)).toContain('done');
     expect((await chatOf(ctx.app, ctx.alice, id)).messages.map((m) => m.content)).toEqual(['Question?', 'Answer.']);
-    expect(ctx.model.calls.at(-1)!.at(-1)).toEqual({ role: 'user', content: `${timeNote('alice', NOW)}\n\n[alice's message]\nQuestion?` });
+    expect(unstamped(ctx.model.calls.at(-1)!.at(-1)!)).toEqual({ role: 'user', content: `${timeNote('alice', NOW)}\n\n[alice's message]\nQuestion?` });
   });
 
   it('replaces the last reply instead of adding a second one', async () => {
@@ -510,7 +510,7 @@ describe('summarizing long chats', () => {
       .prepare("UPDATE conversations SET summary = 'They discussed an old question.', summary_through_message_id = ? WHERE id = ?")
       .run(through, id);
     await say(ctx.app, ctx.alice, id, 'a new question');
-    const sent = ctx.model.calls.at(-1)!.map((m) => m.content);
+    const sent = ctx.model.calls.at(-1)!.map((m) => unstamp(m.content));
     expect(sent).not.toContain('the old question');
     expect(sent.at(-1)).toBe('a new question');
     expect(sent[0]).toContain('They discussed an old question.');

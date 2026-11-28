@@ -13,7 +13,8 @@ const MAX_REPLY_CHARS = 64_000;
 const MAX_HISTORY_CHARS = 1_000_000;
 const MAX_SOURCES = 20;
 
-export type PrivateMessage = { role: 'user' | 'assistant'; content: string; imageCount: number; sources: Source[] | null };
+/** `at`: when the browser says it was sent (SQLite's UTC format), or null. */
+export type PrivateMessage = { role: 'user' | 'assistant'; content: string; imageCount: number; sources: Source[] | null; at: string | null };
 
 const isWebUrl = (url: unknown): url is string => {
   if (typeof url !== 'string' || url.length > 2000) return false;
@@ -50,11 +51,31 @@ export function parsePrivateHistory(value: unknown, maxUserChars: number): { mes
     if (m.content.length > max) return { error: `A message is too long (max ${max} characters).` };
     total += m.content.length;
     const imageCount = Number.isInteger(m.imageCount) && m.imageCount > 0 ? Math.min(m.imageCount, 4) : 0;
-    messages.push({ role: m.role, content: m.content, imageCount, sources: m.role === 'assistant' ? parseSources(m.sources) : null });
+    const at = typeof m.at === 'string' && SQLITE_TIME.test(m.at) && !Number.isNaN(timeOf(m.at)) ? (m.at as string) : null;
+    messages.push({ role: m.role, content: m.content, imageCount, sources: m.role === 'assistant' ? parseSources(m.sources) : null, at });
   }
   if (total > MAX_HISTORY_CHARS) return { error: 'This private chat is too long to send. Start a new one.' };
   if (messages.at(-1)!.role !== 'user') return { error: 'The last message must be yours.' };
   return { messages };
+}
+
+const SQLITE_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+const timeOf = (sqliteUtc: string) => Date.parse(`${sqliteUtc.replace(' ', 'T')}Z`);
+/** How far ahead of the server's clock a browser's may be before its times are ignored. */
+const CLOCK_SLACK_MS = 5 * 60 * 1000;
+
+/**
+ * When each message of a private chat was sent, by the browser's clock (it keeps the chat, so it keeps
+ * the times, as the database does for stored chats), or null to send the chat without times: a page from
+ * before they were sent, or one missing, out of order or ahead of the server's clock. All or none, so a
+ * stamp never sits beside a message without one. A wrong time only misleads the sender's own chat.
+ */
+export function privateTimes(messages: PrivateMessage[], now: Date): string[] | null {
+  const times = messages.map((m) => m.at);
+  if (times.some((t) => t === null)) return null;
+  const ms = times.map((t) => timeOf(t!));
+  if (ms.some((t, i) => i > 0 && t < ms[i - 1]!) || ms.at(-1)! > now.getTime() + CLOCK_SLACK_MS) return null;
+  return times as string[];
 }
 
 /** How long a private chat's search card stays answerable. */

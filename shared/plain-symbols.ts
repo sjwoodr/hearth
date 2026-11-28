@@ -36,8 +36,17 @@ function plainSpan(math: string): string | undefined {
   return text.replace(/\^\s*°/g, '°').replace(/\s+/g, ' ').trim();
 }
 
-/** The text with LaTeX symbol markup outside code turned into plain characters, and citation marks dropped. */
-export function plainSymbols(text: string): string {
+// The send time the prompt starts each user message with (server/pause.ts, `sentAt`), copied to the start
+// of a reply: 2 of 64 replies did ("[10:30 PM] It is 10:30 PM."), despite the prompt saying not to.
+const COPIED_STAMP = /^\s*\[(?:[A-Z][a-z]{2} )?\d{1,2}:\d{2}\s?[AP]M\]\s*/;
+
+/**
+ * The text with LaTeX symbol markup outside code turned into plain characters, citation marks dropped, and
+ * a send time copied from the user's messages taken off the start. Saved that way, a reply never shows the
+ * model a stamp of its own to copy next time.
+ */
+export function plainSymbols(markdown: string): string {
+  const text = markdown.replace(COPIED_STAMP, '');
   if (!text.includes('\\') && !text.includes('【')) return text;
   // Split out fenced blocks and inline code: LaTeX shown as code is meant literally.
   return text

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pauseNote, timeNote } from './pause.ts';
+import { pauseNote, sentAt, timeNote } from './pause.ts';
 import { timeGap } from '../shared/time-gap.ts';
 
 describe('pauseNote', () => {
@@ -34,6 +34,25 @@ describe('timeNote', () => {
     const at = new Date('2026-11-18T01:34:00Z');
     expect(timeNote('Steve', at, 'America/New_York')).toBe("[It's Tuesday 8:34 PM for Steve.]");
     expect(timeNote('Steve', at, 'UTC')).toBe("[It's Wednesday 1:34 AM for Steve.]");
+  });
+});
+
+describe('sentAt', () => {
+  const NY = 'America/New_York';
+
+  it("gives the clock time in the given zone, with the weekday on a chat's first message", () => {
+    expect(sentAt('2026-02-14 22:40:00', undefined, NY)).toBe('[Sat 5:40 PM]');
+    expect(sentAt('2026-02-14 22:40:00', undefined, 'UTC')).toBe('[Sat 10:40 PM]');
+  });
+
+  it("leaves the weekday out within a day and puts it back when the day changes, at that zone's midnight", () => {
+    expect(sentAt('2026-02-14 22:40:30', '2026-02-14 22:40:00', NY)).toBe('[5:40 PM]');
+    expect(sentAt('2026-02-14 22:40:00', '2026-02-13 04:00:00', NY)).toBe('[Sat 5:40 PM]');
+    // Two minutes apart across New York's midnight; in UTC both are the same morning.
+    expect(sentAt('2026-02-15 05:01:00', '2026-02-15 04:59:00', NY)).toBe('[Sun 12:01 AM]');
+    expect(sentAt('2026-02-15 05:01:00', '2026-02-15 04:59:00', 'UTC')).toBe('[5:01 AM]');
+    // A week apart lands on the same weekday, and is still a new day.
+    expect(sentAt('2026-02-21 22:40:00', '2026-02-14 22:40:00', NY)).toBe('[Sat 5:40 PM]');
   });
 });
 

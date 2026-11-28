@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { comingUpNote, mentionsComingUp } from './coming-up.ts';
 import { timeNote } from './pause.ts';
-import { call, NOW, setupApp, signIn, type TestApp } from './testing.ts';
+import { call, NOW, setupApp, signIn, unstamp, unstamped, type TestApp } from './testing.ts';
 
 describe('mentionsComingUp', () => {
   // The probe's failing messages first, then the shapes the rules are for.
@@ -81,13 +81,13 @@ describe('the note in a reply prompt', () => {
     const { id } = (await (await call(ctx.app, alice, 'POST', '/conversations')).json()) as { id: number };
 
     await say(ctx.app, alice, id, `Hi! ${PLANS}`);
-    expect(ctx.model.calls.at(-1)!.at(-1)).toEqual({
+    expect(unstamped(ctx.model.calls.at(-1)!.at(-1)!)).toEqual({
       role: 'user',
       content: `${timeNote('alice', NOW)}\n${comingUpNote('alice', PLANS)}\n\n[alice's message]\nHi! ${PLANS}`,
     });
 
     await say(ctx.app, alice, id, PLANS);
-    expect(ctx.model.calls.at(-1)!.at(-1)).toEqual({
+    expect(unstamped(ctx.model.calls.at(-1)!.at(-1)!)).toEqual({
       role: 'user',
       content: `${comingUpNote('alice', PLANS)}\n\n[alice's message]\n${PLANS}`,
     });
@@ -95,8 +95,8 @@ describe('the note in a reply prompt', () => {
     // The next message mentions nothing: no note, and the earlier ones are in the history as written.
     await say(ctx.app, alice, id, 'The mango here is unreal.');
     const prompt = ctx.model.calls.at(-1)!;
-    expect(prompt.at(-1)).toEqual({ role: 'user', content: 'The mango here is unreal.' });
-    expect(prompt.filter((m) => m.role === 'user').map((m) => m.content)).toEqual([`Hi! ${PLANS}`, PLANS, 'The mango here is unreal.']);
+    expect(unstamped(prompt.at(-1)!)).toEqual({ role: 'user', content: 'The mango here is unreal.' });
+    expect(prompt.filter((m) => m.role === 'user').map((m) => unstamp(m.content))).toEqual([`Hi! ${PLANS}`, PLANS, 'The mango here is unreal.']);
 
     const stored = ctx.db.prepare("SELECT content FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id").all(id) as { content: string }[];
     expect(stored.map((m) => m.content)).toEqual([`Hi! ${PLANS}`, PLANS, 'The mango here is unreal.']);

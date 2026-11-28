@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createModelChoice } from './active-model.ts';
 import { getNotes, MAX_NOTES_CHARS, NOTES_INSTRUCTIONS, PrivateNotes, saveNotes } from './chat-notes.ts';
 import { openDb, type DB } from './db.ts';
-import { call, setupApp, signIn, type TestApp } from './testing.ts';
+import { call, setupApp, signIn, unstamp, type TestApp } from './testing.ts';
 
 // Spoiler-like text the app must never hand to the browser, wherever it looks.
 const PLAN = 'SPOILER-7f3a: the baker did it, for the inheritance. Clues: flour (ch. 1), a torn apron (ch. 2).';
@@ -59,8 +59,8 @@ describe('chat notes', () => {
     expect(after.messages.map((m) => m.notes_saved)).toEqual([false, true, false, false]);
     const next = ctx.model.calls.at(-1)!;
     expect(next[0]!.content).toBe(saving![0]!.content); // the system prompt didn't change: the cache holds
-    expect(next.at(-1)!.content).toBe(`[Your notes for this chat; only you can see them]\n${PLAN}\n\n[alice's message]\nNext chapter please.`);
-    expect(next.find((m) => m.content.includes('Plan the mystery'))!.content).toBe('Plan the mystery in your notes, then write chapter 1.');
+    expect(unstamp(next.at(-1)!.content)).toBe(`[Your notes for this chat; only you can see them]\n${PLAN}\n\n[alice's message]\nNext chapter please.`);
+    expect(unstamp(next.find((m) => m.content.includes('Plan the mystery'))!.content)).toBe('Plan the mystery in your notes, then write chapter 1.');
   });
 
   it('never puts the notes in anything the app reads', async () => {

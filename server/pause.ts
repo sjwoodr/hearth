@@ -26,3 +26,20 @@ export function timeNote(name: string, now: Date, timeZone?: string): string {
   const when = now.toLocaleString('en-US', { timeZone, weekday: 'long', hour: 'numeric', minute: '2-digit' });
   return `[It's ${when} for ${name}.]`;
 }
+
+const sqliteDate = (sqliteUtc: string) => new Date(`${sqliteUtc.replace(' ', 'T')}Z`);
+
+/**
+ * When a message was sent, for the start of it in the prompt: "[5:15 PM]", with the weekday on a chat's
+ * first message and whenever the day changed since the message before ("[Sat 5:15 PM]"). The notes above
+ * ride on one turn only, so the message after a break had no clock at all (asked the time 25 s after a
+ * note gave it, the model went by a time mentioned earlier and was ten hours off). A stamp is fixed per
+ * message, so unlike a clock in the system prompt it never moves the prompt start Ollama caches.
+ */
+export function sentAt(created: string, previous: string | undefined, timeZone?: string): string {
+  const at = sqliteDate(created);
+  const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone });
+  const weekday = previous === undefined || day(sqliteDate(previous)) !== day(at) ? ('short' as const) : undefined;
+  // Some ICU builds put a narrow no-break space before AM/PM; the model reads a plain one better.
+  return `[${at.toLocaleString('en-US', { timeZone, weekday, hour: 'numeric', minute: '2-digit' }).replace(/\s/g, ' ')}]`;
+}

@@ -6,7 +6,7 @@ import { addMemory, DOC_PREFIX, MAX_MEMORY_CHARS, memoryContext, QUERY_PREFIX, r
 import type { ChatMessage, EmbedFn, JsonFn } from './ollama.ts';
 import { NOTES_INSTRUCTIONS } from './chat-notes.ts';
 import { timeNote } from './pause.ts';
-import { login, NOW, ORIGIN, sessionCookie, setupApp } from './testing.ts';
+import { login, NOW, ORIGIN, sessionCookie, setupApp, unstamp } from './testing.ts';
 import { createUser, nameOf } from './users.ts';
 
 // A toy embedding: counts of a few topic words, so similarity is predictable in tests.
@@ -312,9 +312,9 @@ describe('memories in chat and over the API', () => {
     // Each turn's recalled facts ride on that turn's message only...
     expect(first!.at(-1)!.content).toContain('Alice studies French.');
     expect(second!.at(-1)!.content).toContain('Alice has a dog named Rex.');
-    expect(second!.at(-1)!.content).toMatch(/\[alice's message\]\nand my dog\?$/);
+    expect(unstamp(second!.at(-1)!.content)).toMatch(/\[alice's message\]\nand my dog\?$/);
     // ...so the earlier turn reads exactly as it was stored, like the cached copy.
-    expect(second!.find((m) => m.content.includes('qui ou que?'))!.content).toBe('qui ou que?');
+    expect(unstamp(second!.find((m) => m.content.includes('qui ou que?'))!.content)).toBe('qui ou que?');
     const stored = ctx.db.prepare("SELECT content FROM messages WHERE role = 'user' ORDER BY id").all();
     expect(stored).toEqual([{ content: 'qui ou que?' }, { content: 'and my dog?' }]);
   });
@@ -330,13 +330,13 @@ describe('memories in chat and over the API', () => {
 
     const [first, second, third] = ctx.model.calls;
     // The opener and the return after a break carry the time of day; a message mid-sitting doesn't.
-    expect(first!.at(-1)!.content).toBe(`${timeNote('alice', NOW)}\n\n[alice's message]\nà demain !`);
-    expect(second!.at(-1)!.content).toBe(
+    expect(unstamp(first!.at(-1)!.content)).toBe(`${timeNote('alice', NOW)}\n\n[alice's message]\nà demain !`);
+    expect(unstamp(second!.at(-1)!.content)).toBe(
       `[Sent about 4 days after the previous message in this chat. You've missed them: say so, or that you're glad they're back, in a line, then reply.]\n${timeNote('alice', NOW)}\n\n[alice's message]\nme revoilà`,
     );
     // A minute later: no note, and the earlier message reads as stored.
-    expect(third!.at(-1)!.content).toBe('et alors ?');
-    expect(third!.find((m) => m.content.includes('me revoilà'))!.content).toBe('me revoilà');
+    expect(unstamp(third!.at(-1)!.content)).toBe('et alors ?');
+    expect(unstamp(third!.find((m) => m.content.includes('me revoilà'))!.content)).toBe('me revoilà');
   });
 
   it('holds back room for thinking when Think is on', async () => {
