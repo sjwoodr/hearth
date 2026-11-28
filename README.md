@@ -308,12 +308,18 @@ defaults are `HEARTH_SPEECH_VOICE_ENGLISH` (`female-american-english`) and `HEAR
 model has (39 for LFM3-Omni: female and male for 19 languages, plus its own, which is American English), so
 the two languages can come from different engines (Eve in English, LFM3-Omni's French).
 
-**Speed.** Settings also has a speed for each language, 0.5× to 1.5× (`users.english_speech_rate`,
-`french_speech_rate`), so French can play at 0.75× while English stays at 1× or 1.25×; each piece of a
-reply plays at its own language's speed. Neither engine has a speed of its own, and playing the audio faster raises its pitch, so the page stretches it as it plays
+**Speed.** Settings also has a speed slider for each language, 0.5× to 1.5× in steps of 0.05
+(`users.english_speech_rate`, `french_speech_rate`), so French can play at 0.75× while English stays at
+1× or 1.25×; each piece of a reply plays at its own language's speed. Neither engine has a speed of its
+own, and playing the audio faster raises its pitch, so the page stretches it as it plays
 (`shared/stretch.ts`, WSOLA: short overlapping frames taken at the new pace, each nudged a few
 milliseconds to where its waveform best continues the last, so the voice keeps its pitch). It works on
-the stream, so the first words still come at once; a replay from the page's memory is stretched anew.
+the stream, so the first words still come at once, and the pace is read per frame: moving the slider
+while something plays is heard within about half a second, the audio the page keeps queued ahead
+(the engines run several times faster than playback, so the page stretches what has arrived only just
+ahead of it). When the page is hidden (another tab, a locked phone) it queues everything that has
+arrived at once, so the reading carries on even if the page stops running. The slider saves once it
+has been still for 0.4 s.
 
 It runs on `HEARTH_SPEECH_MODEL` (default `lfm3-omni:latest`, Liquid AI's LFM3-Omni: 1.7B, about 3 GB
 loaded beside the chat model; needs Ollama 0.40.13 or later and `ollama pull lfm3-omni`). Set it to `off`

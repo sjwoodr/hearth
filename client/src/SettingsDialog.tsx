@@ -3,7 +3,7 @@
 // the controls that act for everyone (pause every model call, switch the model).
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { voiceLabel, type SpeechLanguage } from '../../shared/speech.ts';
-import { SPEECH_RATES } from '../../shared/stretch.ts';
+import { SPEECH_RATE_MARKS, SPEECH_RATE_MAX, SPEECH_RATE_MIN, SPEECH_RATE_STEP, speechRateLabel } from '../../shared/stretch.ts';
 import { ApiError, type ActiveModel, type ModelPause, type UserSettings } from './api.ts';
 import { ModelControls } from './ModelPicker.tsx';
 import { SpeakButton, SpeakerIcon } from './SpeakButton.tsx';
@@ -104,7 +104,6 @@ const VOICE_LANGUAGES: { language: SpeechLanguage; label: string; sample: (assis
 ];
 
 const POCKET = 'pocket:';
-const rateLabel = (rate: number) => `${rate}×`;
 
 function ReadingAloud({ assistant, onError }: { assistant: string; onError: (message: string) => void }) {
   const speech = useSpeech();
@@ -162,29 +161,38 @@ function ReadingAloud({ assistant, onError }: { assistant: string; onError: (mes
             <SpeakButton id={`voice-sample-${language}`} text={() => sample(assistant)} label={`Hear a sample in ${label}`} language={language}>
               Hear a sample
             </SpeakButton>
-            <div className="speed-choices" role="radiogroup" aria-label={`${label} speed`}>
-              {SPEECH_RATES.map((rate) => (
-                <button
-                  key={rate}
-                  type="button"
-                  role="radio"
-                  aria-checked={speech.rates[language] === rate}
-                  className={speech.rates[language] === rate ? 'on' : undefined}
-                  onClick={() => {
-                    onError('');
-                    chooseSpeechRate(language, rate).catch((err) => onError(err instanceof ApiError ? err.message : "Couldn't save the speed."));
-                  }}
-                >
-                  {rateLabel(rate)}
-                </button>
-              ))}
+            <div className="speed">
+              <input
+                type="range"
+                min={SPEECH_RATE_MIN}
+                max={SPEECH_RATE_MAX}
+                step={SPEECH_RATE_STEP}
+                list="speed-marks"
+                value={speech.rates[language]}
+                aria-label={`${label} speed`}
+                aria-valuetext={speechRateLabel(speech.rates[language])}
+                onChange={(e) => {
+                  onError('');
+                  chooseSpeechRate(language, Number(e.target.value)).catch((err) =>
+                    onError(err instanceof ApiError ? err.message : "Couldn't save the speed."),
+                  );
+                }}
+              />
+              <output className="speed-value" aria-hidden="true">
+                {speechRateLabel(speech.rates[language])}
+              </output>
             </div>
           </div>
         );
       })}
+      <datalist id="speed-marks">
+        {SPEECH_RATE_MARKS.map((mark) => (
+          <option key={mark} value={mark} />
+        ))}
+      </datalist>
       <p className="muted small">
         Each language has its own speed, so French can be slower than English. The voice keeps its pitch at any speed, and
-        a change applies to the next thing read.
+        a change is heard straight away, even in the middle of something being read.
       </p>
     </section>
   );

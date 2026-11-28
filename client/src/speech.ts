@@ -6,7 +6,7 @@
 // Pieces already heard are kept in memory, so a replay is instant.
 import { useEffect, useSyncExternalStore } from 'react';
 import { pcm16Decoder, readWavHeader, speechParts, type SpeechLanguage, type SpeechPart } from '../../shared/speech.ts';
-import { stretchAll, stretcher } from '../../shared/stretch.ts';
+import { stretcher, toSpeechRate, type Stretcher } from '../../shared/stretch.ts';
 import { api, ApiError } from './api.ts';
 
 export type SpeechState = {
@@ -79,19 +79,28 @@ export async function chooseVoice(language: SpeechLanguage, voice: string): Prom
   }
 }
 
-/** The speeds this user's settings say (from /me); they apply to the next thing read. */
+/** The speeds this user's settings say (from /me). */
 export const setSpeechRates = (rates: Record<SpeechLanguage, number>) => set({ rates });
 
-/** Saves this user's speed for `language`; it applies to the next thing read. */
-export async function chooseSpeechRate(language: SpeechLanguage, rate: number): Promise<void> {
-  const before = state.rates;
-  set({ rates: { ...state.rates, [language]: rate } });
-  try {
-    await api.saveSettings({ speechRates: { [language]: rate } });
-  } catch (err) {
-    set({ rates: before });
-    throw err;
-  }
+// A slider sends a value per step while it's dragged: the player follows each at once (even mid-piece),
+// and the server is told once the slider has been still this long.
+const SAVE_AFTER_MS = 400;
+const saveTimers: Partial<Record<SpeechLanguage, ReturnType<typeof setTimeout>>> = {};
+
+/**
+ * This user's speed for `language`, heard from the next ~15 ms of audio on (anything already playing
+ * included, within about half a second), and saved once it settles. The promise settles with that save;
+ * one replaced by a later move never settles.
+ */
+export function chooseSpeechRate(language: SpeechLanguage, rate: number): Promise<void> {
+  const value = toSpeechRate(rate);
+  set({ rates: { ...state.rates, [language]: value } });
+  clearTimeout(saveTimers[language]);
+  return new Promise((resolve, reject) => {
+    saveTimers[language] = setTimeout(() => {
+      api.saveSettings({ speechRates: { [language]: value } }).then(() => resolve(), reject);
+    }, SAVE_AFTER_MS);
+  });
 }
 
 // ── playback ──
@@ -150,21 +159,59 @@ export function toggleSpeaking(key: string, text: string, opts: { language?: Spe
   const mine: Run = { key, abort: new AbortController(), sources: new Set() };
   run = mine;
   set({ playing: key, waiting: true, failed: null });
-  play(out, mine, parts, voices, state.rates).catch((err) => {
+  play(out, mine, parts, voices).catch((err) => {
     if (run !== mine) return; // stopped: the abort is what failed
     stopSpeaking();
     set({ failed: { key, message: err instanceof ApiError ? err.message : "Couldn't read that aloud." } });
   });
 }
 
-// Margin for scheduling a block ahead of the audio clock. Arriving audio is gathered into blocks of
-// BLOCK_S (fewer nodes), except while less than LOW_S is queued to play: then each piece goes as it comes,
-// so the start is quick and a slow moment doesn't leave a silence.
-const LEAD_S = 0.06;
-const BLOCK_S = 0.4;
-const LOW_S = 0.3;
+// The player keeps about AHEAD_S of audio scheduled while the page is visible, stretching the next STEP_S
+// of what has arrived whenever the queue runs low, so a speed changed while it plays is heard within about
+// that. Both engines make audio several times faster than it plays, so otherwise a whole piece (up to ~20 s)
+// would be stretched and scheduled the moment it arrived, at the speed of that moment. A hidden page (another
+// tab, a locked phone) may not run again until it's shown, so then everything that has arrived is scheduled
+// at once, as it was before the speed could change mid-piece.
+const LEAD_S = 0.06; // margin for scheduling a block ahead of the audio clock
+const AHEAD_S = 0.5;
+const STEP_S = 0.1;
+const TICK_MS = 40;
 
-async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: Record<SpeechLanguage, string>, speeds: Record<SpeechLanguage, number>) {
+/** One piece's audio: filled as its bytes arrive (or at once, from memory), drained by the pump. */
+type Feed = {
+  language: SpeechLanguage;
+  /** 0 until its WAV header has arrived. */
+  sampleRate: number;
+  chunks: Float32Array[];
+  length: number;
+  done: boolean;
+  error?: unknown;
+};
+
+const add = (feed: Feed, samples: Float32Array) => {
+  feed.chunks.push(samples);
+  feed.length += samples.length;
+};
+
+/** Up to `n` samples off the front of what's waiting. */
+function take(feed: Feed, n: number): Float32Array {
+  const out = new Float32Array(Math.min(n, feed.length));
+  let at = 0;
+  while (at < out.length) {
+    const chunk = feed.chunks[0]!;
+    const used = Math.min(chunk.length, out.length - at);
+    out.set(chunk.subarray(0, used), at);
+    at += used;
+    if (used === chunk.length) feed.chunks.shift();
+    else feed.chunks[0] = chunk.subarray(used);
+  }
+  feed.length -= out.length;
+  return out;
+}
+
+const pageHidden = () => document.visibilityState === 'hidden';
+
+async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: Record<SpeechLanguage, string>) {
   let at = 0; // when the next block starts, on the audio clock
   const queued = () => at - out.currentTime;
   const schedule = (samples: Float32Array, rate: number) => {
@@ -188,20 +235,79 @@ async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: R
     };
     if (state.waiting) set({ waiting: false });
   };
-  for (const part of parts) {
-    const voice = voices[part.language];
-    const speed = speeds[part.language];
-    const key = `${voice}\n${part.text}`;
-    const kept = heard.get(key);
-    if (kept) {
-      heard.delete(key); // to the back of the line
-      heard.set(key, kept);
-      schedule(stretchAll(kept.samples, speed, kept.rate), kept.rate);
-    } else {
-      await stream(part, voice, speed, mine, schedule, queued);
+
+  let wakeUp: (() => void) | undefined;
+  const wake = () => wakeUp?.();
+  const feeds: Feed[] = parts.map((p) => ({ language: p.language, sampleRate: 0, chunks: [], length: 0, done: false }));
+  // The pieces in order, each asked for once the last has fully arrived (one request at a time), or from memory.
+  const fetching = (async () => {
+    for (const [i, part] of parts.entries()) {
+      const feed = feeds[i]!;
+      const voice = voices[part.language];
+      const key = `${voice}\n${part.text}`;
+      try {
+        const kept = heard.get(key);
+        if (kept) {
+          heard.delete(key); // to the back of the line
+          heard.set(key, kept);
+          feed.sampleRate = kept.rate;
+          add(feed, kept.samples);
+        } else {
+          await fill(feed, part, voice, mine, wake);
+        }
+      } catch (err) {
+        feed.error = err;
+        return;
+      } finally {
+        feed.done = true;
+        wake();
+      }
+      if (run !== mine) return;
     }
-    if (run !== mine) return;
+  })();
+
+  // Stretches and schedules what has arrived, at each language's speed as it is now; true once all is scheduled.
+  let index = 0;
+  let stretch: Stretcher | undefined;
+  const pump = (all: boolean): boolean => {
+    while (index < feeds.length) {
+      if (run !== mine) return true;
+      const feed = feeds[index]!;
+      if (feed.error) throw feed.error;
+      if (feed.sampleRate && !stretch) stretch = stretcher(() => state.rates[feed.language], feed.sampleRate);
+      while (stretch && feed.length && (all || queued() < AHEAD_S)) {
+        schedule(stretch.push(take(feed, all ? feed.length : Math.round(feed.sampleRate * STEP_S))), feed.sampleRate);
+      }
+      if (feed.length || !feed.done) return false;
+      if (stretch) schedule(stretch.end(), feed.sampleRate);
+      stretch = undefined;
+      index++;
+    }
+    return true;
+  };
+  // Going hidden: schedule everything that's here now, while the page still runs.
+  const onHide = () => {
+    if (!pageHidden()) return;
+    try {
+      pump(true);
+    } catch {
+      // the loop below reports it
+    }
+  };
+  document.addEventListener('visibilitychange', onHide);
+  try {
+    while (!pump(pageHidden())) {
+      await new Promise<void>((resolve) => {
+        wakeUp = resolve;
+        setTimeout(resolve, TICK_MS);
+      });
+      wakeUp = undefined;
+    }
+  } finally {
+    document.removeEventListener('visibilitychange', onHide);
   }
+  await fetching;
+  if (run !== mine) return;
   // Everything is scheduled; the last block's end says when it's over (or now, if nothing was).
   mine.abort.abort('done');
   if (mine.sources.size === 0 && run === mine) {
@@ -210,31 +316,14 @@ async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: R
   }
 }
 
-/** One piece from the server, scheduled block by block as its bytes arrive (stretched to `speed`). */
-async function stream(
-  { text, language }: SpeechPart,
-  voice: string,
-  speed: number,
-  mine: Run,
-  schedule: (samples: Float32Array, rate: number) => void,
-  queued: () => number,
-) {
+/** One piece from the server, into its feed as its bytes arrive; kept in memory for a replay once whole. */
+async function fill(feed: Feed, { text, language }: SpeechPart, voice: string, mine: Run, wake: () => void) {
   const res = await api.speech(text, voice, language, mine.abort.signal);
   const reader = res.body!.getReader();
   let head: Uint8Array = new Uint8Array(0);
   let format: ReturnType<typeof readWavHeader>;
   let decode: ReturnType<typeof pcm16Decoder> | undefined;
-  let stretch: ReturnType<typeof stretcher> | undefined;
   const all: Float32Array[] = []; // as spoken, for a replay at whatever speed
-  let pending: Float32Array[] = [];
-  let pendingLength = 0;
-  const flush = (last: boolean) => {
-    if (!format || !pendingLength) return;
-    if (!last && pendingLength < format.sampleRate * BLOCK_S && queued() > LOW_S) return;
-    schedule(join(pending, pendingLength), format.sampleRate);
-    pending = [];
-    pendingLength = 0;
-  };
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -244,24 +333,15 @@ async function stream(
       format = readWavHeader(head);
       if (!format) continue;
       decode = pcm16Decoder(format.channels);
-      stretch = stretcher(speed, format.sampleRate);
+      feed.sampleRate = format.sampleRate;
       bytes = head.subarray(format.dataOffset);
     }
     const samples = decode!(bytes);
     if (!samples.length) continue;
     all.push(samples);
-    const played = stretch!.push(samples);
-    if (!played.length) continue;
-    pending.push(played);
-    pendingLength += played.length;
-    flush(false);
+    add(feed, samples);
+    wake();
   }
-  const rest = stretch?.end();
-  if (rest?.length) {
-    pending.push(rest);
-    pendingLength += rest.length;
-  }
-  flush(true);
   if (format) remember(`${voice}\n${text}`, join(all, all.reduce((n, s) => n + s.length, 0)), format.sampleRate);
 }
 

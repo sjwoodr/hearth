@@ -24,6 +24,16 @@ describe("a user's own settings", () => {
     expect(await (await call(ctx.app, bob, 'GET', '/settings')).json()).toEqual({ speechRates: NORMAL, showTimes: false });
   });
 
+  it('takes any speed on the slider, and keeps it tidy', async () => {
+    const ctx = setupApp();
+    const alice = await signIn(ctx, 'alice');
+    expect((await (await call(ctx.app, alice, 'PUT', '/settings', { speechRates: { english: 1.15, french: 0.8500000000000001 } })).json()).speechRates).toEqual({
+      english: 1.15,
+      french: 0.85,
+    });
+    expect(ctx.db.prepare("SELECT french_speech_rate AS fr FROM users WHERE username = 'alice'").get()).toEqual({ fr: 0.85 });
+  });
+
   it('sets both languages from one speed, as a page from before sends it', async () => {
     const ctx = setupApp();
     const alice = await signIn(ctx, 'alice');
@@ -42,7 +52,9 @@ describe("a user's own settings", () => {
       { speechRates: [] },
       { speechRates: 0.75 },
       { speechRates: { english: 1.25 }, speechRate: 3 },
-      { speechRate: 0.6 },
+      { speechRate: 0.62 },
+      { speechRates: { french: 0.45 } },
+      { speechRates: { english: 1.55 } },
       { showTimes: 1 },
       { speechRates: { english: 1.5 }, showTimes: 'no' },
     ];

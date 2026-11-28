@@ -498,12 +498,10 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .settings-section h3 { margin: 0 0 0.35rem; font-size: 1rem; }
 .settings-section h4 { margin: 0.5rem 0 0.25rem; font-size: 0.95rem; }
 .settings-section .check { display: flex; align-items: center; gap: 0.5rem; }
-/* The speed, as one row of choices. */
-.speed-choices { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-.voice-row .speed-choices { flex-basis: 100%; }
-.speed-choices button { min-width: 3.2rem; padding: 0.25rem 0.5rem; background: var(--surface); color: var(--text); border: 1px solid var(--border);
-  font-variant-numeric: tabular-nums; }
-.speed-choices button.on { border-color: var(--accent); background: var(--user-bubble); font-weight: 600; }
+/* A speed per language: a slider from 0.5× to 1.5× with its value beside it, a whole row under the voice. */
+.speed { display: flex; align-items: center; gap: 0.6rem; flex-basis: 100%; }
+.speed input[type='range'] { flex: 1; min-width: 0; accent-color: var(--accent); height: 1.6rem; }
+.speed-value { min-width: 3.4em; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 /* When a message was sent (Settings, Debug): under it, on its side. */
 .sent-at { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .bubble.user .message-meta { justify-content: flex-end; }

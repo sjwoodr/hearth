@@ -775,6 +775,18 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   each from 024's one `speech_rate`, now unread); `PUT /settings` takes `speechRates` (some languages) and
   still `speechRate` (both, a page from before). Checked in WebKit and Chromium with 2 s of tone stubbed in:
   English at 1.25× played 1.59-1.66 s, French at 0.75× 2.66-2.74 s, both kept across a reload.
+  **A slider, heard while it plays** (same night, owner's request): any 0.05 step from 0.5 to 1.5
+  (`isSpeechRate`, `toSpeechRate` stores it tidy: a slider sends 0.8500000000000001); the stretcher asks the
+  pace per frame (`stretcher(() => rate)`), and the end is placed by the last frame's pace. The catch: both
+  engines make audio 2-7× faster than it plays, and the player used to stretch and schedule a whole piece (up
+  to ~20 s) as it arrived, so a change would only reach the next piece. Now arriving audio waits in a queue
+  per piece and a pump stretches 0.1 s at a time whenever under 0.5 s is scheduled; a hidden page schedules
+  all that has arrived (on `visibilitychange` too), as before, so a locked phone keeps reading. Measured in
+  WebKit and Chromium on 4 s of stubbed tone: 3.98-4.07 s untouched; moved to 1.5× after 1 s, 3.19-3.21 s
+  (1 s + the ~0.5 s queued + the rest at 1.5×); a replay moved to 0.5×, 6.45-6.58 s; hidden first, 4.03-4.05
+  s (the change had nothing left to reach). Mutation-checked (11 sabotages, all caught after an exact test of
+  where the output ends after a change). **Mute those checks**: headless browsers play through the
+  machine's real speakers (`--mute-audio` for Chromium, a null PulseAudio sink for WebKit).
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so
   `shared/plain-symbols.ts` converts known symbol commands on save and on render. It only touches short
@@ -810,7 +822,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/web-search.ts` | `web_search` tool, search instructions, SearXNG client, `PendingSearches` |
 | `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence, colon side and quoted French phrase to its language's voice; `fallback` for the popup), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, after each paragraph, in the word popup and the voice picker (Settings) |
 | `server/pocket-tts.ts`, `deploy/pocket-tts/` | Pocket TTS, reading aloud's second engine: `pocketTts` (a client per language server, one request at a time), `pocketVoices`; the image (CPU PyTorch, weights and voices baked in) and the chart's `pocketTts` |
-| `shared/stretch.ts` | the reading-aloud speed: `SPEECH_RATES`, `stretcher` (WSOLA on the stream, pitch kept), `stretchAll` (a replay) |
+| `shared/stretch.ts` | the reading-aloud speed: the slider's range and step (`isSpeechRate`, `toSpeechRate`, `SPEECH_RATE_MARKS`), `stretcher` (WSOLA on the stream, pitch kept, the pace asked per frame), `stretchAll` |
 | `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.english_speech_rate`, `french_speech_rate`, `show_times`, migrations 024-025; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |
 | `shared/speak-blocks.ts` | `markSpeakBlocks`: which top-level blocks of a reply get a paragraph speaker and the Markdown each reads, marked on the hast tree from a rehype plugin in `client/src/Markdown.tsx` (tested on react-markdown's real trees in `server/speak-blocks.test.ts`) |
 | `server/persona.ts` | who each user's assistant is: name and description (`personas`, `persona_history`, last 20 kept), `assistantNameFor` (used by the prompt, summaries and extraction); routes in `memory-routes.ts` (`GET`/`PUT /persona`, `POST /persona/restore`, `DELETE /persona/history/:id`), page in `client/src/MemoriesView.tsx` (its About <name> tab) |
