@@ -1,10 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, onModelHeader, onServerVersion, PAGE_VERSION, type ContextUse, type Conversation, type Me, type ModelHeader, type SearchHit } from './api.ts';
+import {
+  api,
+  ApiError,
+  onModelHeader,
+  onPauseHeader,
+  onServerVersion,
+  PAGE_VERSION,
+  type ContextUse,
+  type Conversation,
+  type Me,
+  type ModelHeader,
+  type SearchHit,
+} from './api.ts';
 import { chatSpan } from '../../shared/chat-span.ts';
 import { ContextMeter } from './ContextMeter.tsx';
 import { ConversationView } from './ConversationView.tsx';
 import { MemoriesView } from './MemoriesView.tsx';
-import { ModelPicker } from './ModelPicker.tsx';
+import { ModelPicker, pauseEnd } from './ModelPicker.tsx';
 import { RenameChat } from './RenameChat.tsx';
 
 const readHash = (): number | undefined => {
@@ -56,6 +68,8 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const [model, setModel] = useState<ModelHeader | undefined>(undefined);
   const [modelNotice, setModelNotice] = useState('');
   const [picking, setPicking] = useState(false);
+  // An admin's pause on every model call (X-Hearth-Paused on every answer): when it ends, or null.
+  const [pausedUntil, setPausedUntil] = useState<string | null>(null);
   const [revealChange, setRevealChange] = useState(false);
   // The open chat's context use, reported by ConversationView.
   const [context, setContext] = useState<ContextUse | null>(null);
@@ -84,6 +98,14 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
       }),
     [],
   );
+
+  useEffect(() => onPauseHeader(setPausedUntil), []);
+  // A pause ends by itself on the server; take the banner down then too, without waiting for a request.
+  useEffect(() => {
+    if (!pausedUntil) return;
+    const timer = setTimeout(() => setPausedUntil(null), Math.max(Date.parse(pausedUntil) - Date.now(), 0) + 1000);
+    return () => clearTimeout(timer);
+  }, [pausedUntil]);
 
   useEffect(
     () =>
@@ -415,8 +437,20 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             </button>
           </p>
         )}
+        {pausedUntil && (
+          <p className="notice banner" role="status">
+            Paused for maintenance until {pauseEnd(pausedUntil)}: replies, word lookups and reading aloud are off until then.
+            {me.isAdmin && (
+              <button type="button" className="link" onClick={() => api.resumeModels().then(() => setPausedUntil(null), handleError)}>
+                Resume now
+              </button>
+            )}
+          </p>
+        )}
         {picking && (
           <ModelPicker
+            pausedUntil={pausedUntil}
+            onPause={(pause) => setPausedUntil(pause?.until ?? null)}
             onClose={() => setPicking(false)}
             onSwitched={(active) => {
               // This browser made the switch, so the next header showing it isn't news.

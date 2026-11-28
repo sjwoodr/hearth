@@ -28,6 +28,7 @@ import { describeWaitingImages, parseImages, PendingImages, withImageText } from
 import { plainSymbols } from '../shared/plain-symbols.ts';
 import { SELF_CORRECTION, shouldThink, type ReplyDecision } from './think-router.ts';
 import type { ModelChoice } from './active-model.ts';
+import type { ModelPause } from './model-pause.ts';
 import type { ModelInfo } from './ollama.ts';
 import { isEffort, type Effort } from '../shared/think-effort.ts';
 import type { DB } from './db.ts';
@@ -92,6 +93,8 @@ export type ChatDeps = {
   modelChoice?: ModelChoice;
   /** What a model can do (Ollama's capabilities: vision, thinking, tools); undefined: can't tell. */
   modelCatalog?: { list(): Promise<ModelInfo[]>; capabilities(name: string): Promise<string[] | undefined> };
+  /** An admin's pause on every model call (model-pause.ts): routes that call a model refuse while it lasts. */
+  modelPause?: ModelPause;
 };
 
 /**

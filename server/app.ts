@@ -4,6 +4,7 @@ import { csrf } from 'hono/csrf';
 import { registerChatRoutes, type ChatDeps } from './chat.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
 import { registerModelRoutes } from './model-routes.ts';
+import { callsModel } from './model-pause.ts';
 import { assistantNameFor } from './persona.ts';
 import type { DB } from './db.ts';
 import { registerHealthRoutes, type ModelsProbe } from './health.ts';
@@ -119,6 +120,15 @@ export function createApp(opts: AppOptions) {
     if (model) {
       c.header('X-Hearth-Model', model.model);
       c.header('X-Hearth-Model-Default', model.isDefault ? '1' : '0');
+    }
+    // And whether an admin has paused the models (until when, or 0), for the banner every user sees.
+    if (opts.modelPause) {
+      const pause = opts.modelPause.current();
+      c.header('X-Hearth-Paused', pause?.until ?? '0');
+      // Refused before anything is saved, so a sent message goes back to its box (model-pause.ts).
+      if (pause && callsModel(c.req.method, c.req.path)) {
+        return c.json({ error: 'Paused for maintenance by an admin. Try again once it ends.', pausedUntil: pause.until }, 503);
+      }
     }
     await next();
   });

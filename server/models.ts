@@ -5,8 +5,19 @@ import { createModelChoice } from './active-model.ts';
 import { createModelScheduler } from './busy.ts';
 import type { DB } from './db.ts';
 import { schedulerHooks, watchScheduler } from './metrics.ts';
+import { createModelPause, pausable, pausableChat } from './model-pause.ts';
 import type { config as appConfig } from './config.ts';
-import { ollamaEmbed, ollamaJson, ollamaModelLoaded, ollamaSpeech, ollamaVoices, type ChatFn, type Endpoint, type JsonFn } from './ollama.ts';
+import {
+  ollamaEmbed,
+  ollamaJson,
+  ollamaModelLoaded,
+  ollamaSpeech,
+  ollamaUnload,
+  ollamaVoices,
+  type ChatFn,
+  type Endpoint,
+  type JsonFn,
+} from './ollama.ts';
 
 type Config = typeof appConfig;
 
@@ -36,25 +47,38 @@ export function backgroundJobs(role: string) {
 
 /**
  * `db` holds the active model (an admin's switch, see active-model.ts): chat, thinking and every
- * background job ask it per call, so a switch reaches every process without a restart.
+ * background job ask it per call, so a switch reaches every process without a restart. It also holds
+ * an admin's pause (model-pause.ts): every model function here refuses while one is in force.
  */
 export function connectModels(config: Config, db: DB) {
   // With a gateway it schedules every hearth process's calls; without one, this process schedules its own.
   const endpoint: Endpoint = config.gatewayUrl ? { url: config.gatewayUrl, token: config.gatewayToken } : config.ollamaUrl;
   const scheduler = config.gatewayUrl ? undefined : createModelScheduler({ slots: config.ollamaSlots, ...schedulerHooks });
   if (scheduler) watchScheduler(scheduler);
-  const asBackground = (fn: JsonFn) => (scheduler ? scheduler.background(fn) : fn);
   const choice = createModelChoice(db, config.model);
+  // Checked before the scheduler, so a refused call never takes a slot.
+  const pause = createModelPause(db);
+  const asBackground = (fn: JsonFn) => pausable(pause, scheduler ? scheduler.background(fn) : fn);
   const model = () => choice.current();
   // A different thinking model (HEARTH_MODEL_THINKING) applies only while the default is active.
   const thinkingModel = () => (choice.isDefault() ? config.thinkingModel : choice.current());
+  const unloadOne = ollamaUnload(endpoint);
   return {
     endpoint,
     choice,
+    pause,
     model,
     thinkingModel,
     loaded: ollamaModelLoaded(endpoint),
-    asReply: (fn: ChatFn) => (scheduler ? scheduler.chat(fn) : fn),
+    /** Unloads every model hearth uses (at the start of a pause); returns the names it asked about. */
+    async unload(): Promise<string[]> {
+      // The default models too: a switch can leave the default loaded beside the one in use.
+      const names = [...new Set([model(), thinkingModel(), config.model, config.thinkingModel, config.embedModel, config.wordModel, config.speechModel])].filter(Boolean);
+      const results = await Promise.allSettled(names.map((name) => unloadOne(name)));
+      results.forEach((r, i) => r.status === 'rejected' && console.error(`model: couldn't unload ${names[i]}:`, r.reason instanceof Error ? r.reason.message : r.reason));
+      return names;
+    },
+    asReply: (fn: ChatFn) => pausableChat(pause, scheduler ? scheduler.chat(fn) : fn),
     // Background sweeps hold off while a reply is active. With a gateway this process can't see other
     // processes' replies, but the gateway preempts for them anyway.
     replyActive: () => scheduler?.replyActive() ?? false,
@@ -63,13 +87,11 @@ export function connectModels(config: Config, db: DB) {
     wordJson: asBackground(ollamaJson(endpoint, config.wordModel, 4096)),
     // Reading aloud, on its own small model; none when HEARTH_SPEECH_MODEL is off. Scheduled as a reply.
     speak: config.speechModel
-      ? scheduler
-        ? scheduler.speech(ollamaSpeech(endpoint, config.speechModel))
-        : ollamaSpeech(endpoint, config.speechModel)
+      ? pausable(pause, scheduler ? scheduler.speech(ollamaSpeech(endpoint, config.speechModel)) : ollamaSpeech(endpoint, config.speechModel))
       : undefined,
     voices: config.speechModel ? ollamaVoices(endpoint, config.speechModel) : undefined,
     // Embeddings go through the gateway too when there is one, so only the gateway reaches Ollama.
-    embed: ollamaEmbed(endpoint, config.embedModel),
+    embed: pausable(pause, ollamaEmbed(endpoint, config.embedModel)),
     describe: () =>
       config.gatewayUrl ? `models via the gateway at ${config.gatewayUrl}` : `${config.ollamaSlots} Ollama slot${config.ollamaSlots === 1 ? '' : 's'}`,
   };

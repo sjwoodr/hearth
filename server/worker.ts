@@ -30,16 +30,16 @@ if (problem) {
 
 const db = openDbOrExit(config.dbPath, { autoMigrate: config.autoMigrate });
 const models = connectModels(config, db);
-// Paused while an admin's switch is active (see index.ts), and reverts that switch once it's idle.
+// Paused while an admin's switch or pause is active (see index.ts), and reverts that switch once it's idle.
 const stopMemories = startMemorySweeper(db, models.json, models.embed, config.memoryIdleMinutes, {
-  paused: () => models.replyActive() || !models.choice.isDefault(),
+  paused: () => models.replyActive() || !models.choice.isDefault() || models.pause.active(),
   assistant: config.assistantName,
 });
 const stopRetitles = startRetitleSweeper(db, models.json, config.memoryIdleMinutes, {
-  paused: () => models.replyActive() || !models.choice.isDefault(),
+  paused: () => models.replyActive() || !models.choice.isDefault() || models.pause.active(),
 });
 const stopReverter = startModelReverter(models.choice, models.loaded);
-const stopSummaries = startSummarySweeper(db, models.json, config.contextBudget, config.assistantName);
+const stopSummaries = startSummarySweeper(db, models.json, config.contextBudget, config.assistantName, { paused: models.pause.active });
 // What the summaries fold is indexed for look-back (lookback.ts): the api reads it for each reply.
 const stopLookback = startLookbackIndexer(db, models.embed);
 // Only health endpoints, for probes. Its server also keeps the process alive.

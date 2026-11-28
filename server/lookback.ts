@@ -5,6 +5,7 @@
 // message the earlier exchanges that match it best ride on it (`lookBack`), like recalled memories:
 // on the newest message only, never stored, so the start of the prompt stays cached.
 import type { DB } from './db.ts';
+import { isPreempted } from './busy.ts';
 import { every } from './every.ts';
 import { withImageText } from './images.ts';
 import { cosine, DOC_PREFIX, fromBlob, QUERY_PREFIX, toBlob } from './memories.ts';
@@ -130,6 +131,8 @@ export function createLookbackIndexer(db: DB, embed: EmbedFn, perPass = 256) {
             console.log(`lookback: indexed ${stored} piece(s) of chat ${id}`);
           }
         } catch (err) {
+          // Paused by an admin (model-pause.ts): not a failure, and the next pass picks it up.
+          if (isPreempted(err)) break;
           job('lookback', 'failed');
           console.error(`lookback: indexing chat ${id} failed:`, err instanceof Error ? err.message : err);
           break;

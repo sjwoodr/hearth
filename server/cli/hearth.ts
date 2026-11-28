@@ -7,6 +7,7 @@ import { extractMemories } from '../extract.ts';
 import { DEFAULT_RECALL, memoryContext, rankFacts } from '../memories.ts';
 import { cleanPersonaAbout, cleanPersonaName, getPersona, personaHistory, savePersona } from '../persona.ts';
 import { createModelChoice } from '../active-model.ts';
+import { createModelPause, MAX_PAUSE_MINUTES, parsePauseLength } from '../model-pause.ts';
 import { ollamaEmbed, ollamaJson, ollamaModels, type Endpoint } from '../ollama.ts';
 import { MARK_END, MARK_START, searchAllMessages } from '../search.ts';
 import { deleteUserSessions } from '../sessions.ts';
@@ -58,6 +59,8 @@ Run with no arguments for the interactive menu (fzf; numbered prompts when piped
                   who a user's assistant is: the name it answers to and their description of it
   hearth model    show | list | use <model> | reset   the model every user talks to (admins can
                   switch it in the app too; it reverts on its own once idle and unloaded)
+                  | pause <2h|90m> | resume   stop every model call for everyone (for maintenance or a
+                  benchmark; hearth unloads its models and it ends by itself)
   hearth db       info | check | backup [file] | vacuum | shell
 
 Deletes ask for confirmation; add --yes to skip it. Text left off the command line
@@ -117,14 +120,18 @@ async function askNewPassword(): Promise<string> {
 // Through the gateway when there is one (as the api and worker do), so this works inside the cluster.
 const modelEndpoint: Endpoint = config.gatewayUrl ? { url: config.gatewayUrl, token: config.gatewayToken } : config.ollamaUrl;
 const modelChoice = createModelChoice(db, config.model);
+const modelPause = createModelPause(db);
 const catalog = ollamaModels(modelEndpoint, { prefer: config.model });
 
 function modelShow(): string {
   const m = modelChoice.info();
-  if (m.isDefault) return `${m.model} (the default)`;
+  const p = modelPause.current();
+  const paused = p ? [`Every model call is paused until ${localTime(p.until)} (by ${p.by}).`] : [];
+  if (m.isDefault) return [`${m.model} (the default)`, ...paused].join('\n');
   return [
     `${m.model}, switched by ${m.by} at ${localTime(m.since!)}`,
     `Last used ${localTime(m.lastUsed!)}. Default: ${m.default}. Memory extraction waits until it's back.`,
+    ...paused,
   ].join('\n');
 }
 
@@ -157,15 +164,38 @@ function modelReset(): void {
   console.log(`Back to the default, ${config.model}.`);
 }
 
+function modelPauseFor(length: string | undefined): void {
+  const minutes = parsePauseLength(length ?? '');
+  if (minutes === undefined || minutes < 1 || minutes > MAX_PAUSE_MINUTES) {
+    fail(`Say how long, up to ${MAX_PAUSE_MINUTES / 60} hours: hearth model pause 2h (or 90m, 1h30m).`);
+  }
+  const p = modelPause.start(minutes!, 'admin console');
+  console.log(
+    `Every model call is paused until ${localTime(p.until)}. A running hearth unloads its models within a few seconds; ` +
+      'hearth model resume ends it early.',
+  );
+}
+
+function modelResume(): void {
+  const was = modelPause.active();
+  modelPause.end();
+  console.log(was ? 'Resumed: models load again on the next request.' : 'Nothing was paused.');
+}
+
 async function modelMenu(): Promise<void> {
   const models = await catalog.list();
   const current = modelChoice.current();
   const choice = await pick(`Model (now ${current})`, [
+    modelPause.active()
+      ? { key: '\0resume', label: 'resume: end the pause on every model call' }
+      : { key: '\0pause', label: 'pause every model call for 2 hours' },
     ...(current === config.model ? [] : [{ key: '\0reset', label: `back to the default (${config.model})` }]),
     ...models.map((m) => ({ key: m.name, label: `${m.name === current ? '* ' : '  '}${m.name}  ${(m.size / 1e9).toFixed(1)} GB` })),
   ]);
   if (!choice) return;
-  if (choice === '\0reset') await attempt(() => modelReset());
+  if (choice === '\0pause') await attempt(() => modelPauseFor('2h'));
+  else if (choice === '\0resume') await attempt(() => modelResume());
+  else if (choice === '\0reset') await attempt(() => modelReset());
   else await attempt(() => modelUse(choice));
 }
 
@@ -804,6 +834,8 @@ async function run(argv: string[]): Promise<void> {
       if (action === 'list') return console.log(await modelList());
       if (action === 'use') return modelUse(a);
       if (action === 'reset') return modelReset();
+      if (action === 'pause') return modelPauseFor(a);
+      if (action === 'resume') return modelResume();
       break;
     case 'db':
       if (!action || action === 'info') return console.log(admin.dbInfo(db, config.dbPath));

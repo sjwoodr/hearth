@@ -160,7 +160,7 @@ export function describeWaitingImages(
         job('image', 'ok');
       } catch (err) {
         job('image', isPreempted(err) ? 'preempted' : 'failed');
-        if (isPreempted(err)) console.log(`images: message ${messageId} paused for a chat reply`);
+        if (isPreempted(err)) console.log(`images: message ${messageId} put off: ${err.message}`);
         else {
           const gaveUp = pending.failed(messageId);
           const why = err instanceof Error ? err.message : err;

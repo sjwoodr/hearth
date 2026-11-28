@@ -20,6 +20,14 @@ export function onModelHeader(listener: (m: ModelHeader) => void): () => void {
   return () => modelListeners.delete(listener);
 }
 
+/** An admin's pause on every model call (X-Hearth-Paused on every answer): when it ends, or null for none. */
+const pauseListeners = new Set<(until: string | null) => void>();
+/** Calls `listener` with the pause each response reports; returns the unsubscribe. */
+export function onPauseHeader(listener: (until: string | null) => void): () => void {
+  pauseListeners.add(listener);
+  return () => pauseListeners.delete(listener);
+}
+
 /** The build this page is, and the server's from X-Hearth-Version on every answer: `sha-<short>`, or `dev`. */
 export const PAGE_VERSION = __HEARTH_VERSION__;
 const versionListeners = new Set<(version: string) => void>();
@@ -41,6 +49,9 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
   });
   const model = res.headers.get('X-Hearth-Model');
   if (model) for (const listener of modelListeners) listener({ model, isDefault: res.headers.get('X-Hearth-Model-Default') === '1' });
+  // Only signed-in answers carry it ("0" when there's no pause); the rest say nothing either way.
+  const paused = res.headers.get('X-Hearth-Paused');
+  if (paused !== null) for (const listener of pauseListeners) listener(paused === '0' ? null : paused);
   const version = res.headers.get('X-Hearth-Version');
   if (version) for (const listener of versionListeners) listener(version);
   if (!res.ok) {
@@ -69,6 +80,8 @@ export type Me = {
 /** `aliases`: other tags of the same weights, shown once. */
 export type ModelInfo = { name: string; size: number; parameterSize?: string; quantization?: string; capabilities: string[]; aliases?: string[] };
 export type ActiveModel = { model: string; default: string; isDefault: boolean; since?: string; by?: string; lastUsed?: string };
+/** An admin's pause on every model call: until when, since when and who (ISO times). */
+export type ModelPause = { until: string; since: string; by: string };
 export type Conversation = { id: number; title: string | null; created_at: string; updated_at: string };
 export type Source = { title: string; url: string };
 /** A chat's unsummarized history (estimated tokens) against where it gets folded into the summary. */
@@ -270,9 +283,12 @@ export const api = {
   forgetPersonaVersion: (id: number) => request<Persona>('DELETE', `/api/persona/history/${id}`),
   deleteMemory: (id: number) => request('DELETE', `/api/memories/${id}`),
   /** Admin only: the chat models Ollama has, and the one in use. */
-  models: () => request<{ active: ActiveModel; models: ModelInfo[] }>('GET', '/api/models'),
+  models: () => request<{ active: ActiveModel; models: ModelInfo[]; pause: ModelPause | null }>('GET', '/api/models'),
   setModel: (model: string) => request<{ active: ActiveModel }>('PUT', '/api/model', { model }),
   resetModel: () => request<{ active: ActiveModel }>('DELETE', '/api/model'),
+  /** Admin only: pause every model call for `minutes` (hearth's models are unloaded), or end the pause. */
+  pauseModels: (minutes: number) => request<{ pause: ModelPause }>('PUT', '/api/model/pause', { minutes }),
+  resumeModels: () => request<{ pause: null }>('DELETE', '/api/model/pause'),
   /** What a tapped word or selected phrase means in its sentence. */
   lookupWord: (text: string, sentence: string) => request<WordMeaning>('POST', '/api/word', { text, sentence }),
   /** The speech model's voices and this user's; fails (503, or 404 when it's off) if nothing can read aloud. */

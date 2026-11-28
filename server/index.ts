@@ -15,6 +15,7 @@ import { makeImageDescriber } from './images.ts';
 import { memoryContext } from './memories.ts';
 import { backgroundJobs, connectModels, modelSetupProblem } from './models.ts';
 import { startModelReverter } from './active-model.ts';
+import { startPauseUnloader } from './model-pause.ts';
 import { ollamaChat, ollamaModels, ollamaThinkingChat } from './ollama.ts';
 import { createSummarizer } from './summarize.ts';
 import { lookBackForPrompt, startLookbackIndexer } from './lookback.ts';
@@ -90,23 +91,28 @@ const app = createApp({
   modelLoaded: (think) => models.loaded(think ? models.thinkingModel() : models.model()),
   modelChoice: models.choice,
   modelCatalog: ollamaModels(models.endpoint, { prefer: config.model }),
+  modelPause: models.pause,
 });
-// Memory extraction waits while an admin's switch is active: a weaker model can merge or invent
-// memories. It catches up once the default is back.
+// Memory extraction waits while an admin's switch is active (a weaker model can merge or invent
+// memories) and while an admin's pause is (model-pause.ts). It catches up afterwards.
 const stopMemories = jobs.memories
   ? startMemorySweeper(db, json, embed, config.memoryIdleMinutes, {
-      paused: () => models.replyActive() || !models.choice.isDefault(),
+      paused: () => models.replyActive() || !models.choice.isDefault() || models.pause.active(),
       assistant: config.assistantName,
     })
   : undefined;
 // Chats that moved on from their first title get a new one, on the same terms as extraction.
 const stopRetitles = jobs.memories
-  ? startRetitleSweeper(db, json, config.memoryIdleMinutes, { paused: () => models.replyActive() || !models.choice.isDefault() })
+  ? startRetitleSweeper(db, json, config.memoryIdleMinutes, {
+      paused: () => models.replyActive() || !models.choice.isDefault() || models.pause.active(),
+    })
   : undefined;
 // Whoever extracts memories also reverts an idle switch (with HEARTH_ROLE=api that's the worker).
 const stopReverter = jobs.memories ? startModelReverter(models.choice, models.loaded) : undefined;
 // Whoever folds summaries also indexes what they fold, for look-back (with HEARTH_ROLE=api, the worker).
 const stopLookback = jobs.summariesAfterReply ? startLookbackIndexer(db, embed) : undefined;
+// The api (there is always one) unloads hearth's models when a pause starts, from the page or the console.
+const stopPauseUnloader = startPauseUnloader(models.pause, models.unload);
 
 // Built front end (pnpm build). In development, Vite serves it and proxies /api here.
 app.all('/api/*', (c) => c.json({ error: 'Not found.' }, 404));
@@ -131,6 +137,7 @@ closeGracefully(server, {
     stopRetitles?.();
     stopReverter?.();
     stopLookback?.();
+    stopPauseUnloader();
   },
   cleanup: () => void db.close(),
 });

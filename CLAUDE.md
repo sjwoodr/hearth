@@ -465,6 +465,23 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   reasoning off, so "fast" sends it `think: "low"` (`fastThink`). Other users learn of a switch from
   `X-Hearth-Model` on their next request; no push channel (an occasional poll is a TODO). Admin is
   `users.role`, granted only by `bin/hearth users role`.
+- **An admin can pause every model call** (`server/model-pause.ts`, 2026-11-28; owner's request after a
+  benchmark on the same machine needed hearth to stay off Ollama: a hearth message would have loaded Gemma
+  beside a 28.6 GiB test model, ~48 GiB on the GPU of a 60 GB machine, and Ollama's own memory accounting
+  under-counts models with a drafter, ollama/ollama#17251, so it wouldn't have refused). A `settings` row
+  with an end (1 h to 8 h; never open-ended, so a forgotten pause can't leave hearth off). Three layers:
+  the routes that call a model refuse with 503 before saving anything (`callsModel`, checked in `app.ts`;
+  **a new route that calls a model belongs in its list**); every model function from `connectModels`
+  refuses with `PausedError` (a `PreemptedError`, so background jobs write nothing and retry without a
+  backoff); and the sweeps skip their passes. The api unloads hearth's models (chat, thinking, embeddings,
+  word, speech; an empty generate with `keep_alive: 0`) once per pause, wherever it was started, so the
+  console's `hearth model pause` frees memory too. `X-Hearth-Paused` (the end, or `0`) on every signed-in
+  answer drives the banner. It can't stop pi, `local-llm` or the recall-index timer: benches still stop
+  those. Mutation-checked (36 sabotages, all caught). Through the real Ollama on a scratch server with made-up
+  users: a pause freed the GPU in under 5 s (17.6 → 0.1 GiB; chat, embedding, word and speech models all
+  unloaded by the empty generate), refused messages saved nothing, and the next reply after Resume reloaded
+  Gemma in ~9 s. In WebKit and Chromium at phone width, light and dark: the admin's dialog (Pause sits above
+  the model list, which runs long on a phone), both users' banners, and a refused message staying in its box.
 - **Private chats write nothing** (`server/private-chat.ts`, the `/private/:chatId` routes in
   `chat.ts`; owner's call, 2026-10-28). The browser holds the transcript and sends it whole each
   turn; the routes build the prompt with the same `assemble()` as stored chats and stream through the
@@ -706,7 +723,8 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/think-router.ts` | Think: Auto rules and `SELF_CORRECTION` |
 | `server/coming-up.ts` | `mentionsComingUp` (keyword rules: time left, a clock time not about the past, getting ready or leaving) and `comingUpNote`, the "still here" note on a newest message that mentions plans; added in `assemble` beside the pause and time notes |
 | `server/system-prompt.ts` | reads the system prompt, filling `{{name}}` with `HEARTH_ASSISTANT_NAME` |
-| `server/active-model.ts`, `model-routes.ts` | the admin's model switch: `createModelChoice` (settings row, per-call resolve), `revertIfIdle`/`startModelReverter`; `GET /models`, `PUT`/`DELETE /model`, `requireAdmin` |
+| `server/active-model.ts`, `model-routes.ts` | the admin's model switch: `createModelChoice` (settings row, per-call resolve), `revertIfIdle`/`startModelReverter`; `GET /models`, `PUT`/`DELETE /model`, `PUT`/`DELETE /model/pause`, `requireAdmin` |
+| `server/model-pause.ts` | the admin's pause on every model call: `createModelPause` (settings row with an end), `pausable`/`pausableChat` (wrap the model functions in `connectModels`), `callsModel` (routes refused with 503), `unloadOnPause`/`startPauseUnloader` (the api unloads hearth's models once per pause), `parsePauseLength` (the console's `2h`/`90m`) |
 | `server/memories.ts`, `extract.ts` | recall and background extraction (+ lasting, temporary, stated and near-duplicate checks); `memories.subject` is `user` or `assistant`, and the "Who you are" section, self recall and the persona pass (`selfFacts`, `establishedByUser`) handle the second |
 | `server/for-now.ts`, `shared/for-now.ts` | "for now" memories (`memories.until`): the past-tense rewrite once one ends (`rewriteEnded`, run at the start of each memory sweep); the dates, limits and labels server and page share |
 | `server/retitle.ts`, `client/src/RenameChat.tsx` | a new title for a quiet chat that moved on from its first one (yes/no fit check, then `writeTitle`); runs beside extraction. `titleLines` (what both read), and the rename box's Suggest (`POST /conversations/:id/title-suggestion`, `writeTitle` with titles to `avoid`) |

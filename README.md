@@ -152,8 +152,8 @@ delete the job if you don't deploy this way.
 
 ## Admin console: `bin/hearth`
 
-Everything in the database is managed from the host with `bin/hearth`; the one
-admin control on the web is the model switch (below), and only for admins. Run it bare for an fzf menu (arrow keys, type to
+Everything in the database is managed from the host with `bin/hearth`; the
+admin controls on the web are the model switch and the pause (below), and only for admins. Run it bare for an fzf menu (arrow keys, type to
 filter, ESC to go back, details in a preview pane). When input is piped or fzf is
 missing it falls back to numbered prompts, which is also how its tests drive it.
 Every action is also a subcommand:
@@ -169,7 +169,7 @@ hearth messages edit <id> [text] | delete <id>
 hearth memories list [user] | add <user> <profile|fact> [text] | edit <id> [text]
                 | kind <id> <profile|fact> | delete <id>
 hearth sessions list [user] | revoke <id-prefix> | revoke-user <user> | purge
-hearth model    show | list | use <model> | reset
+hearth model    show | list | use <model> | reset | pause <2h|90m> | resume
 hearth db       info | check | backup [file] | vacuum | shell
 ```
 
@@ -194,7 +194,7 @@ Multi-user, with no sign-up from the web interface; accounts come from
   20 from one address, lock that for 15 minutes. Lockouts are in memory, so a
   restart clears them.
 - **Roles: `user` (everyone, by default) and `admin`.** Only `hearth users role <user> admin` grants
-  admin; the web app can't. An admin can switch the model (below); nothing else differs.
+  admin; the web app can't. An admin can switch the model and pause it (below); nothing else differs.
 - Each user can have a display name (`hearth users name <user> <name>`), used
   in the greeting, the memory prompt and extraction; without one hearth uses
   the username. Extraction fills a blank display name when a user explicitly
@@ -496,6 +496,17 @@ non-default model is active (a weaker model can merge or invent memories) and ca
 **hearth goes back to `HEARTH_MODEL` by itself** once Ollama has unloaded the other model
 (`OLLAMA_KEEP_ALIVE`) and no reply has used it for 5 minutes. The same from the console: `hearth model
 list | use <model> | reset`.
+
+**Pausing the models (admins).** The same dialog has **Pause** for 1, 2 or 4 hours (`hearth model pause
+2h`, up to 8): every model call stops for everyone (replies, retries, search answers, private chats,
+title suggestions, word lookups, reading aloud, and the background jobs: memories, titles, summaries,
+image descriptions, look-back indexing), and within a few seconds hearth asks Ollama to unload every
+model it uses, so the machine is free for maintenance or a benchmark. It's for that machine's sake: other
+programs that talk to Ollama directly aren't stopped. Every user sees a notice with the end time
+(`X-Hearth-Paused` on every answer); a message sent meanwhile is refused before it's saved and goes back
+to its box. Reading chats, memories and settings carries on. Background work waits without counting as a
+failure and catches up afterwards. A pause always ends by itself; **Resume now** (or `hearth model
+resume`) ends it early, and the next request loads the model again (~16 s).
 
 **Think: Auto / On / Off.** The button next to Send cycles through three settings (remembered per
 browser). Thinking replies use `HEARTH_MODEL_THINKING` with reasoning capped by the effort level

@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import type { Hono } from 'hono';
 import type { ModelChoice } from './active-model.ts';
+import type { ModelPause } from './model-pause.ts';
 import { createApp } from './app.ts';
 import { createModelScheduler } from './busy.ts';
 import { openDb, type DB } from './db.ts';
@@ -123,6 +124,8 @@ export function setupApp(
     /** A model switch to test (active-model.ts) and the fake Ollama models it can choose from. */
     modelChoice?: ModelChoice;
     models?: ModelInfo[];
+    /** An admin's pause to test (model-pause.ts). */
+    modelPause?: ModelPause;
   } = {},
 ) {
   const db = opts.db ?? openDb(':memory:');
@@ -232,6 +235,7 @@ export function setupApp(
     lookupWord: opts.lookupWord,
     speech: opts.speech,
     modelChoice: opts.modelChoice,
+    modelPause: opts.modelPause,
     ...(opts.models
       ? {
           modelCatalog: {

@@ -199,7 +199,7 @@ async function summarizeAndRecord(
   } catch (err) {
     const preempted = isPreempted(err);
     job('summary', preempted ? 'preempted' : 'failed');
-    if (preempted) console.log(`summary: chat ${conversationId} paused for a chat reply`);
+    if (preempted) console.log(`summary: chat ${conversationId} put off: ${(err as Error).message}`);
     else console.error(`summary: chat ${conversationId} failed:`, err instanceof Error ? err.message : err);
     return preempted ? 'preempted' : 'failed';
   }
@@ -228,12 +228,13 @@ export function createSummarizer(db: DB, json: JsonFn, budget = 8192, assistant 
  * once (cheap: no model call unless one is over the threshold). A summary preempted for a reply is
  * retried on the next pass; other failures wait for the chat's next reply, as with createSummarizer.
  */
-export function createSummarySweep(db: DB, json: JsonFn, budget = 8192, assistant = 'hearth') {
+export function createSummarySweep(db: DB, json: JsonFn, budget = 8192, assistant = 'hearth', opts: { paused?: () => boolean } = {}) {
   let lastSeen = 0;
   const retry = new Set<number>();
   let running = false;
   return async () => {
-    if (running) return;
+    // An admin's pause (model-pause.ts): new replies wait for the first pass after it.
+    if (running || opts.paused?.()) return;
     running = true;
     try {
       const fresh = db
@@ -255,6 +256,6 @@ export function createSummarySweep(db: DB, json: JsonFn, budget = 8192, assistan
 
 // No "pause while a reply is active" (unlike the memory sweeper): the worker runs with the gateway,
 // which preempts its calls for replies, and a preempted summary is retried on the next pass.
-export function startSummarySweeper(db: DB, json: JsonFn, budget: number, assistant = 'hearth'): () => void {
-  return every(60_000, createSummarySweep(db, json, budget, assistant), { now: true, keepAlive: true });
+export function startSummarySweeper(db: DB, json: JsonFn, budget: number, assistant = 'hearth', opts: { paused?: () => boolean } = {}): () => void {
+  return every(60_000, createSummarySweep(db, json, budget, assistant, opts), { now: true, keepAlive: true });
 }

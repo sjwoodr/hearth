@@ -36,6 +36,18 @@ describe('hearth CLI (piped input)', () => {
     expect(hearth(['users', 'list']).out).not.toContain('bob');
   });
 
+  it('pauses every model call for a while, shows it, and resumes', () => {
+    expect(hearth(['model', 'pause', 'soon']).code).toBe(1);
+    expect(hearth(['model', 'pause', '9h']).code).toBe(1);
+    const paused = hearth(['model', 'pause', '90m']);
+    expect(paused.code).toBe(0);
+    expect(paused.out).toContain('Every model call is paused until');
+    expect(hearth(['model', 'show']).out).toContain('paused until');
+    expect(hearth(['model', 'resume']).out).toContain('Resumed');
+    expect(hearth(['model', 'show']).out).not.toContain('paused');
+    expect(hearth(['model', 'resume']).out).toContain('Nothing was paused');
+  });
+
   it('manages memories end to end', () => {
     expect(hearth(['memories', 'add', 'alex', 'fact', 'Likes', 'HF', 'contesting']).code).toBe(0);
     expect(hearth(['memories', 'edit', '1', 'Likes CW contesting']).code).toBe(0);

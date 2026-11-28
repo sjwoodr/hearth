@@ -1,7 +1,9 @@
 // The admin's model switch: list the chat models Ollama has, switch every user to one, or go back to
-// the default. Admin only (users.role, granted by the admin console); see active-model.ts.
+// the default; and the admin's pause on every model call. Admin only (users.role, granted by the admin
+// console); see active-model.ts and model-pause.ts.
 import type { Context, Hono, Next } from 'hono';
 import type { ChatDeps } from './chat.ts';
+import { MAX_PAUSE_MINUTES } from './model-pause.ts';
 import type { SessionUser } from './sessions.ts';
 
 type Env = { Variables: { user: SessionUser } };
@@ -12,13 +14,13 @@ export async function requireAdmin(c: Context<Env>, next: Next) {
   await next();
 }
 
-export function registerModelRoutes(api: Hono<Env>, deps: Pick<ChatDeps, 'modelChoice' | 'modelCatalog'>): void {
-  const { modelChoice: choice, modelCatalog: catalog } = deps;
+export function registerModelRoutes(api: Hono<Env>, deps: Pick<ChatDeps, 'modelChoice' | 'modelCatalog' | 'modelPause'>): void {
+  const { modelChoice: choice, modelCatalog: catalog, modelPause: pause } = deps;
 
   api.get('/models', requireAdmin, async (c) => {
     if (!choice || !catalog) return c.json({ error: 'Model switching is not available here.' }, 404);
     try {
-      return c.json({ active: choice.info(), models: await catalog.list() });
+      return c.json({ active: choice.info(), models: await catalog.list(), pause: pause?.current() ?? null });
     } catch (err) {
       return c.json({ error: `Couldn't list Ollama's models: ${err instanceof Error ? err.message : err}` }, 502);
     }
@@ -48,5 +50,25 @@ export function registerModelRoutes(api: Hono<Env>, deps: Pick<ChatDeps, 'modelC
     choice.reset();
     console.log(`model: ${c.get('user').username} switched back to the default`);
     return c.json({ active: choice.info() });
+  });
+
+  // Pauses every model call for `minutes` (replacing a pause in force); the api unloads hearth's models.
+  api.put('/model/pause', requireAdmin, async (c) => {
+    if (!pause) return c.json({ error: 'Pausing is not available here.' }, 404);
+    const body = await c.req.json().catch(() => null);
+    const minutes = body?.minutes;
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_PAUSE_MINUTES) {
+      return c.json({ error: `minutes must be a whole number from 1 to ${MAX_PAUSE_MINUTES}.` }, 400);
+    }
+    const started = pause.start(minutes, c.get('user').username);
+    console.log(`model: ${c.get('user').username} paused every model call until ${started.until}`);
+    return c.json({ pause: started });
+  });
+
+  api.delete('/model/pause', requireAdmin, (c) => {
+    if (!pause) return c.json({ error: 'Pausing is not available here.' }, 404);
+    pause.end();
+    console.log(`model: ${c.get('user').username} ended the pause`);
+    return c.json({ pause: null });
   });
 }

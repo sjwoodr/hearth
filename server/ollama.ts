@@ -328,6 +328,23 @@ export function ollamaModelLoaded(endpoint: Endpoint): (model: string) => Promis
 }
 
 /**
+ * Asks Ollama to unload `model` now: an empty generate with keep_alive 0, which Ollama answers without
+ * loading a model that isn't in memory. A request still running on it finishes first. Through the
+ * gateway it goes as a reply, so it doesn't wait behind background work.
+ */
+export function ollamaUnload(endpoint: Endpoint): (model: string) => Promise<void> {
+  return async (model) => {
+    const res = await fetch(`${urlOf(endpoint)}/api/generate`, {
+      method: 'POST',
+      headers: headersFor(endpoint, 'reply'),
+      body: JSON.stringify({ model, keep_alive: 0, stream: false }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) throw new Error(`Ollama returned ${res.status} unloading ${model}: ${await res.text()}`);
+  };
+}
+
+/**
  * A chat model Ollama has: never an embedding model, which can't hold a conversation. `aliases`: other
  * tags built on the same weights (a custom tag that only changes a parameter, like a 32k-context copy).
  */
