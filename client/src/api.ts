@@ -77,7 +77,9 @@ export type Voices = {
   defaults: Record<SpeechLanguage, string>;
 };
 /** This user's own settings (server/user-settings.ts). */
-export type UserSettings = { speechRate: number; showTimes: boolean };
+export type UserSettings = { speechRates: Record<SpeechLanguage, number>; showTimes: boolean };
+/** A change to them: any of the languages' speeds, or show times. */
+export type SettingsChange = { speechRates?: Partial<Record<SpeechLanguage, number>>; showTimes?: boolean };
 export type Me = {
   username: string;
   name: string;
@@ -307,5 +309,5 @@ export const api = {
   setVoice: (language: SpeechLanguage, voice: string) => request<{ language: SpeechLanguage; voice: string }>('PUT', '/api/voice', { language, voice }),
   /** `text` read aloud: a 16-bit PCM WAV, streamed as the model makes it (its length fields are placeholders). */
   speech: (text: string, voice: string, language: SpeechLanguage, signal: AbortSignal) => send('POST', '/api/speech', { text, voice, language }, signal),
-  saveSettings: (patch: Partial<UserSettings>) => request<UserSettings>('PUT', '/api/settings', patch),
+  saveSettings: (patch: SettingsChange) => request<UserSettings>('PUT', '/api/settings', patch),
 };

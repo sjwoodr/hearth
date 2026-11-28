@@ -19,7 +19,7 @@ import { ConversationView } from './ConversationView.tsx';
 import { MemoriesView } from './MemoriesView.tsx';
 import { pauseEnd } from './ModelPicker.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
-import { setSpeechRate } from './speech.ts';
+import { setSpeechRates } from './speech.ts';
 import { RenameChat } from './RenameChat.tsx';
 
 const readHash = (): number | undefined => {
@@ -53,9 +53,12 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   // The assistant's name where it acts in a chat ("Message Gemma"); the Memories page updates it on a rename.
   const [assistantName, setAssistantName] = useState(me.assistantName || 'hearth');
   // This user's own settings (Settings dialog); the speed lives with the player, which reads it per press.
-  const [settings, setSettings] = useState<UserSettings>(me.settings ?? { speechRate: 1, showTimes: false });
-  useEffect(() => setSpeechRate(me.settings?.speechRate ?? 1), [me.settings?.speechRate]);
-  const saveSettings = async (patch: Partial<UserSettings>) => {
+  const [settings, setSettings] = useState<UserSettings>(me.settings ?? { speechRates: { english: 1, french: 1 }, showTimes: false });
+  useEffect(() => {
+    // A server from before there was a speed per language sends none: normal speed.
+    if (me.settings?.speechRates) setSpeechRates(me.settings.speechRates);
+  }, [me.settings?.speechRates]);
+  const saveSettings = async (patch: { showTimes: boolean }) => {
     const before = settings;
     setSettings((s) => ({ ...s, ...patch }));
     try {

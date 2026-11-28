@@ -21,7 +21,7 @@ async function signedIn(db: DB, app: App, username = 'alice', password = 'correc
 }
 
 
-const DEFAULT_SETTINGS = { speechRate: 1, showTimes: false };
+const DEFAULT_SETTINGS = { speechRates: { english: 1, french: 1 }, showTimes: false };
 describe('passwords', () => {
   it('verifies the right password and rejects others', async () => {
     const hash = await hashPassword('correct horse');

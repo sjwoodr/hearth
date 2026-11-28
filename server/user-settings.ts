@@ -1,21 +1,37 @@
-// A user's own settings, from the Settings dialog: how fast replies are read aloud, and whether every
-// message shows when it was sent. Both only change what that user sees and hears; the voices themselves
+// A user's own settings, from the Settings dialog: how fast replies are read aloud, per language (a
+// learner may want French slower than English), and whether every message shows when it was sent. Both only change what that user sees and hears; the voices themselves
 // live with the speech routes (speech.ts), and what only admins may change with the model routes.
 import type { Hono } from 'hono';
+import { SPEECH_LANGUAGES, type SpeechLanguage } from '../shared/speech.ts';
 import { isSpeechRate, type SpeechRate } from '../shared/stretch.ts';
 import type { DB } from './db.ts';
 import type { SessionUser } from './sessions.ts';
 
 type Env = { Variables: { user: SessionUser } };
 
-export type UserSettings = { speechRate: SpeechRate; showTimes: boolean };
+export type UserSettings = { speechRates: Record<SpeechLanguage, SpeechRate>; showTimes: boolean };
+
+// Fixed column names, so nothing from a request is ever put into the SQL.
+const RATE_COLUMN: Record<SpeechLanguage, string> = { english: 'english_speech_rate', french: 'french_speech_rate' };
 
 export function userSettings(db: DB, userId: number): UserSettings {
-  const row = db.prepare('SELECT speech_rate, show_times FROM users WHERE id = ?').get(userId) as
-    | { speech_rate: number; show_times: number }
+  const row = db.prepare('SELECT english_speech_rate, french_speech_rate, show_times FROM users WHERE id = ?').get(userId) as
+    | { english_speech_rate: number; french_speech_rate: number; show_times: number }
     | undefined;
   // A rate no longer offered (the list changed) reads as normal speed.
-  return { speechRate: isSpeechRate(row?.speech_rate) ? row.speech_rate : 1, showTimes: row?.show_times === 1 };
+  const rate = (value: number | undefined): SpeechRate => (isSpeechRate(value) ? value : 1);
+  return {
+    speechRates: { english: rate(row?.english_speech_rate), french: rate(row?.french_speech_rate) },
+    showTimes: row?.show_times === 1,
+  };
+}
+
+/** `speechRates` from a request: some of the languages, each a speed offered; undefined if anything else. */
+function parseRates(value: unknown): Partial<Record<SpeechLanguage, SpeechRate>> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value as Record<string, unknown>);
+  const valid = entries.every(([language, rate]) => SPEECH_LANGUAGES.some((l) => l === language) && isSpeechRate(rate));
+  return valid ? (Object.fromEntries(entries) as Partial<Record<SpeechLanguage, SpeechRate>>) : undefined;
 }
 
 export function registerSettingsRoutes(api: Hono<Env>, db: DB): void {
@@ -25,11 +41,17 @@ export function registerSettingsRoutes(api: Hono<Env>, db: DB): void {
   api.put('/settings', async (c) => {
     const body = await c.req.json().catch(() => null);
     if (!body || typeof body !== 'object') return c.json({ error: 'Send the settings to change.' }, 400);
-    const { speechRate, showTimes } = body as Record<string, unknown>;
+    const { speechRates, speechRate, showTimes } = body as Record<string, unknown>;
+    const rates = speechRates === undefined ? {} : parseRates(speechRates);
+    if (!rates) return c.json({ error: 'Pick one of the speeds offered, for English or French.' }, 400);
+    // One speed for both: a page from before there was one per language.
     if (speechRate !== undefined && !isSpeechRate(speechRate)) return c.json({ error: 'Pick one of the speeds offered.' }, 400);
     if (showTimes !== undefined && typeof showTimes !== 'boolean') return c.json({ error: 'Show times is on or off.' }, 400);
     const id = c.get('user').id;
-    if (speechRate !== undefined) db.prepare('UPDATE users SET speech_rate = ? WHERE id = ?').run(speechRate, id);
+    const both = speechRate === undefined ? {} : { english: speechRate, french: speechRate };
+    for (const [language, rate] of Object.entries({ ...both, ...rates }) as [SpeechLanguage, SpeechRate][]) {
+      db.prepare(`UPDATE users SET ${RATE_COLUMN[language]} = ? WHERE id = ?`).run(rate, id);
+    }
     if (showTimes !== undefined) db.prepare('UPDATE users SET show_times = ? WHERE id = ?').run(showTimes ? 1 : 0, id);
     return c.json(userSettings(db, id));
   });

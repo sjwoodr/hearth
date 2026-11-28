@@ -1,5 +1,5 @@
 // Reading aloud: a reply, or a word from the lookup popup, in the voices the user picked (Settings):
-// French sentences in their French voice, the rest in their English one, at their speed. The server streams
+// French sentences in their French voice, the rest in their English one, each at its language's speed. The server streams
 // a WAV as the engine makes it (first sound in ~0.3 s, then 2-6x faster than it plays), so it's played with
 // Web Audio block by block as it arrives, not handed to an <audio> element that would wait for the whole
 // file; a speed other than 1x is stretched on the way (shared/stretch.ts), keeping the voice's pitch.
@@ -23,8 +23,8 @@ export type SpeechState = {
   waiting: boolean;
   /** The last thing that couldn't be read aloud, and why. */
   failed: { key: string; message: string } | null;
-  /** This user's speed (1 is as the voice speaks). */
-  rate: number;
+  /** This user's speed for each language (1 is as the voice speaks). */
+  rates: Record<SpeechLanguage, number>;
 };
 
 const NONE = { english: '', french: '' };
@@ -36,7 +36,7 @@ let state: SpeechState = {
   playing: null,
   waiting: false,
   failed: null,
-  rate: 1,
+  rates: { english: 1, french: 1 },
 };
 const listeners = new Set<() => void>();
 const set = (patch: Partial<SpeechState>) => {
@@ -79,17 +79,17 @@ export async function chooseVoice(language: SpeechLanguage, voice: string): Prom
   }
 }
 
-/** The speed this user's settings say (from /me); applies to the next thing read. */
-export const setSpeechRate = (rate: number) => set({ rate });
+/** The speeds this user's settings say (from /me); they apply to the next thing read. */
+export const setSpeechRates = (rates: Record<SpeechLanguage, number>) => set({ rates });
 
-/** Saves this user's speed; it applies to the next thing read. */
-export async function chooseSpeechRate(rate: number): Promise<void> {
-  const before = state.rate;
-  set({ rate });
+/** Saves this user's speed for `language`; it applies to the next thing read. */
+export async function chooseSpeechRate(language: SpeechLanguage, rate: number): Promise<void> {
+  const before = state.rates;
+  set({ rates: { ...state.rates, [language]: rate } });
   try {
-    await api.saveSettings({ speechRate: rate });
+    await api.saveSettings({ speechRates: { [language]: rate } });
   } catch (err) {
-    set({ rate: before });
+    set({ rates: before });
     throw err;
   }
 }
@@ -150,7 +150,7 @@ export function toggleSpeaking(key: string, text: string, opts: { language?: Spe
   const mine: Run = { key, abort: new AbortController(), sources: new Set() };
   run = mine;
   set({ playing: key, waiting: true, failed: null });
-  play(out, mine, parts, voices, state.rate).catch((err) => {
+  play(out, mine, parts, voices, state.rates).catch((err) => {
     if (run !== mine) return; // stopped: the abort is what failed
     stopSpeaking();
     set({ failed: { key, message: err instanceof ApiError ? err.message : "Couldn't read that aloud." } });
@@ -164,7 +164,7 @@ const LEAD_S = 0.06;
 const BLOCK_S = 0.4;
 const LOW_S = 0.3;
 
-async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: Record<SpeechLanguage, string>, speed: number) {
+async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: Record<SpeechLanguage, string>, speeds: Record<SpeechLanguage, number>) {
   let at = 0; // when the next block starts, on the audio clock
   const queued = () => at - out.currentTime;
   const schedule = (samples: Float32Array, rate: number) => {
@@ -190,6 +190,7 @@ async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: R
   };
   for (const part of parts) {
     const voice = voices[part.language];
+    const speed = speeds[part.language];
     const key = `${voice}\n${part.text}`;
     const kept = heard.get(key);
     if (kept) {

@@ -743,7 +743,8 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   sabotages, then 24 for the voice per language, all caught).
 - **Settings, Pocket TTS and a speed for reading aloud** (2026-11-28; owner: the LFM3-Omni American voice is
   "too much like reading a book", so try Pocket TTS on live messages; a settings page for everyone with admin
-  controls inside; a speed knob 0.5×-1.5×; a debug switch for times on every message). **Settings** is a
+  controls inside; a speed knob 0.5×-1.5×, then one per language, as he wants English at 1-1.25× and French
+  at 0.75×; a debug switch for times on every message). **Settings** is a
   dialog behind a gear left of the context meter (`client/src/SettingsDialog.tsx`): Reading aloud (voices,
   moved off the Memories page, and the speed) for everyone; Debug (show times, `users.show_times`) and For
   everyone (pause and model switch, `ModelControls`, which was the model dialog; the sidebar's Change opens
@@ -770,6 +771,10 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   kept across a reload, times shown, Change landing on the model controls (it first landed at the bottom:
   the list loads after the dialog opens, so it scrolls again then). Mutation-checked (21 sabotages, all
   caught after two tests were tightened). Not measured: how the stretch sounds to the owner at 0.5×.
+  **A speed per language** (same night): `users.english_speech_rate`, `french_speech_rate` (migration 025,
+  each from 024's one `speech_rate`, now unread); `PUT /settings` takes `speechRates` (some languages) and
+  still `speechRate` (both, a page from before). Checked in WebKit and Chromium with 2 s of tone stubbed in:
+  English at 1.25× played 1.59-1.66 s, French at 0.75× 2.66-2.74 s, both kept across a reload.
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so
   `shared/plain-symbols.ts` converts known symbol commands on save and on render. It only touches short
@@ -806,7 +811,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence, colon side and quoted French phrase to its language's voice; `fallback` for the popup), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, after each paragraph, in the word popup and the voice picker (Settings) |
 | `server/pocket-tts.ts`, `deploy/pocket-tts/` | Pocket TTS, reading aloud's second engine: `pocketTts` (a client per language server, one request at a time), `pocketVoices`; the image (CPU PyTorch, weights and voices baked in) and the chart's `pocketTts` |
 | `shared/stretch.ts` | the reading-aloud speed: `SPEECH_RATES`, `stretcher` (WSOLA on the stream, pitch kept), `stretchAll` (a replay) |
-| `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.speech_rate`, `show_times`, migration 024; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |
+| `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.english_speech_rate`, `french_speech_rate`, `show_times`, migrations 024-025; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |
 | `shared/speak-blocks.ts` | `markSpeakBlocks`: which top-level blocks of a reply get a paragraph speaker and the Markdown each reads, marked on the hast tree from a rehype plugin in `client/src/Markdown.tsx` (tested on react-markdown's real trees in `server/speak-blocks.test.ts`) |
 | `server/persona.ts` | who each user's assistant is: name and description (`personas`, `persona_history`, last 20 kept), `assistantNameFor` (used by the prompt, summaries and extraction); routes in `memory-routes.ts` (`GET`/`PUT /persona`, `POST /persona/restore`, `DELETE /persona/history/:id`), page in `client/src/MemoriesView.tsx` (its About <name> tab) |
 | `server/chat-notes.ts` | the model's private per-chat notes: `save_notes` tool and instructions, `getNotes`/`saveNotes` (user-scoped), `PrivateNotes` (in memory); read only by `bin/hearth chats notes` |

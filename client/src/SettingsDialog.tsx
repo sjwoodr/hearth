@@ -13,7 +13,7 @@ type Props = {
   assistant: string;
   isAdmin: boolean;
   settings: UserSettings;
-  onSettings: (patch: Partial<UserSettings>) => Promise<void>;
+  onSettings: (patch: { showTimes: boolean }) => Promise<void>;
   /** Opened from the sidebar's Change: scrolled to the model controls. */
   focus?: 'model';
   onClose: () => void;
@@ -162,32 +162,30 @@ function ReadingAloud({ assistant, onError }: { assistant: string; onError: (mes
             <SpeakButton id={`voice-sample-${language}`} text={() => sample(assistant)} label={`Hear a sample in ${label}`} language={language}>
               Hear a sample
             </SpeakButton>
+            <div className="speed-choices" role="radiogroup" aria-label={`${label} speed`}>
+              {SPEECH_RATES.map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  role="radio"
+                  aria-checked={speech.rates[language] === rate}
+                  className={speech.rates[language] === rate ? 'on' : undefined}
+                  onClick={() => {
+                    onError('');
+                    chooseSpeechRate(language, rate).catch((err) => onError(err instanceof ApiError ? err.message : "Couldn't save the speed."));
+                  }}
+                >
+                  {rateLabel(rate)}
+                </button>
+              ))}
+            </div>
           </div>
         );
       })}
-      <div className="voice-row">
-        <span className="voice-language" id="speed-label">
-          Speed
-        </span>
-        <div className="speed-choices" role="radiogroup" aria-labelledby="speed-label">
-          {SPEECH_RATES.map((rate) => (
-            <button
-              key={rate}
-              type="button"
-              role="radio"
-              aria-checked={speech.rate === rate}
-              className={speech.rate === rate ? 'on' : undefined}
-              onClick={() => {
-                onError('');
-                chooseSpeechRate(rate).catch((err) => onError(err instanceof ApiError ? err.message : "Couldn't save the speed."));
-              }}
-            >
-              {rateLabel(rate)}
-            </button>
-          ))}
-        </div>
-      </div>
-      <p className="muted small">The voice keeps its pitch at any speed. A change applies to the next thing read.</p>
+      <p className="muted small">
+        Each language has its own speed, so French can be slower than English. The voice keeps its pitch at any speed, and
+        a change applies to the next thing read.
+      </p>
     </section>
   );
 }
