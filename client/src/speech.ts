@@ -1,15 +1,19 @@
-// Reading aloud: a reply, or a word from the lookup popup, in the voices the user picked (Memories, About
-// <name>): French sentences in their French voice, the rest in their English one. The server streams a WAV as the model makes it (first sound in ~0.3 s, then ~2x faster than it
-// plays), so it's played with Web Audio block by block as it arrives, not handed to an <audio> element
-// that would wait for the whole file. Pieces already heard are kept in memory, so a replay is instant.
+// Reading aloud: a reply, or a word from the lookup popup, in the voices the user picked (Settings):
+// French sentences in their French voice, the rest in their English one, at their speed. The server streams
+// a WAV as the engine makes it (first sound in ~0.3 s, then 2-6x faster than it plays), so it's played with
+// Web Audio block by block as it arrives, not handed to an <audio> element that would wait for the whole
+// file; a speed other than 1x is stretched on the way (shared/stretch.ts), keeping the voice's pitch.
+// Pieces already heard are kept in memory, so a replay is instant.
 import { useEffect, useSyncExternalStore } from 'react';
 import { pcm16Decoder, readWavHeader, speechParts, type SpeechLanguage, type SpeechPart } from '../../shared/speech.ts';
+import { stretchAll, stretcher } from '../../shared/stretch.ts';
 import { api, ApiError } from './api.ts';
 
 export type SpeechState = {
   /** null until the server has answered; false if nothing can read aloud there. */
   available: boolean | null;
-  voices: string[];
+  /** Each language's voices: the speech model's, then Pocket TTS's (`pocket:` ids). */
+  voices: Record<SpeechLanguage, string[]>;
   /** The user's voice for each language, and the server's. */
   chosen: Record<SpeechLanguage, string>;
   defaults: Record<SpeechLanguage, string>;
@@ -19,10 +23,21 @@ export type SpeechState = {
   waiting: boolean;
   /** The last thing that couldn't be read aloud, and why. */
   failed: { key: string; message: string } | null;
+  /** This user's speed (1 is as the voice speaks). */
+  rate: number;
 };
 
 const NONE = { english: '', french: '' };
-let state: SpeechState = { available: null, voices: [], chosen: NONE, defaults: NONE, playing: null, waiting: false, failed: null };
+let state: SpeechState = {
+  available: null,
+  voices: { english: [], french: [] },
+  chosen: NONE,
+  defaults: NONE,
+  playing: null,
+  waiting: false,
+  failed: null,
+  rate: 1,
+};
 const listeners = new Set<() => void>();
 const set = (patch: Partial<SpeechState>) => {
   state = { ...state, ...patch };
@@ -38,7 +53,8 @@ let loading: Promise<void> | undefined;
 export function loadVoices(again = false): Promise<void> {
   if (loading && !again) return loading;
   loading = api.voices().then(
-    (v) => set({ available: true, ...v }),
+    // A server from before Pocket TTS lists one set of voices for both languages.
+    (v) => set({ available: true, voices: v.byLanguage ?? { english: v.voices, french: v.voices }, chosen: v.chosen, defaults: v.defaults }),
     () => set({ available: false }),
   );
   return loading;
@@ -59,6 +75,21 @@ export async function chooseVoice(language: SpeechLanguage, voice: string): Prom
     await api.setVoice(language, voice);
   } catch (err) {
     set({ chosen: { ...state.chosen, [language]: before } });
+    throw err;
+  }
+}
+
+/** The speed this user's settings say (from /me); applies to the next thing read. */
+export const setSpeechRate = (rate: number) => set({ rate });
+
+/** Saves this user's speed; it applies to the next thing read. */
+export async function chooseSpeechRate(rate: number): Promise<void> {
+  const before = state.rate;
+  set({ rate });
+  try {
+    await api.saveSettings({ speechRate: rate });
+  } catch (err) {
+    set({ rate: before });
     throw err;
   }
 }
@@ -112,14 +143,14 @@ export function toggleSpeaking(key: string, text: string, opts: { language?: Spe
   if (state.playing === key) return stopSpeaking();
   stopSpeaking();
   const parts = speechParts(text, opts);
-  // The voices as they are now: a change while this plays applies to the next thing read.
+  // The voices and speed as they are now: a change while this plays applies to the next thing read.
   const voices = state.chosen;
   if (!parts.length || !voices.english || !voices.french) return;
   const out = audioOut();
   const mine: Run = { key, abort: new AbortController(), sources: new Set() };
   run = mine;
   set({ playing: key, waiting: true, failed: null });
-  play(out, mine, parts, voices).catch((err) => {
+  play(out, mine, parts, voices, state.rate).catch((err) => {
     if (run !== mine) return; // stopped: the abort is what failed
     stopSpeaking();
     set({ failed: { key, message: err instanceof ApiError ? err.message : "Couldn't read that aloud." } });
@@ -133,7 +164,7 @@ const LEAD_S = 0.06;
 const BLOCK_S = 0.4;
 const LOW_S = 0.3;
 
-async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: Record<SpeechLanguage, string>) {
+async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: Record<SpeechLanguage, string>, speed: number) {
   let at = 0; // when the next block starts, on the audio clock
   const queued = () => at - out.currentTime;
   const schedule = (samples: Float32Array, rate: number) => {
@@ -164,9 +195,9 @@ async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: R
     if (kept) {
       heard.delete(key); // to the back of the line
       heard.set(key, kept);
-      schedule(kept.samples, kept.rate);
+      schedule(stretchAll(kept.samples, speed, kept.rate), kept.rate);
     } else {
-      await stream(part.text, voice, mine, schedule, queued);
+      await stream(part, voice, speed, mine, schedule, queued);
     }
     if (run !== mine) return;
   }
@@ -178,20 +209,22 @@ async function play(out: AudioContext, mine: Run, parts: SpeechPart[], voices: R
   }
 }
 
-/** One piece from the server, scheduled block by block as its bytes arrive. */
+/** One piece from the server, scheduled block by block as its bytes arrive (stretched to `speed`). */
 async function stream(
-  text: string,
+  { text, language }: SpeechPart,
   voice: string,
+  speed: number,
   mine: Run,
   schedule: (samples: Float32Array, rate: number) => void,
   queued: () => number,
 ) {
-  const res = await api.speech(text, voice, mine.abort.signal);
+  const res = await api.speech(text, voice, language, mine.abort.signal);
   const reader = res.body!.getReader();
   let head: Uint8Array = new Uint8Array(0);
   let format: ReturnType<typeof readWavHeader>;
   let decode: ReturnType<typeof pcm16Decoder> | undefined;
-  const all: Float32Array[] = [];
+  let stretch: ReturnType<typeof stretcher> | undefined;
+  const all: Float32Array[] = []; // as spoken, for a replay at whatever speed
   let pending: Float32Array[] = [];
   let pendingLength = 0;
   const flush = (last: boolean) => {
@@ -210,14 +243,22 @@ async function stream(
       format = readWavHeader(head);
       if (!format) continue;
       decode = pcm16Decoder(format.channels);
+      stretch = stretcher(speed, format.sampleRate);
       bytes = head.subarray(format.dataOffset);
     }
     const samples = decode!(bytes);
     if (!samples.length) continue;
     all.push(samples);
-    pending.push(samples);
-    pendingLength += samples.length;
+    const played = stretch!.push(samples);
+    if (!played.length) continue;
+    pending.push(played);
+    pendingLength += played.length;
     flush(false);
+  }
+  const rest = stretch?.end();
+  if (rest?.length) {
+    pending.push(rest);
+    pendingLength += rest.length;
   }
   flush(true);
   if (format) remember(`${voice}\n${text}`, join(all, all.reduce((n, s) => n + s.length, 0)), format.sampleRate);

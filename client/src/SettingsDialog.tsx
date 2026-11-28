@@ -1,0 +1,193 @@
+// Settings (the gear in the title bar): what each user sets for themselves, how replies are read aloud
+// (a voice per language, from either speech engine, and the speed), and, for admins, debug switches and
+// the controls that act for everyone (pause every model call, switch the model).
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { voiceLabel, type SpeechLanguage } from '../../shared/speech.ts';
+import { SPEECH_RATES } from '../../shared/stretch.ts';
+import { ApiError, type ActiveModel, type ModelPause, type UserSettings } from './api.ts';
+import { ModelControls } from './ModelPicker.tsx';
+import { SpeakButton, SpeakerIcon } from './SpeakButton.tsx';
+import { chooseSpeechRate, chooseVoice, loadVoices, useSpeech } from './speech.ts';
+
+type Props = {
+  assistant: string;
+  isAdmin: boolean;
+  settings: UserSettings;
+  onSettings: (patch: Partial<UserSettings>) => Promise<void>;
+  /** Opened from the sidebar's Change: scrolled to the model controls. */
+  focus?: 'model';
+  onClose: () => void;
+  pausedUntil: string | null;
+  onPause: (pause: ModelPause | null) => void;
+  onSwitched: (active: ActiveModel) => void;
+};
+
+export function SettingsDialog({ assistant, isAdmin, settings, onSettings, focus, onClose, pausedUntil, onPause, onSwitched }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const modelSection = useRef<HTMLElement>(null);
+  // A tap or click on the dimmed backdrop closes it, as Escape does: a modal dialog reports those as
+  // clicks on itself, outside its box. Only when the press started out there too, so a text selection
+  // dragged past the edge doesn't close it.
+  const pressedOutside = useRef(false);
+  const outside = (e: MouseEvent<HTMLDialogElement>) => {
+    const box = dialog.current?.getBoundingClientRect();
+    return !!box && e.target === dialog.current && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+  };
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    dialog.current?.showModal();
+    // After the dialog has focused its first field (which scrolls to the top), not before.
+    if (focus === 'model') requestAnimationFrame(() => modelSection.current?.scrollIntoView({ block: 'start' }));
+  }, [focus]);
+
+  const failed = (fallback: string) => (err: unknown) => setError(err instanceof ApiError ? err.message : fallback);
+
+  return (
+    <dialog
+      ref={dialog}
+      className="settings-dialog"
+      onClose={onClose}
+      onPointerDown={(e) => (pressedOutside.current = outside(e))}
+      onClick={(e) => pressedOutside.current && outside(e) && dialog.current?.close()}
+      aria-labelledby="settings-title"
+    >
+      <h2 id="settings-title">Settings</h2>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <ReadingAloud assistant={assistant} onError={setError} />
+      {isAdmin && (
+        <section className="settings-section" aria-labelledby="settings-debug">
+          <h3 id="settings-debug">Debug</h3>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={settings.showTimes}
+              onChange={(e) => {
+                setError('');
+                onSettings({ showTimes: e.target.checked }).catch(failed("Couldn't save that."));
+              }}
+            />
+            Show the time on every message, yours and {assistant}'s
+          </label>
+          <p className="muted small">Only for you. The model sees the time of each of your messages either way.</p>
+        </section>
+      )}
+      {isAdmin && (
+        <section className="settings-section" ref={modelSection} aria-labelledby="settings-admin">
+          <h3 id="settings-admin">For everyone (admin)</h3>
+          <ModelControls
+            pausedUntil={pausedUntil}
+            onPause={onPause}
+            onSwitched={onSwitched}
+            // The list arrives after the dialog opens; only then is there room to bring the controls to the top.
+            onLoaded={focus === 'model' ? () => requestAnimationFrame(() => modelSection.current?.scrollIntoView({ block: 'start' })) : undefined}
+          />
+        </section>
+      )}
+      <div className="dialog-actions">
+        <button type="button" className="link" onClick={() => dialog.current?.close()}>
+          Close
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+/** How the assistant sounds read aloud: this user's voice for each language, with a sample, and the speed. */
+const VOICE_LANGUAGES: { language: SpeechLanguage; label: string; sample: (assistant: string) => string }[] = [
+  { language: 'english', label: 'English', sample: (name) => `Hi, I'm ${name}, and this is how I sound in English.` },
+  { language: 'french', label: 'French', sample: (name) => `Bonjour ! Je suis ${name}, et voici ma voix en français.` },
+];
+
+const POCKET = 'pocket:';
+const rateLabel = (rate: number) => `${rate}×`;
+
+function ReadingAloud({ assistant, onError }: { assistant: string; onError: (message: string) => void }) {
+  const speech = useSpeech();
+  // Asked again here, in case a speech engine came back since the page loaded.
+  useEffect(() => void loadVoices(true), []);
+  if (!speech.available) {
+    return speech.available === false ? (
+      <section className="settings-section">
+        <h3>Reading aloud</h3>
+        <p className="muted small">Not available right now: no speech engine answered.</p>
+      </section>
+    ) : null;
+  }
+  return (
+    <section className="settings-section voice" aria-labelledby="voice-heading">
+      <h3 id="voice-heading">Reading aloud</h3>
+      <p className="muted small">
+        How {assistant} sounds when you press <SpeakerIcon /> under a reply or a paragraph, or Hear on a word you tapped.
+        Each voice is made for its own language, so French sentences are read in the French voice and the rest in the
+        English one. Pocket TTS voices run on the CPU and sound more natural; the speech model's are the ones hearth
+        started with.
+      </p>
+      {VOICE_LANGUAGES.map(({ language, label, sample }) => {
+        const voices = speech.voices[language];
+        const model = voices.filter((v) => !v.startsWith(POCKET)).sort((a, b) => voiceLabel(a).localeCompare(voiceLabel(b)));
+        const pocket = voices.filter((v) => v.startsWith(POCKET));
+        const option = (v: string) => (
+          <option key={v} value={v}>
+            {voiceLabel(v)}
+            {v === speech.defaults[language] ? ' (default)' : ''}
+          </option>
+        );
+        return (
+          <div className="voice-row" key={language}>
+            <label htmlFor={`voice-${language}`} className="voice-language">
+              {label}
+            </label>
+            <select
+              id={`voice-${language}`}
+              value={speech.chosen[language]}
+              onChange={(e) => {
+                onError('');
+                chooseVoice(language, e.target.value).catch((err) => onError(err instanceof ApiError ? err.message : "Couldn't save the voice."));
+              }}
+            >
+              {pocket.length ? (
+                <>
+                  <optgroup label="Pocket TTS">{pocket.map(option)}</optgroup>
+                  {model.length ? <optgroup label="Speech model">{model.map(option)}</optgroup> : null}
+                </>
+              ) : (
+                model.map(option)
+              )}
+            </select>
+            <SpeakButton id={`voice-sample-${language}`} text={() => sample(assistant)} label={`Hear a sample in ${label}`} language={language}>
+              Hear a sample
+            </SpeakButton>
+          </div>
+        );
+      })}
+      <div className="voice-row">
+        <span className="voice-language" id="speed-label">
+          Speed
+        </span>
+        <div className="speed-choices" role="radiogroup" aria-labelledby="speed-label">
+          {SPEECH_RATES.map((rate) => (
+            <button
+              key={rate}
+              type="button"
+              role="radio"
+              aria-checked={speech.rate === rate}
+              className={speech.rate === rate ? 'on' : undefined}
+              onClick={() => {
+                onError('');
+                chooseSpeechRate(rate).catch((err) => onError(err instanceof ApiError ? err.message : "Couldn't save the speed."));
+              }}
+            >
+              {rateLabel(rate)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="muted small">The voice keeps its pitch at any speed. A change applies to the next thing read.</p>
+    </section>
+  );
+}

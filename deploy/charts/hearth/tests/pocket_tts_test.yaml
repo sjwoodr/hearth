@@ -1,0 +1,68 @@
+suite: pocket tts
+values: [../ci/test-values.yaml]
+release: {name: hearth, namespace: hearth}
+tests:
+  - it: creates nothing and tells the api nothing while it's off
+    templates: [pocket-tts.yaml, api.yaml]
+    asserts:
+      - hasDocuments: {count: 0}
+        template: pocket-tts.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_POCKET_TTS_ENGLISH_URL}
+          any: true
+        template: api.yaml
+        documentSelector: {path: kind, value: Deployment}
+  - it: runs one server per language, on hearth's image tag, with threads matched to its CPU
+    template: pocket-tts.yaml
+    set: {pocketTts.enabled: true}
+    asserts:
+      - hasDocuments: {count: 4}
+      - equal: {path: metadata.name, value: hearth-pocket-tts-french}
+        documentIndex: 2
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/sjwoodr/hearth-pocket-tts:sha-0000000
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: ["--language", "english"]
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: ["--language", "french"]
+        documentIndex: 2
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OMP_NUM_THREADS, value: "4"}
+        documentIndex: 0
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+        documentIndex: 0
+  - it: points the api at each language's server
+    template: api.yaml
+    documentSelector: {path: kind, value: Deployment}
+    set: {pocketTts.enabled: true}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_POCKET_TTS_ENGLISH_URL, value: "http://hearth-pocket-tts-english:8000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_POCKET_TTS_FRENCH_URL, value: "http://hearth-pocket-tts-french:8000"}
+  - it: can run English alone
+    templates: [pocket-tts.yaml, api.yaml]
+    set: {pocketTts.enabled: true, pocketTts.languages: [english]}
+    asserts:
+      - hasDocuments: {count: 2}
+        template: pocket-tts.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_POCKET_TTS_FRENCH_URL}
+          any: true
+        template: api.yaml
+        documentSelector: {path: kind, value: Deployment}
+  - it: refuses a language hearth can't read
+    template: pocket-tts.yaml
+    set: {pocketTts.enabled: true, pocketTts.languages: [german]}
+    asserts:
+      - failedTemplate: {errorPattern: "isn't english or french"}

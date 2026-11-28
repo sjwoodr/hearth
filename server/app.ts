@@ -6,6 +6,7 @@ import { registerMemoryRoutes } from './memory-routes.ts';
 import { registerModelRoutes } from './model-routes.ts';
 import { callsModel } from './model-pause.ts';
 import { assistantNameFor } from './persona.ts';
+import { registerSettingsRoutes, userSettings } from './user-settings.ts';
 import type { DB } from './db.ts';
 import { registerHealthRoutes, type ModelsProbe } from './health.ts';
 import { getDummyHash, verifyPassword } from './passwords.ts';
@@ -55,6 +56,8 @@ export function createApp(opts: AppOptions) {
     role,
     isAdmin: role === 'admin',
     assistantName: assistantNameFor(db, id, opts.assistantName ?? 'hearth'),
+    // Their own settings (user-settings.ts), so the page has them before it draws a message.
+    settings: userSettings(db, id),
   });
 
   const app = new Hono<Env>();
@@ -141,6 +144,7 @@ export function createApp(opts: AppOptions) {
   registerModelRoutes(authed, opts);
   registerWordRoutes(authed, opts.lookupWord);
   registerSpeechRoutes(authed, db, opts.speech);
+  registerSettingsRoutes(authed, db);
 
   app.route('/api', authed);
   return app;

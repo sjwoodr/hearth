@@ -145,6 +145,10 @@ button.icon:hover, button.link:hover { color: var(--accent); }
 /* The chat's context use, at the right of the title bar; the detail shows on hover or tap. */
 .context-meter { position: relative; margin-left: auto; flex: none; padding: 0.15rem 0.45rem; border: 1px solid var(--border); border-radius: 999px; background: none; color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; cursor: help; }
 .context-meter + .reload { margin-left: 0; }
+/* Settings, everyone's: the gear sits left of the context meter and takes the push to the right. */
+.settings-toggle { margin-left: auto; display: inline-flex; align-items: center; padding: 0.25rem 0.35rem; color: var(--muted); }
+.settings-toggle:hover { color: var(--text); }
+.settings-toggle + .context-meter, .settings-toggle + .reload { margin-left: 0; }
 .context-meter.near { color: var(--warning); border-color: currentColor; }
 .context-detail { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; width: max-content; max-width: min(260px, calc(100vw - 32px)); padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.85rem; text-align: left; white-space: normal; box-shadow: 0 4px 12px rgb(0 0 0 / 0.15); }
 .context-meter:hover .context-detail, .context-meter.open .context-detail { display: block; }
@@ -485,11 +489,23 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .sidebar-model + .sidebar-foot { border-top: none; }
 .notice { margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
   background: var(--user-bubble); color: var(--text); font-size: 0.9rem; }
-.model-picker { max-width: min(560px, calc(100vw - 32px)); border: 1px solid var(--border); border-radius: 12px;
+.settings-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); border: 1px solid var(--border); border-radius: 12px;
   background: var(--surface); color: var(--text); padding: 1rem 1.25rem; }
-.model-picker::backdrop { background: rgb(0 0 0 / 0.4); }
-.model-picker h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
-.model-picker p { font-size: 0.9rem; }
+.settings-dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+.settings-dialog h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
+.settings-dialog p { font-size: 0.9rem; }
+.settings-section { border-top: 1px solid var(--border); padding: 0.6rem 0 0.4rem; }
+.settings-section h3 { margin: 0 0 0.35rem; font-size: 1rem; }
+.settings-section h4 { margin: 0.5rem 0 0.25rem; font-size: 0.95rem; }
+.settings-section .check { display: flex; align-items: center; gap: 0.5rem; }
+/* The speed, as one row of choices. */
+.speed-choices { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.speed-choices button { min-width: 3.2rem; padding: 0.25rem 0.5rem; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums; }
+.speed-choices button.on { border-color: var(--accent); background: var(--user-bubble); font-weight: 600; }
+/* When a message was sent (Settings, Debug): under it, on its side. */
+.sent-at { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.bubble.user .message-meta { justify-content: flex-end; }
 .model-list { list-style: none; margin: 0.75rem 0; padding: 0; display: grid; gap: 0.5rem; }
 .model-list button { width: 100%; display: grid; gap: 0.3rem; text-align: left; background: var(--surface); color: var(--text);
   border: 1px solid var(--border); }
@@ -504,5 +520,5 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .dialog-actions { display: flex; justify-content: flex-end; }
 /* The admin's pause, above the model list (ModelPicker): at phone width the list runs long. */
 .model-pause { border-bottom: 1px solid var(--border); margin: 0.75rem 0; padding-bottom: 0.25rem; }
-.model-pause h3 { margin: 0 0 0.25rem; font-size: 1rem; }
+.model-pause h4 { margin: 0 0 0.25rem; font-size: 0.95rem; }
 .pause-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }

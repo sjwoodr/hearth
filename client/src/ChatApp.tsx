@@ -11,12 +11,15 @@ import {
   type Me,
   type ModelHeader,
   type SearchHit,
+  type UserSettings,
 } from './api.ts';
 import { chatSpan } from '../../shared/chat-span.ts';
 import { ContextMeter } from './ContextMeter.tsx';
 import { ConversationView } from './ConversationView.tsx';
 import { MemoriesView } from './MemoriesView.tsx';
-import { ModelPicker, pauseEnd } from './ModelPicker.tsx';
+import { pauseEnd } from './ModelPicker.tsx';
+import { SettingsDialog } from './SettingsDialog.tsx';
+import { setSpeechRate } from './speech.ts';
 import { RenameChat } from './RenameChat.tsx';
 
 const readHash = (): number | undefined => {
@@ -49,6 +52,19 @@ function Snippet({ text }: { text: string }) {
 export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
   // The assistant's name where it acts in a chat ("Message Gemma"); the Memories page updates it on a rename.
   const [assistantName, setAssistantName] = useState(me.assistantName || 'hearth');
+  // This user's own settings (Settings dialog); the speed lives with the player, which reads it per press.
+  const [settings, setSettings] = useState<UserSettings>(me.settings ?? { speechRate: 1, showTimes: false });
+  useEffect(() => setSpeechRate(me.settings?.speechRate ?? 1), [me.settings?.speechRate]);
+  const saveSettings = async (patch: Partial<UserSettings>) => {
+    const before = settings;
+    setSettings((s) => ({ ...s, ...patch }));
+    try {
+      setSettings(await api.saveSettings(patch));
+    } catch (err) {
+      setSettings(before);
+      throw err;
+    }
+  };
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState(readHash);
   const [showMemories, setShowMemories] = useState(onMemoriesPage);
@@ -67,7 +83,8 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   // this browser's next request with a notice, unless this browser made it.
   const [model, setModel] = useState<ModelHeader | undefined>(undefined);
   const [modelNotice, setModelNotice] = useState('');
-  const [picking, setPicking] = useState(false);
+  // The Settings dialog: open at the top, or at the model controls (the sidebar's Change).
+  const [settingsOpen, setSettingsOpen] = useState<false | 'top' | 'model'>(false);
   // An admin's pause on every model call (X-Hearth-Paused on every answer): when it ends, or null.
   const [pausedUntil, setPausedUntil] = useState<string | null>(null);
   const [revealChange, setRevealChange] = useState(false);
@@ -361,7 +378,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
                 onClick={(e) => {
                   e.stopPropagation();
                   setRevealChange(false);
-                  setPicking(true);
+                  setSettingsOpen('model');
                 }}
               >
                 Change
@@ -409,6 +426,9 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             {!showMemories && privateChat === null && active && <span className="chat-number">· chat {active.id}</span>}
             {!showMemories && spanText && <span className="chat-span">({spanText})</span>}
           </span>
+          <button type="button" className="icon settings-toggle" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen('top')}>
+            <GearIcon />
+          </button>
           {!showMemories && privateChat === null && context && <ContextMeter context={context} />}
           {/* Shown only when hearth runs as a Home Screen app (no browser toolbar, so no reload); the
               name at the top of the chat list reloads too. */}
@@ -447,11 +467,16 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             )}
           </p>
         )}
-        {picking && (
-          <ModelPicker
+        {settingsOpen && (
+          <SettingsDialog
+            assistant={assistantName}
+            isAdmin={!!me.isAdmin}
+            settings={settings}
+            onSettings={saveSettings}
+            focus={settingsOpen === 'model' ? 'model' : undefined}
             pausedUntil={pausedUntil}
             onPause={(pause) => setPausedUntil(pause?.until ?? null)}
-            onClose={() => setPicking(false)}
+            onClose={() => setSettingsOpen(false)}
             onSwitched={(active) => {
               // This browser made the switch, so the next header showing it isn't news.
               seenModel.current = active.model;
@@ -471,6 +496,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             focusMessageId={focusMessageId}
             name={me.name}
             assistant={assistantName}
+            showTimes={settings.showTimes}
             onCreated={(id) => {
               history.pushState(null, '', `#/c/${id}`);
               setActiveId(id);
@@ -483,5 +509,15 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
         )}
       </main>
     </div>
+  );
+}
+
+/** A gear, in the text colour, for Settings. */
+function GearIcon() {
+  return (
+    <svg className="gear-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+    </svg>
   );
 }

@@ -75,6 +75,16 @@ capabilities:
       key: {{ .Values.gateway.tokenSecret.key }}
 {{- end -}}
 
+{{/* The api's Pocket TTS servers (pocket-tts.yaml), one per language, when it's on. */}}
+{{- define "hearth.pocketTtsEnv" -}}
+{{- if .Values.pocketTts.enabled }}
+{{- range .Values.pocketTts.languages }}
+- name: HEARTH_POCKET_TTS_{{ upper . }}_URL
+  value: http://{{ include "hearth.fullname" $ }}-pocket-tts-{{ . }}:8000
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* TZ for every hearth container, when a time zone is set. */}}
 {{- define "hearth.tzEnv" -}}
 {{- with .Values.timezone }}

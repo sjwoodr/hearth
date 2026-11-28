@@ -43,6 +43,11 @@ jobs:
             image: hearth
           - target: web
             image: hearth-web
+          # Reading aloud's second engine (chart: pocketTts), tagged like the rest so one tag deploys all.
+          # Its own Dockerfile; the layers rarely change, so the cache makes most builds a retag.
+          - target: ''
+            image: hearth-pocket-tts
+            file: deploy/pocket-tts/Dockerfile
     env:
       PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
@@ -70,17 +75,17 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           context: .
-          file: Dockerfile.prod
+          file: ${{ matrix.file || 'Dockerfile.prod' }}
           target: ${{ matrix.target }}
           push: ${{ env.PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # Shown in the app and sent as X-Hearth-Version: the same sha-<short> the cluster pins.
           build-args: HEARTH_VERSION=${{ steps.version.outputs.version }}
-          cache-from: type=gha,scope=${{ matrix.target }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+          cache-from: type=gha,scope=${{ matrix.target || matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target || matrix.image }}
 
-  # Deploy = commit the new tag to the GitOps repo's values file. Only from main, only once both
+  # Deploy = commit the new tag to the GitOps repo's values file. Only from main, only once all the
   # images are on GHCR. The key and the repo's name are secrets of the `gitops` environment, which
   # only main may use, so a workflow edited on a PR branch can't reach them (repository secrets
   # would be readable there). The repo's name is a secret because this repo's logs are public.

@@ -44,6 +44,8 @@ type Props = {
   onPrivateMessages?: (has: boolean) => void;
   /** When the chat ran (its first and last message, SQLite UTC), for the title bar; null when empty. */
   onSpan?: (span: { first: string; last: string } | null) => void;
+  /** Show when each message was sent (Settings, Debug). */
+  showTimes?: boolean;
 };
 
 /**
@@ -149,7 +151,7 @@ const thinkHelp = (setting: ThinkSetting, assistant: string): string =>
     off: 'Think: Off. Every reply is fast, with no reasoning first.',
   })[setting];
 
-export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan }: Props) {
+export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan, showTimes = false }: Props) {
   const id = privateChat ? undefined : storedId;
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   // A private chat's id for the server (its reply, stop and search card), for the life of this view.
@@ -678,6 +680,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
               <MessageBubble
                 message={m}
                 highlight={!!highlight?.ids.includes(m.id)}
+                showTime={showTimes}
                 {...(m.recalled?.length ? { timeOf, onJump: jumpTo, assistant } : {})}
               />
               {foldsHere.map(foldNote)}
@@ -905,7 +908,23 @@ type BubbleProps = {
   timeOf?: (id: number) => string | undefined;
   onJump?: (r: Recalled) => void;
   assistant?: string;
+  /** Show when it was sent (Settings, Debug). */
+  showTime?: boolean;
 };
+
+/** When a message was sent, in this browser's time zone: "5:15 PM", with the day when it isn't today. */
+function sentLabel(sqliteUtc: string): { short: string; full: string } {
+  const at = new Date(`${sqliteUtc.replace(' ', 'T')}Z`);
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const days = (Date.now() - at.getTime()) / 86_400_000;
+  const short =
+    at.toDateString() === new Date().toDateString()
+      ? time
+      : days < 6
+        ? `${at.toLocaleDateString([], { weekday: 'short' })} ${time}`
+        : `${at.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  return { short, full: at.toLocaleString([], { dateStyle: 'full', timeStyle: 'medium' }) };
+}
 
 // Memoized: every keystroke in the composer re-renders this view, and re-parsing every message's
 // Markdown made typing lag in long chats (~36 ms a key at 166 messages). A message re-renders only
@@ -913,7 +932,7 @@ type BubbleProps = {
 /** A fenced code block (``` or ~~~) anywhere in the text: the only replies that get Show raw. */
 const hasCodeFence = (text: string) => /^ {0,3}(`{3,}|~{3,})/m.test(text);
 
-const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant }: BubbleProps) {
+const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false }: BubbleProps) {
   const { id, role, content } = message;
   // Raw: a reply's text exactly as stored, Markdown and all, to read or copy as sent.
   const [raw, setRaw] = useState(false);
@@ -924,6 +943,7 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
   const canShowRaw = role === 'assistant' && !streaming && hasCodeFence(content);
   // Any finished reply can be read aloud (its button hides itself when the server can't).
   const canSpeak = role === 'assistant' && !streaming;
+  const sent = showTime && message.created_at ? sentLabel(message.created_at) : undefined;
   const body = raw ? (
     <pre className="raw">{content}</pre>
   ) : (
@@ -951,8 +971,13 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
         {body}
         {role === 'assistant' && message.sources?.length ? <Sources sources={message.sources} /> : null}
       </div>
-      {(canShowRaw || canSpeak || (role === 'assistant' && message.note)) && (
+      {(sent || canShowRaw || canSpeak || (role === 'assistant' && message.note)) && (
         <div className="message-meta">
+          {sent && (
+            <time className="sent-at" dateTime={`${message.created_at!.replace(' ', 'T')}Z`} title={sent.full}>
+              {sent.short}
+            </time>
+          )}
           {message.note && <p className="reply-note">{message.note}</p>}
           {canSpeak && (
             <SpeakButton

@@ -302,10 +302,17 @@ In an English sentence, quoted French (*« je suis allé »*, *“je suis prêt�
 phrase of two words or more (*the **passé composé***) are read in the French voice, each a short request
 of its own, so there's a brief pause on either side of the quote. Hear in the popup reads what you
 selected in its own language and uses the French voice when it can't tell (a single word). Each user picks
-both on the Memories page (About <name>, **Voice**, with a sample of each); the defaults are
-`HEARTH_SPEECH_VOICE_ENGLISH` (`female-american-english`) and `HEARTH_SPEECH_VOICE_FRENCH`
-(`female-french`), and each list is every voice the speech model has (39 for LFM3-Omni: female and male
-for 19 languages, plus its own, which is American English).
+both in **Settings** (the gear at the top right, beside the context meter), with a sample of each; the
+defaults are `HEARTH_SPEECH_VOICE_ENGLISH` (`female-american-english`) and `HEARTH_SPEECH_VOICE_FRENCH`
+(`female-french`). Each list holds Pocket TTS's voices (below) when it runs, then every voice the speech
+model has (39 for LFM3-Omni: female and male for 19 languages, plus its own, which is American English), so
+the two languages can come from different engines (Eve in English, LFM3-Omni's French).
+
+**Speed.** Settings also has the speed, 0.5× to 1.5× (`users.speech_rate`). Neither engine has a speed of
+its own, and playing the audio faster raises its pitch, so the page stretches it as it plays
+(`shared/stretch.ts`, WSOLA: short overlapping frames taken at the new pace, each nudged a few
+milliseconds to where its waveform best continues the last, so the voice keeps its pitch). It works on
+the stream, so the first words still come at once; a replay from the page's memory is stretched anew.
 
 It runs on `HEARTH_SPEECH_MODEL` (default `lfm3-omni:latest`, Liquid AI's LFM3-Omni: 1.7B, about 3 GB
 loaded beside the chat model; needs Ollama 0.40.13 or later and `ollama pull lfm3-omni`). Set it to `off`
@@ -313,8 +320,20 @@ to hide the buttons; they also hide themselves when Ollama doesn't have the mode
 the browser as it's made, so the first words play about half a second after the press, and the model
 keeps ahead at about twice the speed it plays. A long reply goes in pieces of up to 300 characters, one language each. Each
 press counts as a reply for Ollama's slots (it waits its turn behind replies, and background work makes
-way). Nothing is stored except the choice of voices: the audio is kept in the page so a replay starts at
-once, until it reloads. The speech model only reads text; it doesn't write any.
+way). Nothing is stored except the choice of voices and speed: the audio is kept in the page so a replay
+starts at once, until it reloads. The speech model only reads text; it doesn't write any.
+
+**Pocket TTS, the second engine.** Kyutai's [Pocket TTS](https://github.com/kyutai-labs/pocket-tts)
+(100M parameters, CC-BY-4.0, its catalog voices under their own licences) runs on the CPU, about 7×
+faster than real time with int8 on a Ryzen 7940HS, so it takes no Ollama slot and never waits behind a
+reply. Its server holds one language's model, so there's one per language: set
+`HEARTH_POCKET_TTS_ENGLISH_URL` and `HEARTH_POCKET_TTS_FRENCH_URL` (empty leaves its voices out for that
+language). Its voices are `pocket:<name>` (Eve, Jane, Fantine, …, and Estelle, French's own; every voice
+can speak with the French model). One request at a time per server; the first sound comes in ~0.1 s. To run
+it by hand: `uvx --index https://download.pytorch.org/whl/cpu pocket-tts serve --language english --port
+8890 --quantize` (and `french` on 8891; without the CPU index it pulls ~3 GB of CUDA wheels). In the
+cluster it's `pocketTts.enabled` in the chart: CI builds `hearth-pocket-tts` (`deploy/pocket-tts/`) with
+the weights and voices inside, ~0.8 GiB per pod, no internet needed.
 
 ## Memory
 
@@ -492,8 +511,12 @@ result and the design decisions they led to are in [docs/model-selection.md](doc
 The bench lives in `~/src/other/model-bench/french`, outside this repo, because its answer key comes
 from private content.
 
-**Switching the model (admins).** The sidebar shows the model in use; an admin's **Change** opens a
-list of every chat model Ollama has pulled (embedding models are left out), with its size and what
+**Settings.** The gear at the top right opens Settings, for everyone: the voices and the speed (Listen,
+above). An admin also sees **Debug** (show the time on every message, theirs and the assistant's; only for
+them) and **For everyone**: the pause and the model switch below.
+
+**Switching the model (admins).** The sidebar shows the model in use; an admin's **Change** opens Settings
+at the list of every chat model Ollama has pulled (embedding models are left out), with its size and what
 it can do: photos (`vision`), Think (`thinking`) and web search (`tools`). A switch is for everyone,
 because one model fits in memory: it's stored in the `settings` table, so the api and the worker pick
 it up within seconds, and chat, thinking, titles, image descriptions and summaries all use it. What
@@ -505,7 +528,7 @@ non-default model is active (a weaker model can merge or invent memories) and ca
 (`OLLAMA_KEEP_ALIVE`) and no reply has used it for 5 minutes. The same from the console: `hearth model
 list | use <model> | reset`.
 
-**Pausing the models (admins).** The same dialog has **Pause** for 1, 2 or 4 hours (`hearth model pause
+**Pausing the models (admins).** Settings also has **Pause** for 1, 2 or 4 hours (`hearth model pause
 2h`, up to 8): every model call stops for everyone (replies, retries, search answers, private chats,
 title suggestions, word lookups, reading aloud, and the background jobs: memories, titles, summaries,
 image descriptions, look-back indexing), and within a few seconds hearth asks Ollama to unload every

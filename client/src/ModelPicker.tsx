@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { api, type ActiveModel, type ModelInfo, type ModelPause } from './api.ts';
 
 const CAPABILITIES = ['vision', 'thinking', 'tools'] as const;
@@ -14,38 +14,34 @@ export function pauseEnd(iso: string): string {
 }
 
 /**
- * Admin only: switch the model every user talks to. One model fits in memory, so a switch is for
- * everyone, and the first reply after it waits ~15 s while the model loads. hearth goes back to the
- * default on its own once the other model has been idle and unloaded. Also pauses every model call
- * (model-pause.ts on the server), which works even when Ollama can't list its models.
+ * Admin only, in Settings: pause every model call (model-pause.ts on the server), which works even when
+ * Ollama can't list its models, and switch the model every user talks to. One model fits in memory, so
+ * a switch is for everyone, and the first reply after it waits ~15 s while the model loads. hearth goes
+ * back to the default on its own once the other model has been idle and unloaded.
  */
-export function ModelPicker({
-  onClose,
+export function ModelControls({
   onSwitched,
   pausedUntil,
   onPause,
+  onLoaded,
 }: {
-  onClose: () => void;
   onSwitched: (active: ActiveModel) => void;
   pausedUntil: string | null;
   onPause: (pause: ModelPause | null) => void;
+  /** Once the model list has loaded (or failed to). */
+  onLoaded?: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  // A tap or click on the dimmed backdrop closes it, as Escape does: a modal dialog reports those as
-  // clicks on itself, outside its box. Only when the press started out there too, so a text selection
-  // dragged past the edge doesn't close it.
-  const pressedOutside = useRef(false);
-  const outside = (e: MouseEvent<HTMLDialogElement>) => {
-    const box = dialog.current?.getBoundingClientRect();
-    return !!box && e.target === dialog.current && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
-  };
   const [data, setData] = useState<{ active: ActiveModel; models: ModelInfo[]; pause: ModelPause | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    dialog.current?.showModal();
-    api.models().then(setData, (err) => setError(err instanceof Error ? err.message : String(err)));
+    api
+      .models()
+      .then(setData, (err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => onLoaded?.());
+    // Once, when the controls appear.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function setPause(run: () => Promise<{ pause: ModelPause | null }>) {
@@ -68,7 +64,7 @@ export function ModelPicker({
     try {
       const { active } = await run();
       onSwitched(active);
-      dialog.current?.close();
+      setData((d) => (d ? { ...d, active } : d));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -77,22 +73,14 @@ export function ModelPicker({
   }
 
   return (
-    <dialog
-      ref={dialog}
-      className="model-picker"
-      onClose={onClose}
-      onPointerDown={(e) => (pressedOutside.current = outside(e))}
-      onClick={(e) => pressedOutside.current && outside(e) && dialog.current?.close()}
-      aria-labelledby="model-picker-title"
-    >
-      <h2 id="model-picker-title">Model</h2>
+    <div className="model-controls">
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
       <section className="model-pause" aria-labelledby="model-pause-title">
-        <h3 id="model-pause-title">Pause</h3>
+        <h4 id="model-pause-title">Pause</h4>
         {pausedUntil ? (
           <p>
             Paused until {pauseEnd(pausedUntil)}
@@ -117,6 +105,7 @@ export function ModelPicker({
           </>
         )}
       </section>
+      <h4>Model</h4>
       <p className="muted">
         Switches every user at once. The next reply waits about 15 s while the model loads, then rereads the chat. Memory
         extraction waits until the default is back, and hearth returns to it by itself once the other model sits idle.
@@ -154,11 +143,6 @@ export function ModelPicker({
           })}
         </ul>
       )}
-      <div className="dialog-actions">
-        <button type="button" className="link" onClick={() => dialog.current?.close()}>
-          Close
-        </button>
-      </div>
-    </dialog>
+    </div>
   );
 }

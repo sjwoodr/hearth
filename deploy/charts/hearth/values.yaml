@@ -71,6 +71,22 @@ web:
 # evening the model is told it's already tomorrow. Empty: UTC.
 timezone: ""
 
+# Pocket TTS, reading aloud's second engine (README "Listen"): Kyutai's 100M-parameter TTS on the CPU,
+# ~6x faster than real time int8 on a Ryzen 7940HS. One Deployment per language, reached only by the
+# api; users then pick its voices (pocket:eve, ...) in Settings. Its image is built by CI with the same
+# tag as hearth's, the weights and voices inside. Each pod holds ~0.8 GiB and is ready in ~5 s.
+pocketTts:
+  enabled: false
+  image:
+    repository: ghcr.io/sjwoodr/hearth-pocket-tts
+  languages: [english, french]
+  threads: 4
+  resources:
+    requests: {cpu: 250m, memory: 1Gi}
+    limits: {cpu: "4", memory: 1536Mi}
+  nodeSelector: {}
+  tolerations: []
+
 # Web search through SearXNG, e.g. http://searxng.searxng.svc:8080; "off" disables the tool.
 searxngUrl: "off"
 

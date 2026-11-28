@@ -66,8 +66,18 @@ const request = async <T,>(method: string, path: string, body?: unknown): Promis
 
 /** `name` is the display name, or the username when none is set. An admin can switch the model. */
 export type WordMeaning = { translation: string; note: string };
-/** Reading aloud: the voices the speech model has, and this user's and the server's for each language. */
-export type Voices = { voices: string[]; chosen: Record<SpeechLanguage, string>; defaults: Record<SpeechLanguage, string> };
+/**
+ * Reading aloud: the voices for each language (the speech model's, then Pocket TTS's `pocket:` ones), and
+ * this user's and the server's choice for each. `voices` is the speech model's alone.
+ */
+export type Voices = {
+  voices: string[];
+  byLanguage?: Record<SpeechLanguage, string[]>;
+  chosen: Record<SpeechLanguage, string>;
+  defaults: Record<SpeechLanguage, string>;
+};
+/** This user's own settings (server/user-settings.ts). */
+export type UserSettings = { speechRate: number; showTimes: boolean };
 export type Me = {
   username: string;
   name: string;
@@ -75,6 +85,7 @@ export type Me = {
   isAdmin?: boolean;
   /** What this user calls their assistant (their persona's name, else the server's default). */
   assistantName?: string;
+  settings?: UserSettings;
 };
 /** A chat model Ollama has; `capabilities` from Ollama (vision, thinking, tools). */
 /** `aliases`: other tags of the same weights, shown once. */
@@ -295,5 +306,6 @@ export const api = {
   voices: () => request<Voices>('GET', '/api/voices'),
   setVoice: (language: SpeechLanguage, voice: string) => request<{ language: SpeechLanguage; voice: string }>('PUT', '/api/voice', { language, voice }),
   /** `text` read aloud: a 16-bit PCM WAV, streamed as the model makes it (its length fields are placeholders). */
-  speech: (text: string, voice: string, signal: AbortSignal) => send('POST', '/api/speech', { text, voice }, signal),
+  speech: (text: string, voice: string, language: SpeechLanguage, signal: AbortSignal) => send('POST', '/api/speech', { text, voice, language }, signal),
+  saveSettings: (patch: Partial<UserSettings>) => request<UserSettings>('PUT', '/api/settings', patch),
 };

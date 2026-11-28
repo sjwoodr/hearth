@@ -13,6 +13,8 @@ export const SPEECH_CHUNK_CHARS = 300;
 /** "female-french" → "French, female"; "female-american-english" → "American English, female". */
 export function voiceLabel(voice: string): string {
   if (voice === 'default') return "Default (the model's own)";
+  // Pocket TTS's catalog names: pocket:bill_boerst → Bill Boerst.
+  if (voice.startsWith('pocket:')) return voice.slice(7).split('_').map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : w)).join(' ');
   const m = /^(female|male)-(.+)$/.exec(voice);
   if (!m) return voice;
   const language = m[2]!

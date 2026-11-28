@@ -1,0 +1,69 @@
+{{- /*
+Pocket TTS, reading aloud's second engine (README "Listen", server/pocket-tts.ts): one Deployment and
+Service per language, each holding that language's model on the CPU. Only the api talks to them, and
+they need no internet (the image carries the weights and voices). Off unless pocketTts.enabled.
+*/ -}}
+{{- if .Values.pocketTts.enabled }}
+{{- range $language := .Values.pocketTts.languages }}
+{{- if not (has $language (list "english" "french")) }}{{ fail (printf "pocketTts.languages: %q isn't english or french" $language) }}{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hearth.fullname" $ }}-pocket-tts-{{ $language }}
+  labels:
+    {{- include "hearth.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: pocket-tts-{{ $language }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "hearth.selector" (dict "ctx" $ "component" (printf "pocket-tts-%s" $language)) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hearth.selector" (dict "ctx" $ "component" (printf "pocket-tts-%s" $language)) | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      {{- with $.Values.pocketTts.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.pocketTts.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: pocket-tts
+          image: {{ $.Values.pocketTts.image.repository }}:{{ include "hearth.tag" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["--language", {{ $language | quote }}]
+          env:
+            # PyTorch's threads: matched to the CPU limit, or it starts one per core and throttles.
+            - {name: OMP_NUM_THREADS, value: {{ $.Values.pocketTts.threads | quote }}}
+          ports:
+            - {name: http, containerPort: 8000}
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 10
+          securityContext:
+            {{- include "hearth.containerSecurity" $ | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.pocketTts.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hearth.fullname" $ }}-pocket-tts-{{ $language }}
+  labels:
+    {{- include "hearth.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: pocket-tts-{{ $language }}
+spec:
+  selector:
+    {{- include "hearth.selector" (dict "ctx" $ "component" (printf "pocket-tts-%s" $language)) | nindent 4 }}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+{{- end }}
+{{- end }}

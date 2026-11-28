@@ -22,6 +22,7 @@ import { lookBackForPrompt, startLookbackIndexer } from './lookback.ts';
 import { readSystemPrompt } from './system-prompt.ts';
 import { makeTitler } from './titles.ts';
 import { cachedVoices } from './speech.ts';
+import { pocketTts } from './pocket-tts.ts';
 import { makeWordLookup } from './word-lookup.ts';
 import { startRetitleSweeper, writeTitle } from './retitle.ts';
 import { closeGracefully } from './shutdown.ts';
@@ -58,6 +59,9 @@ const webSearch = config.searxngUrl === 'off' ? undefined : searxngSearch(config
 // Every chat-model call goes through a scheduler: replies go first, background work yields.
 const models = connectModels(config, db);
 const { embed, json } = models;
+// Reading aloud's second engine, on the CPU: no Ollama slot, so it doesn't go through the gateway.
+const pocket = pocketTts(config.pocketTts);
+
 const app = createApp({
   db,
   origin: config.origin,
@@ -79,8 +83,13 @@ const app = createApp({
   suggestTitle: (said, signal, avoid) => writeTitle(json, said, signal, avoid),
   lookupWord: makeWordLookup(models.wordJson),
   speech:
-    models.speak && models.voices
-      ? { speak: models.speak, voices: cachedVoices(models.voices), defaultVoices: config.speechVoices }
+    (models.speak && models.voices) || pocket
+      ? {
+          speak: models.speak,
+          voices: models.voices ? cachedVoices(models.voices) : async () => undefined,
+          defaultVoices: config.speechVoices,
+          pocket,
+        }
       : undefined,
   describeImages: makeImageDescriber(json),
   // With HEARTH_ROLE=api the worker finds long chats itself (createSummarySweep).
@@ -125,7 +134,8 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     `hearth listening on http://${info.address}:${info.port} (origin ${config.origin}, model ${config.model}, ` +
       `thinking ${config.thinkingModel} ≤${Object.values(config.thinkingBudgets).join('/')} tokens, ` +
       `web search ${webSearch ? `${config.searxngUrl}, each search approved by the user` : 'off'}, ` +
-      `reading aloud ${config.speechModel ? `${config.speechModel} (default voices ${config.speechVoices.english}, ${config.speechVoices.french})` : 'off'}, ` +
+      `reading aloud ${config.speechModel ? `${config.speechModel} (default voices ${config.speechVoices.english}, ${config.speechVoices.french})` : 'off'}` +
+      `${pocket ? ` + Pocket TTS for ${pocket.languages.join(' and ')}` : ''}, ` +
       `${models.describe()}${jobs.memories ? '' : ', api only: the worker extracts memories and summarizes'})`,
   );
 });

@@ -20,6 +20,8 @@ async function signedIn(db: DB, app: App, username = 'alice', password = 'correc
   return sessionCookie(res);
 }
 
+
+const DEFAULT_SETTINGS = { speechRate: 1, showTimes: false };
 describe('passwords', () => {
   it('verifies the right password and rejects others', async () => {
     const hash = await hashPassword('correct horse');
@@ -44,7 +46,7 @@ describe('login and sessions', () => {
     expect(header).toMatch(/HttpOnly/);
     expect(header).toMatch(/Secure/);
     expect(header).toMatch(/SameSite=Lax/);
-    expect(await (await me(app, sessionCookie(res))).json()).toEqual({ username: 'alice', name: 'alice', role: 'user', isAdmin: false, assistantName: 'hearth' });
+    expect(await (await me(app, sessionCookie(res))).json()).toEqual({ username: 'alice', name: 'alice', role: 'user', isAdmin: false, assistantName: 'hearth', settings: DEFAULT_SETTINGS });
   });
 
   it('gives the same answer for a wrong password and an unknown user', async () => {
@@ -96,11 +98,11 @@ describe('display names', () => {
     const { db, app } = setup();
     const cookie = await signedIn(db, app);
     setDisplayName(db, 'alice', '  Alice   Liddell ');
-    expect(await (await me(app, cookie)).json()).toEqual({ username: 'alice', name: 'Alice Liddell', role: 'user', isAdmin: false, assistantName: 'hearth' });
+    expect(await (await me(app, cookie)).json()).toEqual({ username: 'alice', name: 'Alice Liddell', role: 'user', isAdmin: false, assistantName: 'hearth', settings: DEFAULT_SETTINGS });
     const relogin = await login(app, 'alice', 'correct horse');
-    expect(await relogin.json()).toEqual({ username: 'alice', name: 'Alice Liddell', role: 'user', isAdmin: false, assistantName: 'hearth' });
+    expect(await relogin.json()).toEqual({ username: 'alice', name: 'Alice Liddell', role: 'user', isAdmin: false, assistantName: 'hearth', settings: DEFAULT_SETTINGS });
     setDisplayName(db, 'alice', '');
-    expect(await (await me(app, cookie)).json()).toEqual({ username: 'alice', name: 'alice', role: 'user', isAdmin: false, assistantName: 'hearth' });
+    expect(await (await me(app, cookie)).json()).toEqual({ username: 'alice', name: 'alice', role: 'user', isAdmin: false, assistantName: 'hearth', settings: DEFAULT_SETTINGS });
   });
 
   it('rejects names that are too long or carry markdown', async () => {

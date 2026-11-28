@@ -88,6 +88,12 @@ export const config = {
     english: env('HEARTH_SPEECH_VOICE_ENGLISH', 'female-american-english'),
     french: env('HEARTH_SPEECH_VOICE_FRENCH', 'female-french'),
   },
+  // Pocket TTS (server/pocket-tts.ts), a second speech engine on the CPU: one `pocket-tts serve` per
+  // language, e.g. http://127.0.0.1:8890. Empty: its voices aren't offered for that language.
+  pocketTts: {
+    english: env('HEARTH_POCKET_TTS_ENGLISH_URL', ''),
+    french: env('HEARTH_POCKET_TTS_FRENCH_URL', ''),
+  },
   memoryIdleMinutes: Number(env('HEARTH_MEMORY_IDLE_MINUTES', '5')),
   systemPromptPath: path.resolve(root, env('HEARTH_SYSTEM_PROMPT', './prompts/system.md')),
   // The name the assistant answers to ({{name}} in the prompt; summaries and memory extraction use

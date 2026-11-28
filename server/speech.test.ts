@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MAX_SPEECH_CHARS } from '../shared/speech.ts';
+import { MAX_SPEECH_CHARS, type SpeechLanguage } from '../shared/speech.ts';
 import { createModelScheduler, PreemptedError } from './busy.ts';
 import type { SpeakFn } from './ollama.ts';
 import { connect, migrate } from './db.ts';
 import { cachedVoices, savedVoices, type SpeechDeps } from './speech.ts';
+import { pocketVoices } from './pocket-tts.ts';
 import { call, ORIGIN, setupApp, signIn } from './testing.ts';
 
 const VOICES = ['default', 'female-french', 'male-french', 'female-american-english', 'male-british-english'];
@@ -20,9 +21,22 @@ const bytesOf = (...parts: Uint8Array[]) =>
     },
   });
 
-function setup(opts: { voices?: string[] | undefined; defaultVoices?: SpeechDeps['defaultVoices']; speak?: SpeakFn } = {}) {
-  const spoken: { text: string; voice: string; userId?: number }[] = [];
+function setup(
+  opts: { voices?: string[] | undefined; defaultVoices?: SpeechDeps['defaultVoices']; speak?: SpeakFn; pocket?: SpeechLanguage[] } = {},
+) {
+  const spoken: { text: string; voice: string; userId?: number; language?: SpeechLanguage }[] = [];
   const speech: SpeechDeps = {
+    ...(opts.pocket
+      ? {
+          pocket: {
+            languages: opts.pocket,
+            speak: async (language, text, voice) => {
+              spoken.push({ text, voice, language });
+              return bytesOf(AUDIO);
+            },
+          },
+        }
+      : {}),
     speak:
       opts.speak ??
       (async (text, voice, o) => {
@@ -44,7 +58,7 @@ describe('GET /api/voices', () => {
     const alice = await signIn(ctx, 'alice');
     const res = await call(ctx.app, alice, 'GET', '/voices');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ voices: VOICES, chosen: DEFAULTS, defaults: DEFAULTS });
+    expect(await res.json()).toEqual({ voices: VOICES, byLanguage: { english: VOICES, french: VOICES }, chosen: DEFAULTS, defaults: DEFAULTS });
   });
 
   it("falls back to the model's first voice when a default isn't one of them", async () => {
@@ -195,6 +209,77 @@ describe('POST /api/speech', () => {
     await (await call(ctx.app, alice, 'POST', '/speech', { text: 'Un mot privé.' })).arrayBuffer();
     expect(tables()).toEqual(before);
     expect(savedVoices(ctx.db, 1)).toEqual({ english: null, french: null });
+  });
+});
+
+describe('Pocket TTS beside the speech model', () => {
+  const EN = pocketVoices('english');
+  const FR = pocketVoices('french');
+
+  it("lists its voices for each language it has a server for, after the model's", async () => {
+    const { ctx } = setup({ pocket: ['english'] });
+    const alice = await signIn(ctx, 'alice');
+    const body = await (await call(ctx.app, alice, 'GET', '/voices')).json();
+    expect(body.byLanguage).toEqual({ english: [...VOICES, ...EN], french: VOICES });
+    expect(body.voices).toEqual(VOICES);
+    expect(EN).toContain('pocket:eve');
+    expect(FR[0]).toBe('pocket:estelle');
+    expect(FR).toContain('pocket:eve');
+    expect(EN).not.toContain('pocket:estelle');
+  });
+
+  it("saves a Pocket voice only for a language it can read", async () => {
+    const { ctx } = setup({ pocket: ['english'] });
+    const alice = await signIn(ctx, 'alice');
+    expect((await call(ctx.app, alice, 'PUT', '/voice', { language: 'english', voice: 'pocket:eve' })).status).toBe(200);
+    expect((await call(ctx.app, alice, 'PUT', '/voice', { language: 'english', voice: 'pocket:estelle' })).status).toBe(400);
+    expect((await call(ctx.app, alice, 'PUT', '/voice', { language: 'french', voice: 'pocket:eve' })).status).toBe(400);
+    expect((await (await call(ctx.app, alice, 'GET', '/voices')).json()).chosen).toEqual({ english: 'pocket:eve', french: DEFAULTS.french });
+  });
+
+  it("sends a Pocket voice's piece to Pocket TTS in the language asked, and the model's to the model", async () => {
+    const { ctx, spoken } = setup({ pocket: ['english', 'french'] });
+    const alice = await signIn(ctx, 'alice');
+    // "Bravo, Paul !" shows no language on its own: the client knew it from the sentence around it.
+    const res = await call(ctx.app, alice, 'POST', '/speech', { text: 'Bravo, Paul !', voice: 'pocket:eve', language: 'french' });
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(AUDIO);
+    await call(ctx.app, alice, 'POST', '/speech', { text: 'Hello there', voice: 'female-american-english', language: 'english' });
+    // A page from before languages were sent: the text says which.
+    await call(ctx.app, alice, 'POST', '/speech', { text: "Je suis allé au marché, c'est vrai.", voice: 'pocket:estelle' });
+    expect(spoken).toEqual([
+      { text: 'Bravo, Paul !', voice: 'pocket:eve', language: 'french' },
+      { text: 'Hello there', voice: 'female-american-english', userId: expect.any(Number) },
+      { text: "Je suis allé au marché, c'est vrai.", voice: 'pocket:estelle', language: 'french' },
+    ]);
+    // Estelle has no English model behind her.
+    expect((await call(ctx.app, alice, 'POST', '/speech', { text: 'Hello', voice: 'pocket:estelle', language: 'english' })).status).toBe(400);
+  });
+
+  it("reads aloud with Pocket TTS alone, its first voices the defaults, when there's no speech model", async () => {
+    const { ctx, spoken } = setup({ voices: undefined, pocket: ['english', 'french'] });
+    const alice = await signIn(ctx, 'alice');
+    const body = await (await call(ctx.app, alice, 'GET', '/voices')).json();
+    expect(body.voices).toEqual([]);
+    expect(body.defaults).toEqual({ english: 'pocket:eve', french: 'pocket:estelle' });
+    expect((await call(ctx.app, alice, 'POST', '/speech', { text: 'Salut, ça va ?', language: 'french' })).status).toBe(200);
+    expect(spoken).toEqual([{ text: 'Salut, ça va ?', voice: 'pocket:estelle', language: 'french' }]);
+  });
+
+  it("goes back to the default when a saved Pocket voice's server is gone, and is unavailable with neither engine", async () => {
+    const before = setup({ pocket: ['english'] });
+    const alice = await signIn(before.ctx, 'alice');
+    await call(before.ctx.app, alice, 'PUT', '/voice', { language: 'english', voice: 'pocket:jane' });
+    const { ctx } = setup();
+    // The same database, now without Pocket TTS.
+    const userId = (before.ctx.db.prepare("SELECT id FROM users WHERE username = 'alice'").get() as { id: number }).id;
+    expect(savedVoices(before.ctx.db, userId).english).toBe('pocket:jane');
+    const bob = await signIn(ctx, 'bob');
+    ctx.db.prepare("UPDATE users SET english_voice = 'pocket:jane' WHERE username = 'bob'").run();
+    expect((await (await call(ctx.app, bob, 'GET', '/voices')).json()).chosen.english).toBe(DEFAULTS.english);
+    const none = setup({ voices: undefined });
+    const carol = await signIn(none.ctx, 'carol');
+    expect((await call(none.ctx.app, carol, 'GET', '/voices')).status).toBe(503);
   });
 });
 

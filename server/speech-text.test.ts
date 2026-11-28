@@ -271,6 +271,11 @@ describe('voices', () => {
     expect(voiceLabel('robot')).toBe('robot');
   });
 
+  it('names a Pocket TTS voice by its catalog name', () => {
+    expect(voiceLabel('pocket:eve')).toBe('Eve');
+    expect(voiceLabel('pocket:bill_boerst')).toBe('Bill Boerst');
+  });
+
   it("orders them the model's own first, then by language", () => {
     expect(sortVoices(['male-french', 'female-german', 'default', 'female-french', 'female-american-english'])).toEqual([
       'default',

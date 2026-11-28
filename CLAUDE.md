@@ -69,6 +69,7 @@ Mini PC: Ryzen 9 7940HS, **integrated Radeon 780M, no discrete GPU**, 64 GB DDR5
 | Background (titles, summaries, extraction, duplicate checks) | `HEARTH_MODEL` via `ollamaJson` | never thinks; `format` JSON schema (extraction) or plain text, temperature 0.2 |
 | Embeddings (`HEARTH_EMBED_MODEL`) | `embeddinggemma:300m-qat-q8_0` | memory recall and near-duplicate candidates |
 | Reading aloud (`HEARTH_SPEECH_MODEL`) | `lfm3-omni:latest` | Liquid AI LFM3-Omni 1.7B, ~3 GB loaded beside the chat model; Ollama 0.40.13+; speech only, its text generation loops |
+| Reading aloud, second engine | Kyutai Pocket TTS 4.0.1 | 100M, on the CPU (not Ollama), one server per language, ~7× real time int8; voices `pocket:<name>` |
 
 The chat model is a **local tag**, made with `ollama create gemma4-26b-a4b-ud-64k -f
 deploy/ollama/gemma4-26b-a4b-ud-64k.Modelfile` after pulling
@@ -740,6 +741,35 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   Web Audio starts inside the tap with a silent buffer, and `navigator.audioSession.type = 'playback'` so
   the ringer switch doesn't mute it (untested on a real iPhone). Every guard was mutation-checked (32
   sabotages, then 24 for the voice per language, all caught).
+- **Settings, Pocket TTS and a speed for reading aloud** (2026-11-28; owner: the LFM3-Omni American voice is
+  "too much like reading a book", so try Pocket TTS on live messages; a settings page for everyone with admin
+  controls inside; a speed knob 0.5×-1.5×; a debug switch for times on every message). **Settings** is a
+  dialog behind a gear left of the context meter (`client/src/SettingsDialog.tsx`): Reading aloud (voices,
+  moved off the Memories page, and the speed) for everyone; Debug (show times, `users.show_times`) and For
+  everyone (pause and model switch, `ModelControls`, which was the model dialog; the sidebar's Change opens
+  Settings there) for admins. Per-user, not admin: the engine is chosen through the voice, per language, so
+  Eve in English can sit beside LFM3-Omni's French, which the owner understands better than Pocket TTS's
+  (`tts-alternatives` look, same day). **Pocket TTS** (`server/pocket-tts.ts`): voice ids `pocket:<name>`
+  beside the speech model's; one `pocket-tts serve` per language (HEARTH_POCKET_TTS_ENGLISH_URL, _FRENCH_URL);
+  no scheduler slot (CPU), one request at a time per server held to its last byte (`releaseWhenDone`); the
+  client sends each piece's language, as the same voice can sit under either language's model. Every
+  catalog voice exists in every language model (`languages/<l>/embeddings/<voice>.safetensors` in
+  `kyutai/pocket-tts-without-voice-cloning`), so the image's prefetch loads each voice through each model:
+  loading them through the English model only left the French server failing at start offline. Image
+  (`deploy/pocket-tts/`, CI builds it beside hearth's, same tag): python:3.12-slim, PyTorch's CPU wheels
+  (2.15.0) then pocket-tts 4.0.1, weights and 22 voices baked in, `HF_HUB_OFFLINE=1`, 2.84 GB unpacked.
+  Measured in Docker with no network, 4 CPUs, `OMP_NUM_THREADS=4`, 1.5 GiB: ready in ~5 s, 6.7-7× real time
+  (English Eve, French Estelle and Jane), ~0.8 GiB each; through a scratch hearth, first byte 114-146 ms.
+  int8 works without torchao (pocket-tts falls back). Chart: `pocketTts.enabled` (off by default), a
+  Deployment + Service per language, the api's URLs set from it. **Speed** (`shared/stretch.ts`): WSOLA in
+  the page, on the stream (30 ms Hann frames at 50% overlap, ±8 ms alignment search), because
+  `playbackRate` shifts pitch and neither engine has a speed; ~0.25-0.4 s of CPU for 5-7 s of audio in Node.
+  Tested on tones and a harmonic "voice" (length, pitch within 3%, loudness within 10%, same output however
+  the stream is cut). Checked in WebKit and Chromium at phone width, light and dark, against the real local
+  servers and Ollama: sections by role, both engines' voices grouped, samples through Pocket TTS, choices
+  kept across a reload, times shown, Change landing on the model controls (it first landed at the bottom:
+  the list loads after the dialog opens, so it scrolls again then). Mutation-checked (21 sabotages, all
+  caught after two tests were tightened). Not measured: how the stretch sounds to the owner at 0.5×.
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so
   `shared/plain-symbols.ts` converts known symbol commands on save and on render. It only touches short
@@ -773,7 +803,10 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/images.ts` | image checks, `PendingImages`, describe requests, `withImageText` for text-only readers |
 | `server/word-lookup.ts`, `client/src/WordLookup.tsx`, `shared/tapped-word.ts` | word lookup popup: `POST /api/word` on its own small model (`HEARTH_WORD_MODEL`). The client finds the word from the tap's position, so messages aren't split into spans; taps are pointer events because phones don't reliably send `click` for plain text |
 | `server/web-search.ts` | `web_search` tool, search instructions, SearXNG client, `PendingSearches` |
-| `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence, colon side and quoted French phrase to its language's voice; `fallback` for the popup), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, after each paragraph, in the word popup and the voice picker (Memories, About <name>) |
+| `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence, colon side and quoted French phrase to its language's voice; `fallback` for the popup), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, after each paragraph, in the word popup and the voice picker (Settings) |
+| `server/pocket-tts.ts`, `deploy/pocket-tts/` | Pocket TTS, reading aloud's second engine: `pocketTts` (a client per language server, one request at a time), `pocketVoices`; the image (CPU PyTorch, weights and voices baked in) and the chart's `pocketTts` |
+| `shared/stretch.ts` | the reading-aloud speed: `SPEECH_RATES`, `stretcher` (WSOLA on the stream, pitch kept), `stretchAll` (a replay) |
+| `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.speech_rate`, `show_times`, migration 024; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |
 | `shared/speak-blocks.ts` | `markSpeakBlocks`: which top-level blocks of a reply get a paragraph speaker and the Markdown each reads, marked on the hast tree from a rehype plugin in `client/src/Markdown.tsx` (tested on react-markdown's real trees in `server/speak-blocks.test.ts`) |
 | `server/persona.ts` | who each user's assistant is: name and description (`personas`, `persona_history`, last 20 kept), `assistantNameFor` (used by the prompt, summaries and extraction); routes in `memory-routes.ts` (`GET`/`PUT /persona`, `POST /persona/restore`, `DELETE /persona/history/:id`), page in `client/src/MemoriesView.tsx` (its About <name> tab) |
 | `server/chat-notes.ts` | the model's private per-chat notes: `save_notes` tool and instructions, `getNotes`/`saveNotes` (user-scoped), `PrivateNotes` (in memory); read only by `bin/hearth chats notes` |
