@@ -5,7 +5,7 @@
 // sets each one's model, and who may use it); the toggle shows only when there's a choice, and the last one picked
 // is remembered in this browser.
 import { useEffect, useState } from 'react';
-import { MAX_DRAWING_PROMPT_CHARS, SHAPE_LABEL, SHAPES, TIER_LABEL, type Drawing, type DrawTier, type Shape, type Tier } from '../../shared/drawing.ts';
+import { isSeed, MAX_DRAWING_PROMPT_CHARS, MAX_SEED, randomSeed, SHAPE_LABEL, SHAPES, TIER_LABEL, type Drawing, type DrawTier, type Shape, type Tier } from '../../shared/drawing.ts';
 import { api, ApiError, type DrawProgress } from './api.ts';
 
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
@@ -31,6 +31,42 @@ function tierFor(tiers: DrawTier[], wanted?: Tier): Tier | undefined {
     // storage blocked: no memory of the last pick
   }
   return mine(wanted) ?? mine(last) ?? tiers[0]?.id;
+}
+
+/** The seed box's text as a seed, or undefined while it isn't one. */
+function seedOf(text: string): number | undefined {
+  const t = text.trim();
+  return /^\d{1,10}$/.test(t) && isSeed(Number(t)) ? Number(t) : undefined;
+}
+
+/** The seed for the next picture: random to start with, anyone may type their own (the same seed, text, shape and model draw the same picture). */
+function SeedBox({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled: boolean }) {
+  const bad = seedOf(value) === undefined;
+  return (
+    <div className="drawing-seed">
+      <label>
+        Seed{' '}
+        <input
+          type="text"
+          inputMode="numeric"
+          value={value}
+          maxLength={10}
+          disabled={disabled}
+          aria-invalid={bad}
+          aria-describedby={bad ? 'drawing-seed-hint' : undefined}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      </label>
+      <button type="button" className="link" aria-label="A new random seed" title="A new random seed" disabled={disabled} onClick={() => onChange(String(randomSeed()))}>
+        🎲
+      </button>
+      {bad && (
+        <span id="drawing-seed-hint" className="small muted">
+          A whole number from 0 to {MAX_SEED}.
+        </span>
+      )}
+    </div>
+  );
 }
 
 /** Where a picture has got to, in words. */
@@ -76,6 +112,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   const [shape, setShape] = useState<Shape>(drawing.shape);
   const [state, setState] = useState(drawing.state);
   const [seed, setSeed] = useState(drawing.seed);
+  // The next picture's seed, in its box; re-rolled after each picture, so Draw another draws something new.
+  const [nextSeed, setNextSeed] = useState(() => String(randomSeed()));
   const [tier, setTier] = useState<Tier | undefined>(() => tierFor(drawTiers, drawing.tier));
   // What drew the last picture: Draw it again uses it, as a seed only repeats a picture on the same model.
   const [drawnTier, setDrawnTier] = useState<Tier | undefined>(drawing.tier);
@@ -105,7 +143,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
         shape,
         ...(use ? { tier: use } : {}),
         ...(messageId !== undefined ? { messageId } : {}),
-        ...(again !== undefined ? { seed: again } : {}),
+        seed: again ?? seedOf(nextSeed) ?? randomSeed(),
       };
       for await (const event of api.draw(body, stop.signal)) {
         if (event.type === 'progress') {
@@ -121,6 +159,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           }
           setPicture(made);
           setSeed(event.seed);
+          setNextSeed(String(randomSeed()));
           setDrawnTier(event.tier ?? use);
           setState('drawn');
           onChange?.({ prompt: body.prompt, shape, state: 'drawn', seed: event.seed, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
@@ -178,11 +217,14 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
             Download
           </a>
           {canDraw && !working && (
-            <button type="button" className="link" onClick={() => void draw()}>
+            <button type="button" className="link" disabled={seedOf(nextSeed) === undefined} onClick={() => void draw()}>
               Draw another
             </button>
           )}
-          <span className="small muted">Not kept anywhere: download it to keep it.</span>
+          <span className="small muted">
+            {seed !== undefined && <>Seed {seed}. </>}Not kept anywhere: download it to keep it.
+          </span>
+          {canDraw && !working && <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />}
         </figcaption>
         {status}
         {problem}
@@ -193,7 +235,9 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   if (state === 'drawn') {
     return (
       <div className="drawing-card" role="group" aria-label="Picture">
-        <p className="drawing-head">Drawn earlier. Pictures aren't kept, so it's gone now.</p>
+        <p className="drawing-head">
+          Drawn earlier{seed !== undefined ? ` (seed ${seed})` : ''}. Pictures aren't kept, so it's gone now.
+        </p>
         <p className="drawing-prompt">{prompt}</p>
         {canDraw && !working && (
           <div className="drawing-actions">
@@ -270,9 +314,10 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
               ))}
             </div>
           )}
+          <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />
           {!working && (
             <div className="drawing-actions">
-              <button type="button" disabled={!prompt.trim()} onClick={() => void draw()}>
+              <button type="button" disabled={!prompt.trim() || seedOf(nextSeed) === undefined} onClick={() => void draw()}>
                 Draw
               </button>
               <button type="button" className="link" onClick={() => setEditing((e) => !e)}>

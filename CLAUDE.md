@@ -838,6 +838,12 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     klein 4B (Apache 2.0, 4 steps, fits the 8 GB card; an edit took ~25 s on the GPU laptop) for everyone, Hi-Res =
     Kroma for admins. A tier switch costs the server a reload (45-60 s measured). Open pages keep their tiers until
     reloaded (a refused Draw says why). Not measured: klein's plain pictures (speed, and whether they're good enough).
+  - **Anyone who can draw sets the seed** (same night, owner's request: an `sd-cli` run with `-s 42` gave the same
+    picture every time while hearth's differed, as hearth picked a random seed per picture). The card's Seed box
+    starts random (`randomSeed`), takes 0 to 2^31-1 (`isSeed`, `shared/drawing.ts`), 🎲 re-rolls, and it re-rolls after
+    each picture so Draw another still varies; each picture shows its seed. `POST /drawing` refuses a malformed
+    seed (400) instead of quietly replacing it; no seed still means a random one. Seed, text, size and model
+    together decide the picture (the klein test gave byte-identical output through `sd-cli` and the server).
   - **The flow:** `draw_picture` is handled in the reply like `save_notes`. The call shows a card (`drawing` event),
     the model gets `DRAWING_SHOWN` and carries on, and the reply is saved with the offer. Only
     `POST /drawing` (the card's Draw) reaches the image server. It records `drawn`, the description actually used

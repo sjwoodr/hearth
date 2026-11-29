@@ -777,11 +777,24 @@ describe('the two tiers', () => {
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: 'Hi-Res is only for admins here.' });
     expect((await draw(bob, { tier: 'ultra' })).status).toBe(400);
+    // A seed the user typed is used as typed; one that isn't a seed is refused, not quietly replaced.
+    expect((await events(await draw(bob, { seed: 42 }))).at(-1)).toMatchObject({ type: 'done', seed: 42 });
+    expect(server.submits().at(-1)!.body!.seed).toBe(42);
+    expect((await events(await draw(bob, { seed: 0 }))).at(-1)).toMatchObject({ type: 'done', seed: 0 });
+    for (const seed of [-1, 1.5, 2 ** 31, '42', null]) {
+      const res = await draw(bob, { seed });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'A seed is a whole number from 0 to 2147483647.' });
+    }
+    const before = server.submits().length;
+    expect((await events(await draw(bob, {}))).at(0)).toMatchObject({ type: 'start', seed: expect.any(Number) });
+    expect(server.submits().length).toBe(before + 1);
     // alice: Hi-Res, kept on the reply's card with its seed.
     const { messageId } = await offered({ ...ctx, server, alice, bob });
     expect((await events(await draw(alice, { tier: 'hires', messageId, seed: 7 }))).at(-1)).toMatchObject({ type: 'done', tier: 'hires' });
     expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toMatchObject({ state: 'drawn', seed: 7, tier: 'hires' });
-    expect(server.submits().map((r) => (r.body!.model as { recipe: string }).recipe)).toEqual(['flux2-klein-4b', 'krea2-turbo']);
+    expect(server.submits().map((r) => (r.body!.model as { recipe: string }).recipe).filter((r, i, all) => all.indexOf(r) === i)).toEqual(['flux2-klein-4b', 'krea2-turbo']);
+    expect((server.submits().at(-1)!.body!.model as { recipe: string }).recipe).toBe('krea2-turbo');
 
     // Only an admin sees or changes the tiers.
     expect((await call(ctx.app, bob, 'GET', '/drawing/tiers')).status).toBe(403);

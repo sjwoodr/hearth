@@ -366,7 +366,10 @@ Settings names them under the voice lists.
 
 Ask for a picture ("can you draw me a lighthouse at sunset?") and the model offers one: a card under its
 reply shows the description it wrote for the image model. Edit it if you like, pick Square, Wide or Tall,
-and press **Draw**; or **No thanks**. Nothing is drawn until you press Draw. The card says how it's getting
+and press **Draw**; or **No thanks**. The **Seed** box starts with a random number and takes any whole number
+from 0 to 2147483647 (🎲 rolls a new one): the same seed, description, shape and model draw the same picture,
+so a seed noted from a picture, or from your own runs of `sd-cli`, repeats it. Each picture shows its seed, and
+the box re-rolls after each one, so Draw another draws something new. Nothing is drawn until you press Draw. The card says how it's getting
 on (waiting, loading the model, step 3 of 8, finishing), with **Stop**, and the picture appears in it in
 about half a minute, with **Download**. It works in private chats too.
 

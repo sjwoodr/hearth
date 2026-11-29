@@ -19,7 +19,7 @@ import type { SessionUser } from './sessions.ts';
 
 type Env = { Variables: { user: SessionUser } };
 
-import { isShape, isTier, MAX_DRAWING_PROMPT_CHARS, SHAPES, TIER_LABEL, TIERS, type Drawing, type DrawingState, type DrawTier, type Shape, type Tier } from '../shared/drawing.ts';
+import { isSeed, isShape, isTier, MAX_DRAWING_PROMPT_CHARS, MAX_SEED, randomSeed, SHAPES, TIER_LABEL, TIERS, type Drawing, type DrawingState, type DrawTier, type Shape, type Tier } from '../shared/drawing.ts';
 
 export type { Drawing } from '../shared/drawing.ts';
 export type DrawingUsers = 'admins' | 'everyone';
@@ -587,8 +587,6 @@ export function drawingService(
 // ── routes ──
 
 const parseMessageId = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined);
-const MAX_SEED = 2 ** 31 - 1;
-const newSeed = () => Math.floor(Math.random() * MAX_SEED);
 const KEEPALIVE_MS = 10_000;
 
 export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingService | undefined): void {
@@ -628,7 +626,9 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     const messageId = body.messageId === undefined ? undefined : parseMessageId(body.messageId);
     if (body.messageId !== undefined && !messageId) return c.json({ error: 'Not found' }, 404);
     if (messageId && !getDrawing(db, user.id, messageId)) return c.json({ error: 'Not found' }, 404);
-    const seed = Number.isInteger(body.seed) && (body.seed as number) >= 0 && (body.seed as number) <= MAX_SEED ? (body.seed as number) : newSeed();
+    // The card sends the seed in its box (random, or one the user typed); without one, a random seed.
+    if (body.seed !== undefined && !isSeed(body.seed)) return c.json({ error: `A seed is a whole number from 0 to ${MAX_SEED}.` }, 400);
+    const seed = body.seed ?? randomSeed();
     const [width, height] = SHAPES[shape];
     c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
     c.header('Cache-Control', 'no-cache');
