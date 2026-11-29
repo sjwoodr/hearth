@@ -21,6 +21,13 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.11.0] - 2026-11-29
+
+- **Change a picture instead of drawing a new one.** Send a photo and ask for a change ("put a hat on him"), or ask
+  to change a picture hearth just drew ("make the sky darker"), and the card offers both: **Change it**, which keeps
+  the rest of the picture as it was (with the Fast model), or **Draw a new one** from the description, with Fast or
+  Hi-Res. Photos and pictures still aren't kept, so after a reload there's only Draw a new one.
+
 ## [0.10.0] - 2026-11-29
 
 - **A backup image server.** When the main image server is switched off, pictures go to a slower backup

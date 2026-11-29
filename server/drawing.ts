@@ -10,16 +10,39 @@
 // Like web search, the user decides each time (the card), because a drawing costs another machine half a
 // minute and the description is the model's guess at what they want; unlike search, the model doesn't wait
 // for the answer: the card's outcome reaches it in later turns, as the tool's result (`withDrawing`).
+//
+// Changing a picture (a photo they sent, or one drawn here): the call also says which (`edit`) and the change, and
+// the card offers both, Change it (Fast's model, if it can edit: the page sends the picture with the change) or Draw a
+// new one (the whole description, either tier). The picture comes from the page and goes straight to the image
+// server, never into storage.
 import type { Context, Hono } from 'hono';
 import { stream } from 'hono/streaming';
 import type { DB } from './db.ts';
 import { requireAdmin } from './model-routes.ts';
 import type { ChatMessage, ToolCall } from './ollama.ts';
+import { MAX_IMAGE_BYTES, parseImages } from './images.ts';
 import type { SessionUser } from './sessions.ts';
 
 type Env = { Variables: { user: SessionUser } };
 
-import { isSeed, isShape, isTier, MAX_DRAWING_PROMPT_CHARS, MAX_SEED, randomSeed, SHAPES, TIER_LABEL, TIERS, type Drawing, type DrawingState, type DrawTier, type Shape, type Tier } from '../shared/drawing.ts';
+import {
+  isEditSource,
+  isSeed,
+  isShape,
+  isTier,
+  MAX_DRAWING_PROMPT_CHARS,
+  MAX_SEED,
+  randomSeed,
+  SHAPES,
+  TIER_LABEL,
+  TIERS,
+  type Drawing,
+  type DrawingState,
+  type DrawTier,
+  type EditSource,
+  type Shape,
+  type Tier,
+} from '../shared/drawing.ts';
 
 export type { Drawing } from '../shared/drawing.ts';
 export type DrawingUsers = 'admins' | 'everyone';
@@ -40,11 +63,13 @@ export type DrawingModel = {
   steps?: number;
   cfgScale?: number;
   review: boolean;
+  /** It can change a picture it's given (sd-server's ref_images): FLUX.2 klein can, Kroma can't. */
+  edits: boolean;
 };
 /** A tier's model (none: the tier is off; Hi-Res only) and who may use it. */
 export type TierSetting = { model: string | null; users: DrawingUsers };
 export type Tiers = Record<Tier, TierSetting>;
-export type DrawingRequest = { prompt: string; shape: Shape };
+export type DrawingRequest = { prompt: string; shape: Shape; edit?: EditSource; change?: string };
 
 export const DRAW_PICTURE_TOOL = {
   type: 'function',
@@ -63,6 +88,19 @@ export const DRAW_PICTURE_TOOL = {
             'the setting, the composition and framing, the lighting, the colours and the style (photo, painting, sketch...).',
         },
         shape: { type: 'string', enum: Object.keys(SHAPES), description: 'square, landscape (wide) or portrait (tall).' },
+        edit: {
+          type: 'string',
+          enum: ['photo', 'picture'],
+          description:
+            'Only when they ask to change an existing image: "photo" for the photo they sent last, "picture" for the last ' +
+            'picture drawn in this chat. Leave it out for a new picture.',
+        },
+        change: {
+          type: 'string',
+          description:
+            'With edit: the change, as one short instruction for an image editor, saying what to keep ' +
+            '("Make the sky dark and stormy; keep everything else the same").',
+        },
       },
       required: ['prompt'],
     },
@@ -72,7 +110,9 @@ export const DRAW_PICTURE_TOOL = {
 /** Appended to the system prompt whenever the tool is offered, so it stays the same between turns. */
 export const DRAWING_INSTRUCTIONS = `## Drawing pictures
 
-You can draw pictures with the draw_picture tool. When someone asks you to draw, paint, sketch, illustrate or make a picture or image of something, call draw_picture with a detailed description of it, instead of describing a picture in words or saying you can't draw. The call doesn't draw anything yet: they see your description on a card under your reply and decide whether to draw it. So after the call, add a short line about it, and never write as if the picture were already finished. Only call it when they ask for a picture: talking about pictures or art, or "picture this", isn't asking for one.`;
+You can draw pictures with the draw_picture tool. When someone asks you to draw, paint, sketch, illustrate or make a picture or image of something, call draw_picture with a detailed description of it, instead of describing a picture in words or saying you can't draw. The call doesn't draw anything yet: they see your description on a card under your reply and decide whether to draw it. So after the call, add a short line about it, and never write as if the picture were already finished. Only call it when they ask for a picture: talking about pictures or art, or "picture this", isn't asking for one.
+
+When they ask to change a photo they sent or a picture drawn here ("make the sky darker", "put him on a horse", "turn it into a watercolor"), call draw_picture with edit ("photo" or "picture"), change (the change as a short instruction, saying what to keep), and prompt (the whole picture described again with the change made). The card lets them change that picture or draw a new one from your description.`;
 
 /** The tool's answer when the card is shown. */
 export const DRAWING_SHOWN =
@@ -82,13 +122,20 @@ export const DRAWING_SHOWN =
 export const DRAWING_OFF =
   "Nothing was shown: the computer that draws pictures is switched off right now. Tell them you can't draw at the moment, and that they can ask again later.";
 
-/** What a draw_picture call asks for (the shape defaults to square); undefined for any other call or an empty one. */
+const cleanText = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, MAX_DRAWING_PROMPT_CHARS) : '');
+
+/**
+ * What a draw_picture call asks for (the shape defaults to square); undefined for any other call or an empty one. An
+ * edit without its change uses the description as the instruction.
+ */
 export function drawingFromCall(call: ToolCall): DrawingRequest | undefined {
   if (call.function.name !== 'draw_picture') return undefined;
   const args = call.function.arguments ?? {};
-  const prompt = typeof args.prompt === 'string' ? args.prompt.trim().slice(0, MAX_DRAWING_PROMPT_CHARS) : '';
+  const prompt = cleanText(args.prompt);
   if (!prompt) return undefined;
-  return { prompt, shape: isShape(args.shape) ? args.shape : 'square' };
+  const asked = { prompt, shape: isShape(args.shape) ? args.shape : 'square' } as DrawingRequest;
+  if (!isEditSource(args.edit)) return asked;
+  return { ...asked, edit: args.edit, change: cleanText(args.change) || prompt };
 }
 
 /**
@@ -114,6 +161,14 @@ const OUTCOME: Record<DrawingState, string> = {
   drawn: 'The card was shown under your reply, and they drew the picture and saw it.',
   declined: 'The card was shown under your reply; they chose not to draw it.',
 };
+const EDITED = 'The card was shown under your reply, and they changed the picture as asked and saw the result.';
+const DRAWN_NEW = 'The card was shown under your reply, and they drew a new picture from your description instead of changing it, and saw it.';
+
+/** The tool's answer for a stored drawing: what became of the card. */
+function outcome(drawing: Drawing): string {
+  if (drawing.state === 'drawn' && drawing.edit) return drawing.edited ? EDITED : DRAWN_NEW;
+  return OUTCOME[drawing.state];
+}
 
 /**
  * A stored reply that offered a drawing, as the model reads it in later turns: its call, the card's outcome
@@ -122,10 +177,11 @@ const OUTCOME: Record<DrawingState, string> = {
  */
 export function withDrawing(reply: ChatMessage, drawing: Drawing | null): ChatMessage[] {
   if (!drawing) return [reply];
-  const call: ToolCall = { function: { name: 'draw_picture', arguments: { prompt: drawing.prompt, shape: drawing.shape } } };
+  const args = { prompt: drawing.prompt, shape: drawing.shape, ...(drawing.edit ? { edit: drawing.edit, change: drawing.change ?? drawing.prompt } : {}) };
+  const call: ToolCall = { function: { name: 'draw_picture', arguments: args } };
   return [
     { role: 'assistant', content: '', tool_calls: [call] },
-    { role: 'tool', tool_name: 'draw_picture', content: OUTCOME[drawing.state] },
+    { role: 'tool', tool_name: 'draw_picture', content: outcome(drawing) },
     reply,
   ];
 }
@@ -152,7 +208,15 @@ export function readDrawing(value: unknown): Drawing | null {
   if (!d || typeof d !== 'object' || typeof d.prompt !== 'string' || !isShape(d.shape) || !STATES.includes(d.state as DrawingState)) return null;
   const prompt = d.prompt.trim();
   if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS) return null;
-  return { prompt, shape: d.shape, state: d.state as DrawingState };
+  const read: Drawing = { prompt, shape: d.shape, state: d.state as DrawingState };
+  if (!isEditSource(d.edit)) return read;
+  const change = typeof d.change === 'string' ? d.change.trim() : '';
+  return {
+    ...read,
+    edit: d.edit,
+    change: change && change.length <= MAX_DRAWING_PROMPT_CHARS ? change : prompt,
+    ...(d.edited === true && read.state === 'drawn' ? { edited: true } : {}),
+  };
 }
 
 /** Records what became of a message's drawing; false if it isn't one of this user's. */
@@ -187,7 +251,8 @@ export type DrawProgress =
   | { stage: 'drawing'; step: number; steps: number }
   | { stage: 'finishing' };
 
-export type DrawJob = { prompt: string; width: number; height: number; seed: number; tier?: Tier };
+/** `source`: the picture to change (PNG or JPEG, base64), sent as sd-server's ref_images; only to a model that edits. */
+export type DrawJob = { prompt: string; width: number; height: number; seed: number; tier?: Tier; source?: string };
 export type DrawEvents = {
   onProgress?: (p: DrawProgress) => void;
   /** Said once, when the backup server takes the picture (the main one is off): it'll take minutes. */
@@ -245,7 +310,7 @@ export type DrawingConfig = {
   fallback?: { url: string; apiKey?: string };
   /** hearth's own Kroma (config.ts), in the catalog beside a configured model that isn't it. Absent: only the configured one. */
   kroma?: { recipe: string; models: string };
-  /** HEARTH_DRAWING_CATALOG: a JSON list of models (id, label, recipe, models, review, steps, cfgScale). Empty: the configured model above, and hearth's Kroma. */
+  /** HEARTH_DRAWING_CATALOG: a JSON list of models (id, label, recipe, models, review, edits, steps, cfgScale). Empty: the configured model above, and hearth's Kroma. */
   catalog?: string;
   /** Each tier's default model id and who may use it (HEARTH_DRAWING_FAST, _FAST_USERS, _HIRES, _HIRES_USERS; "off" turns Hi-Res off). */
   fast?: { model?: string; users?: DrawingUsers };
@@ -267,6 +332,8 @@ export function parseDrawingModels(text: string): Record<string, string> {
 }
 
 const LABELS: Record<string, string> = { 'flux2-klein-4b': 'FLUX.2 klein 4B', 'krea2-turbo': 'Kroma (Krea 2 turbo)' };
+/** Recipes whose models change a picture they're given; a catalog entry's `edits` says otherwise for its own. */
+const EDIT_RECIPES = new Set(['flux2-klein-4b']);
 const labelFor = (recipe: string) => LABELS[recipe] ?? recipe;
 
 /** One catalog entry from HEARTH_DRAWING_CATALOG; throws on anything malformed, so a bad setting stops the start. */
@@ -293,6 +360,7 @@ function catalogEntry(raw: unknown, at: number): DrawingModel {
     ...(steps ? { steps } : {}),
     ...(cfgScale ? { cfgScale } : {}),
     review: e.review === true,
+    edits: typeof e.edits === 'boolean' ? e.edits : EDIT_RECIPES.has(e.recipe),
   };
 }
 
@@ -324,10 +392,14 @@ export function drawingCatalog(config: DrawingConfig): DrawingModel[] {
     ...(config.steps ? { steps: config.steps } : {}),
     ...(config.cfgScale ? { cfgScale: config.cfgScale } : {}),
     review: false,
+    edits: EDIT_RECIPES.has(config.recipe),
   };
   const kroma = config.kroma;
   if (!kroma || kroma.recipe === config.recipe) return [configured];
-  return [configured, { id: kroma.recipe, label: labelFor(kroma.recipe), recipe: kroma.recipe, models: parseDrawingModels(kroma.models), review: true }];
+  return [
+    configured,
+    { id: kroma.recipe, label: labelFor(kroma.recipe), recipe: kroma.recipe, models: parseDrawingModels(kroma.models), review: true, edits: EDIT_RECIPES.has(kroma.recipe) },
+  ];
 }
 
 /**
@@ -498,6 +570,7 @@ function imageHost(
             batch_count: 1,
             output_format: 'png',
             ...(Object.keys(sample).length ? { sample_params: sample } : {}),
+            ...(job.source ? { ref_images: [job.source] } : {}),
             model: { recipe: m.recipe, models: m.models },
           }),
         });
@@ -585,7 +658,11 @@ export function drawingService(
     const model = byId(setting.model);
     return !!model && (user.role === 'admin' || (setting.users === 'everyone' && !model.review));
   };
-  const tiersFor = (user: SessionUser): DrawTier[] => TIERS.filter((t) => mayUse(user, t)).map((t) => ({ id: t, model: modelOf(t)!.label }));
+  const tiersFor = (user: SessionUser): DrawTier[] =>
+    TIERS.filter((t) => mayUse(user, t)).map((t) => {
+      const m = modelOf(t)!;
+      return { id: t, model: m.label, ...(m.edits ? { edits: true } : {}) };
+    });
   const io = { fetcher, now, pollMs };
   const main = imageHost(config.url, config.apiKey, false, io);
   const backup = config.fallback?.url ? imageHost(config.fallback.url, config.fallback.apiKey ?? config.apiKey, true, io) : undefined;
@@ -628,6 +705,7 @@ export function drawingService(
     async draw(job, events = {}) {
       const m = modelOf(job.tier ?? 'fast');
       if (!m) throw new Error(`${TIER_LABEL[job.tier ?? 'fast']} is switched off.`);
+      if (job.source && !m.edits) throw new Error(`${m.label} can't change pictures.`);
       // The main server, unless it can't draw this model and the backup can. One that turns out to be switched off
       // when the picture is handed over passes it to the backup; a picture that fails later on the way fails.
       const host = !backup || (await main.available(m)) || !(await backup.available(m)) ? main : backup;
@@ -667,28 +745,55 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
 
   // Draws one picture, as NDJSON: start (the seed and size), backup (once, if the backup server takes it), progress
   // (queued, loading, preparing, drawing step n of m, finishing), then done (the PNG, base64) or error. With a messageId the card's outcome and seed are
-  // saved on that reply; never the picture. A closed connection (the card's Stop) cancels the job.
+  // saved on that reply; never the picture. A closed connection (the card's Stop) cancels the job. With `source` (the
+  // picture to change, from the page) and `change` (the instruction), it changes that picture with Fast's model instead,
+  // which must be one that edits; the picture goes to the image server and nowhere else.
   api.post('/drawing', async (c) => {
     const refused = refuse(c);
     if (refused) return refused;
     const user = c.get('user');
-    const body = (await c.req.json().catch(() => null)) as { prompt?: unknown; shape?: unknown; tier?: unknown; messageId?: unknown; seed?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as {
+      prompt?: unknown;
+      shape?: unknown;
+      tier?: unknown;
+      messageId?: unknown;
+      seed?: unknown;
+      source?: unknown;
+      change?: unknown;
+    } | null;
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS)
       return c.json({ error: `Describe the picture in 1 to ${MAX_DRAWING_PROMPT_CHARS} characters.` }, 400);
     if (!isShape(body?.shape)) return c.json({ error: 'Choose square, landscape or portrait.' }, 400);
     const shape = body.shape;
-    // Fast unless the card says otherwise; each tier is checked on its own (Hi-Res may be admins only).
     if (body.tier !== undefined && !isTier(body.tier)) return c.json({ error: 'Choose Fast or Hi-Res.' }, 400);
-    const tier: Tier = body.tier ?? service.tiersFor(user)[0]!.id;
+    // A change: the picture (PNG or JPEG, judged by its bytes: sd-server reads no WebP) and the instruction.
+    let source: string | undefined;
+    let change: string | undefined;
+    if (body.source !== undefined) {
+      const read = parseImages([body.source]);
+      const webp = 'images' in read && Buffer.from(read.images[0]!.slice(0, 24), 'base64').subarray(8, 12).toString('latin1') === 'WEBP';
+      if ('error' in read || webp)
+        return c.json({ error: 'error' in read && read.error.includes('MB') ? `The picture to change must be under ${MAX_IMAGE_BYTES / 1_000_000} MB.` : 'The picture to change must be a PNG or JPEG image.' }, 400);
+      source = read.images[0]!;
+      change = typeof body.change === 'string' ? body.change.trim() : '';
+      if (!change || change.length > MAX_DRAWING_PROMPT_CHARS) return c.json({ error: `Say what to change in 1 to ${MAX_DRAWING_PROMPT_CHARS} characters.` }, 400);
+    }
+    // Fast unless the card says otherwise, and always Fast for a change; each tier is checked on its own (Hi-Res may be
+    // admins only), and a change needs Fast's model to be one that edits.
+    const tier: Tier = source ? 'fast' : (body.tier ?? service.tiersFor(user)[0]!.id);
     if (!service.mayUse(user, tier)) return c.json({ error: `${TIER_LABEL[tier]} is only for admins here.` }, 403);
+    if (source && !service.tiersFor(user).find((t) => t.id === 'fast')?.edits) return c.json({ error: "Fast's model can't change pictures." }, 400);
     const messageId = body.messageId === undefined ? undefined : parseMessageId(body.messageId);
     if (body.messageId !== undefined && !messageId) return c.json({ error: 'Not found' }, 404);
-    if (messageId && !getDrawing(db, user.id, messageId)) return c.json({ error: 'Not found' }, 404);
+    const offered = messageId ? getDrawing(db, user.id, messageId) : undefined;
+    if (messageId && !offered) return c.json({ error: 'Not found' }, 404);
     // The card sends the seed in its box (random, or one the user typed); without one, a random seed.
     if (body.seed !== undefined && !isSeed(body.seed)) return c.json({ error: `A seed is a whole number from 0 to ${MAX_SEED}.` }, 400);
     const seed = body.seed ?? randomSeed();
     const [width, height] = SHAPES[shape];
+    // What's recorded: the offer's edit and change carry on, so the card still offers both after drawing it new.
+    const kept = offered?.edit ? { edit: offered.edit, change: change ?? offered.change ?? prompt } : {};
     c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
     c.header('Cache-Control', 'no-cache');
     return stream(c, async (s) => {
@@ -701,11 +806,11 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       const alive = setInterval(() => void send({ type: 'working' }), KEEPALIVE_MS);
       try {
         const image = await service.draw(
-          { prompt, width, height, seed, tier },
+          { prompt: change ?? prompt, width, height, seed, tier, ...(source ? { source } : {}) },
           { onProgress: (p) => void send({ type: 'progress', ...p }), onBackup: () => void send({ type: 'backup' }), signal: stop.signal },
         );
-        if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed, tier });
-        await send({ type: 'done', image, seed, width, height, tier });
+        if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed, tier, ...kept, ...(source ? { edited: true } : {}) });
+        await send({ type: 'done', image, seed, width, height, tier, ...(source ? { edited: true } : {}) });
       } catch (err) {
         await send({ type: 'error', error: err instanceof Error ? err.message : "Couldn't draw that." });
       } finally {

@@ -381,6 +381,16 @@ stays folded while the page is open) or removes it (×), leaving Draw it again t
 on (waiting, loading the model, step 3 of 8, finishing), with **Stop**, and the picture appears in it in
 about half a minute, with **Download**. It works in private chats too.
 
+**Changing a picture.** Send a photo and ask for a change ("put a hat on him", "turn it into a watercolor"), or ask
+to change a picture hearth just drew ("make the sky darker"), and the card offers both: **Change it**, which sends
+that picture and the change (an instruction the model wrote, which you can edit) to Fast's model, if it's one that
+edits (FLUX.2 klein does; Kroma doesn't), so the rest of the picture stays as it was; or **Draw a new one**, from a
+description of the whole picture with the change made, on either tier (Hi-Res for the detail, with the same seed for
+a similar composition). The picture to change comes from the page: the photo you sent last, or the last picture drawn
+in the chat, starting in its shape. Changing one took ~23-29 s on the GPU laptop. Pictures and photos are never
+stored, so after a reload there's only Draw a new one. The model sees a photo you send with your message (as any
+photo), but never a picture it drew: it writes the change from its own description of it.
+
 **Pictures are never stored.** The picture lives in the page while it's open; reload and the card says it was
 drawn, with **Draw it again**, which makes the same picture from the description and seed it keeps (a private
 chat keeps nothing, so it has no Draw it again). Download the ones you want. The model never sees the picture,
@@ -402,7 +412,7 @@ sd.cpp versions tested, to go back to if pictures start to differ. Set:
 | Setting | |
 |---|---|
 | `HEARTH_DRAWING_URL` | `sd-server`'s address, e.g. `http://192.168.1.20:1234`. Empty: off. |
-| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. Empty: the single model below. |
+| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. `edits`: whether it can change a picture it's given (default: by recipe, true for `flux2-klein-4b`). Empty: the single model below. |
 | `HEARTH_DRAWING_FAST`, `HEARTH_DRAWING_HIRES` | Each tier's starting model, by catalog id. Default: the catalog's first for Fast, its second for Hi-Res (`off`: no Hi-Res). |
 | `HEARTH_DRAWING_FAST_USERS`, `HEARTH_DRAWING_HIRES_USERS` | Who may use each tier to start with: `admins` or `everyone`. Default: `HEARTH_DRAWING_USERS` for Fast, admins for Hi-Res. |
 | `HEARTH_DRAWING_USERS` | Fast's default users when `HEARTH_DRAWING_FAST_USERS` is empty: `admins` (default) or `everyone`. Someone who may use neither tier sees the card without its buttons. |

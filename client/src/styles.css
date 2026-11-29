@@ -356,6 +356,8 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .drawing-shapes { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.2rem 0 0.5rem; }
 .drawing-shapes .chip { padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.85rem; background: transparent; color: var(--muted); border-color: var(--border); }
 .drawing-shapes .chip.on { color: var(--accent-text); background: var(--accent); border-color: var(--accent); }
+/* An offer to change a picture: the picture it starts from, small, above the change. */
+.drawing-source { display: block; max-width: min(12rem, 60%); max-height: 9rem; width: auto; height: auto; margin: 0.1rem 0 0.5rem; border-radius: 8px; border: 1px solid var(--border); }
 .drawing-bar { display: flex; align-items: center; gap: 0.5rem; min-height: 1.8rem; }
 .drawing-bar .drawing-remove { margin-left: auto; }
 .drawing-bar .link { font-size: 1.2rem; line-height: 1; padding: 0.1rem 0.35rem; text-decoration: none; color: var(--muted); }

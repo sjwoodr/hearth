@@ -3,18 +3,53 @@
 // only: it's never stored, so a reload leaves the card saying it was drawn, with Draw it again (the same seed
 // and description make the same picture) and nothing else. Fast or Hi-Res: the tiers this user may use (an admin
 // sets each one's model, and who may use it); the toggle shows only when there's a choice, and the last one picked
-// is remembered in this browser.
+// is remembered in this browser. An offer to change a picture (a photo they sent, or one drawn here) offers both:
+// Change it, with Fast's model and the picture this page still holds (`source`), or Draw a new one from the
+// description, with either tier; without the picture (a reload) there's only drawing it new.
 import { useEffect, useState } from 'react';
-import { DEFAULT_SEED, isSeed, MAX_DRAWING_PROMPT_CHARS, MAX_SEED, randomSeed, SHAPE_LABEL, SHAPES, TIER_LABEL, type Drawing, type DrawTier, type Shape, type Tier } from '../../shared/drawing.ts';
+import {
+  DEFAULT_SEED,
+  isSeed,
+  MAX_DRAWING_PROMPT_CHARS,
+  MAX_SEED,
+  randomSeed,
+  SHAPE_LABEL,
+  SHAPES,
+  TIER_LABEL,
+  type Drawing,
+  type DrawTier,
+  type Shape,
+  type Tier,
+} from '../../shared/drawing.ts';
 import { api, ApiError, type DrawProgress } from './api.ts';
+import { pictureToChange, shapeOf } from './images.ts';
 
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
 // A private chat's replies have their own (negative) ids here, so they're kept the same way, until a reload.
 // With its seed and tier, so a card rebuilt from a record that never heard of the picture (a private chat stores none)
-// still knows it was drawn, and with what; and how long it took, for the caption.
-const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier; took?: number; backup?: boolean }>();
+// still knows it was drawn, and with what; how long it took, for the caption; and whether it was a change.
+const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier; took?: number; backup?: boolean; edited?: boolean }>();
 // Pictures folded away on this page (the ▸ on their bar), by reply, so a folded one stays folded when you come back.
 const folded = new Set<number>();
+
+// The chat watches the pictures on this page (useSyncExternalStore): a card offering to change "the last picture"
+// finds it among them, and loses it when it's removed or drawn again.
+let picturesSeen = 0;
+const watchers = new Set<() => void>();
+const picturesChanged = () => {
+  picturesSeen++;
+  watchers.forEach((w) => w());
+};
+export const watchPictures = (watcher: () => void) => {
+  watchers.add(watcher);
+  return () => void watchers.delete(watcher);
+};
+export const picturesVersion = () => picturesSeen;
+/** The picture drawn on this page for a reply, while it's still here. */
+export const pictureOf = (key: number): string | undefined => drawn.get(key)?.url;
+
+/** Change it (Fast's model, from the picture) or draw a new one (from the description). */
+type How = 'change' | 'new';
 
 /** The picture as a URL the page can show and download: sd-server sends PNG (JPEG understood too). */
 function pictureUrl(base64: string): { url: string; type: string } {
@@ -47,8 +82,8 @@ function seedOf(text: string): number | undefined {
  * The caption's first sentence: how long the picture took and its seed. Timed from Draw to the picture, waiting and
  * loading included, as "Answered in" under the reply times only the reply (and Draw another times each picture anew).
  */
-function aboutPicture(took: number | undefined, seed: number | undefined, backup?: boolean): string {
-  const time = took !== undefined ? `Drawn in ${(took / 1000).toFixed(1)} seconds${backup ? ' on the backup server' : ''}` : '';
+function aboutPicture(took: number | undefined, seed: number | undefined, backup?: boolean, edited?: boolean): string {
+  const time = took !== undefined ? `${edited ? 'Changed' : 'Drawn'} in ${(took / 1000).toFixed(1)} seconds${backup ? ' on the backup server' : ''}` : '';
   if (time) return seed !== undefined ? `${time}, seed ${seed}. ` : `${time}. `;
   return seed !== undefined ? `Seed ${seed}. ` : '';
 }
@@ -117,13 +152,25 @@ type Props = {
   drawTiers: DrawTier[];
   /** What became of the card, for the message it belongs to. */
   onChange?: (drawing: Drawing) => void;
+  /** For an offer to change a picture: that picture, while this page still has it (a photo's data: URL or a drawn one's blob: URL). */
+  source?: string;
 };
 
-export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChange }: Props) {
+export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChange, source }: Props) {
   const canDraw = drawTiers.length > 0;
   const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
+  const fast = drawTiers.find((t) => t.id === 'fast');
+  // Change it needs an offer to change, the picture on this page, and a Fast model that edits.
+  const canChange = !!drawing.edit && !!source && !!fast?.edits;
+  const [picked, setPicked] = useState<How | null>(null);
+  const how: How = picked ?? (canChange ? 'change' : 'new');
+  const [change, setChange] = useState(drawing.change ?? drawing.prompt);
+  // Whether the picture on show (or the last one drawn) was a change, for its caption and Draw it again.
+  const [editedLast, setEditedLast] = useState(kept?.edited ?? drawing.edited ?? false);
   const [prompt, setPrompt] = useState(drawing.prompt);
   const [shape, setShape] = useState<Shape>(drawing.shape);
+  // An offer to change starts in the picture's own shape (the model can't see it); a shape picked on the card stays.
+  const [shapePicked, setShapePicked] = useState(false);
   const [state, setState] = useState(kept ? 'drawn' : drawing.state);
   const [seed, setSeed] = useState(drawing.seed ?? kept?.seed);
   // How long the picture on show took to draw (ms); known only for pictures drawn on this page.
@@ -152,8 +199,22 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     return () => clearInterval(timer);
   }, [working]);
 
-  /** Draws it; `again` is a seed to draw the same picture as before. */
-  async function draw(again?: number) {
+  useEffect(() => {
+    if (!drawing.edit || !source || shapePicked) return;
+    let live = true;
+    const image = new Image();
+    image.onload = () => live && image.naturalWidth > 0 && setShape(shapeOf(image.naturalWidth, image.naturalHeight));
+    image.src = source;
+    return () => {
+      live = false;
+    };
+  }, [drawing.edit, source, shapePicked]);
+
+  /** The offer's own fields, kept on whatever becomes of the card. */
+  const offer = drawing.edit ? { edit: drawing.edit, change: change.trim() || drawing.prompt } : {};
+
+  /** Draws it, or changes the picture (`mode`); `again` is a seed to make the same picture as before. */
+  async function draw(again?: number, mode: How = how) {
     setError(null);
     setEditing(false);
     setNow(Date.now());
@@ -162,13 +223,22 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     let backup = false;
     setWorking({ since: Date.now(), progress: null, stop });
     try {
-      const use = again !== undefined ? tierFor(drawTiers, drawnTier) : tierFor(drawTiers, tier);
+      // A change is always Fast's: the server takes no tier with it.
+      const use = mode === 'change' ? 'fast' : again !== undefined ? tierFor(drawTiers, drawnTier) : tierFor(drawTiers, tier);
+      let picture: string | undefined;
+      if (mode === 'change') {
+        if (!source) throw new Error('gone');
+        picture = await pictureToChange(source).catch(() => {
+          throw new Error('gone');
+        });
+      }
       const body = {
         prompt: prompt.trim(),
         shape,
-        ...(use ? { tier: use } : {}),
+        ...(mode === 'new' && use ? { tier: use } : {}),
         ...(messageId !== undefined ? { messageId } : {}),
         seed: again ?? seedOf(nextSeed) ?? randomSeed(),
+        ...(picture ? { source: picture, change: change.trim() } : {}),
       };
       for await (const event of api.draw(body, stop.signal)) {
         if (event.type === 'progress') {
@@ -181,26 +251,39 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
         else if (event.type === 'done') {
           const made = pictureUrl(event.image);
           const ms = performance.now() - started;
+          const edited = !!event.edited;
           if (pictureKey !== undefined) {
             const old = drawn.get(pictureKey);
             if (old) URL.revokeObjectURL(old.url);
-            drawn.set(pictureKey, { ...made, seed: event.seed, took: ms, backup, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
+            drawn.set(pictureKey, { ...made, seed: event.seed, took: ms, backup, edited, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
+            picturesChanged();
           }
           setPicture(made);
           setTook(ms);
           setByBackup(backup);
+          setEditedLast(edited);
           setRemoved(false);
           fold(false);
           setSeed(event.seed);
           setNextSeed(String(randomSeed()));
           setDrawnTier(event.tier ?? use);
           setState('drawn');
-          onChange?.({ prompt: body.prompt, shape, state: 'drawn', seed: event.seed, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
+          onChange?.({
+            prompt: body.prompt,
+            shape,
+            state: 'drawn',
+            seed: event.seed,
+            ...(event.tier ?? use ? { tier: event.tier ?? use } : {}),
+            ...offer,
+            ...(edited ? { edited: true } : {}),
+          });
         }
       }
     } catch (err) {
       // Stop closes the request, and the server cancels the picture: nothing to report.
-      if (!stop.signal.aborted) setError(err instanceof ApiError ? err.message : "Couldn't reach hearth to draw it.");
+      if (stop.signal.aborted) return;
+      if (err instanceof Error && err.message === 'gone') setError("The picture to change isn't on this page any more. Draw a new one instead.");
+      else setError(err instanceof ApiError ? err.message : "Couldn't reach hearth to draw it.");
     } finally {
       setWorking(null);
     }
@@ -226,15 +309,22 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     if (pictureKey !== undefined) {
       drawn.delete(pictureKey);
       folded.delete(pictureKey);
+      picturesChanged();
     }
     setPicture(null);
     setHidden(false);
     setRemoved(true);
   }
 
+  /** Back to the card, set to draw a new picture from the description: its tiers, shape and seed to choose. */
+  function drawNew() {
+    setPicked('new');
+    setState('offered');
+  }
+
   async function decline() {
     setState('declined');
-    onChange?.({ prompt: prompt.trim(), shape, state: 'declined' });
+    onChange?.({ prompt: prompt.trim(), shape, state: 'declined', ...offer });
     if (messageId !== undefined) await api.declineDrawing(messageId).catch(() => undefined);
   }
 
@@ -281,18 +371,18 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
             ×
           </button>
         </div>
-        {!hidden && <img src={picture.url} alt={prompt} width={width} height={height} />}
+        {!hidden && <img src={picture.url} alt={editedLast ? change : prompt} width={width} height={height} />}
         {!hidden && <figcaption>
           <a className="button" href={picture.url} download={fileName(picture.type)}>
             Download
           </a>
           {canDraw && !working && (
-            <button type="button" className="link" disabled={seedOf(nextSeed) === undefined} onClick={() => void draw()}>
-              Draw another
+            <button type="button" className="link" disabled={seedOf(nextSeed) === undefined} onClick={() => void draw(undefined, editedLast && canChange ? 'change' : 'new')}>
+              {editedLast && canChange ? 'Change it again' : 'Draw another'}
             </button>
           )}
           <span className="small muted">
-            {aboutPicture(took, seed, byBackup)}Not kept anywhere: download it to keep it.
+            {aboutPicture(took, seed, byBackup, editedLast)}Not kept anywhere: download it to keep it.
           </span>
           {canDraw && !working && <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />}
         </figcaption>}
@@ -303,19 +393,29 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   }
 
   if (state === 'drawn') {
+    const seedNote = seed !== undefined ? ` (seed ${seed})` : '';
+    // A change can be made again only while the picture it started from is still on this page.
+    const again = editedLast && !canChange ? 'Draw a new one' : editedLast ? 'Change it again' : 'Draw it again';
     return (
       <div className="drawing-card" role="group" aria-label="Picture">
         <p className="drawing-head">
           {removed
-            ? `Removed${seed !== undefined ? ` (seed ${seed})` : ''}. Draw it again to bring it back.`
-            : `Drawn earlier${seed !== undefined ? ` (seed ${seed})` : ''}. Pictures aren't kept, so it's gone now.`}
+            ? `Removed${seedNote}. ${again} to bring it back.`
+            : editedLast
+              ? `Changed earlier${seedNote}. Pictures aren't kept, so it's gone now${canChange ? '' : ', and so is the one it started from'}.`
+              : `Drawn earlier${seedNote}. Pictures aren't kept, so it's gone now.`}
         </p>
-        <p className="drawing-prompt">{prompt}</p>
+        <p className="drawing-prompt">{editedLast && canChange ? change : prompt}</p>
         {canDraw && !working && (
           <div className="drawing-actions">
-            <button type="button" onClick={() => void draw(seed)}>
-              Draw it again
+            <button type="button" onClick={() => (editedLast && !canChange ? drawNew() : void draw(seed, editedLast ? 'change' : 'new'))}>
+              {again}
             </button>
+            {editedLast && canChange && (
+              <button type="button" className="link" onClick={drawNew}>
+                Draw a new one
+              </button>
+            )}
           </div>
         )}
         {status}
@@ -337,20 +437,49 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     );
   }
 
+  const changing = how === 'change';
+  const which = drawing.edit === 'photo' ? 'photo' : 'picture';
+  // Why an offer to change can only be drawn new.
+  const noChange = !drawing.edit || canChange || !canDraw
+    ? null
+    : !source
+      ? `The ${which} to change isn't on this page (pictures aren't kept), so this draws a new one from the description.`
+      : `Fast's model can't change pictures, so this draws a new one from the description.`;
+  const text = changing ? change : prompt;
   return (
-    <div className="drawing-card" role="group" aria-label="Picture to draw">
-      <p className="drawing-head">A picture to draw</p>
+    <div className="drawing-card" role="group" aria-label={drawing.edit ? `A change to the ${which}` : 'Picture to draw'}>
+      <p className="drawing-head">{!drawing.edit ? 'A picture to draw' : changing ? `A change to ${which === 'photo' ? 'your photo' : 'the picture'}` : 'A new picture, with the change'}</p>
+      {canChange && canDraw && (
+        <div className="drawing-shapes drawing-how" role="radiogroup" aria-label="How">
+          {(['change', 'new'] as const).map((h) => (
+            <button
+              key={h}
+              type="button"
+              role="radio"
+              aria-checked={how === h}
+              className={`chip${how === h ? ' on' : ''}`}
+              disabled={!!working}
+              title={h === 'change' ? `Changes this ${which} with Fast (${fast!.model})` : 'Draws a new picture from the description, with any model'}
+              onClick={() => setPicked(h)}
+            >
+              {h === 'change' ? 'Change it' : 'Draw a new one'}
+            </button>
+          ))}
+        </div>
+      )}
+      {changing && <img className="drawing-source" src={source} alt={`The ${which} to change`} />}
       {editing ? (
         <textarea
-          aria-label="What to draw"
-          value={prompt}
+          aria-label={changing ? 'What to change' : 'What to draw'}
+          value={text}
           maxLength={MAX_DRAWING_PROMPT_CHARS}
-          rows={5}
-          onChange={(e) => setPrompt(e.target.value)}
+          rows={changing ? 3 : 5}
+          onChange={(e) => (changing ? setChange : setPrompt)(e.target.value)}
         />
       ) : (
-        <p className="drawing-prompt">{prompt}</p>
+        <p className="drawing-prompt">{text}</p>
       )}
+      {noChange && <p className="small muted">{noChange}</p>}
       {canDraw ? (
         <>
           <div className="drawing-shapes" role="radiogroup" aria-label="Shape">
@@ -362,13 +491,16 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
                 aria-checked={shape === s}
                 className={`chip${shape === s ? ' on' : ''}`}
                 disabled={!!working}
-                onClick={() => setShape(s)}
+                onClick={() => {
+                  setShape(s);
+                  setShapePicked(true);
+                }}
               >
                 {SHAPE_LABEL[s]}
               </button>
             ))}
           </div>
-          {drawTiers.length > 1 && (
+          {drawTiers.length > 1 && !changing && (
             <div className="drawing-shapes drawing-tiers" role="radiogroup" aria-label="Quality">
               {drawTiers.map((t) => (
                 <button
@@ -389,8 +521,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />
           {!working && (
             <div className="drawing-actions">
-              <button type="button" disabled={!prompt.trim() || seedOf(nextSeed) === undefined} onClick={() => void draw()}>
-                Draw
+              <button type="button" disabled={!text.trim() || seedOf(nextSeed) === undefined} onClick={() => void draw()}>
+                {changing ? 'Change it' : 'Draw'}
               </button>
               <button type="button" className="link" onClick={() => setEditing((e) => !e)}>
                 {editing ? 'Done editing' : 'Edit'}
@@ -400,7 +532,13 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
               </button>
             </div>
           )}
-          {!working && <p className="small muted">Nothing is drawn unless you say so. The picture isn't kept: download it if you want it.</p>}
+          {!working && (
+            <p className="small muted">
+              {changing
+                ? `Changes are made with Fast (${fast!.model}). Nothing is sent unless you say so, and the result isn't kept: download it if you want it.`
+                : "Nothing is drawn unless you say so. The picture isn't kept: download it if you want it."}
+            </p>
+          )}
         </>
       ) : (
         <p className="small muted">Only an admin can draw pictures here.</p>

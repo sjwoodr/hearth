@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
 import {
   api,
   ApiError,
@@ -15,7 +15,7 @@ import { imageFiles, MAX_ATTACHMENTS, shrinkImage } from './images.ts';
 import { MessageMarkdown } from './Markdown.tsx';
 import { WordLookup } from './WordLookup.tsx';
 import { SpeakButton } from './SpeakButton.tsx';
-import { DrawingCard } from './DrawingCard.tsx';
+import { DrawingCard, pictureOf, picturesVersion, watchPictures } from './DrawingCard.tsx';
 import type { Drawing, DrawTier } from '../../shared/drawing.ts';
 import { speechText } from '../../shared/speech.ts';
 import { plainSymbols } from '../../shared/plain-symbols.ts';
@@ -188,6 +188,25 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
   // When each message on the page was said, for the "Recalled" line's links. Rebuilt only when the
   // messages change, so typing doesn't re-render the replies that carry the line.
   const saidAtById = useMemo(() => new Map(messages.map((m) => [m.id, m.created_at])), [messages]);
+  // The picture each offer to change one starts from, while this page has it: the photo the user sent last (kept in
+  // this tab only), or the last picture drawn here before that reply. Pictures are never stored, so after a reload
+  // there's none, and the card offers only a new one.
+  const picturesSeen = useSyncExternalStore(watchPictures, picturesVersion);
+  const editSources = useMemo(() => {
+    void picturesSeen;
+    const found = new Map<number, string>();
+    let photo: string | undefined;
+    let picture: string | undefined;
+    for (const m of messages) {
+      if (m.role === 'assistant' && m.drawing?.edit) {
+        const source = m.drawing.edit === 'photo' ? photo : picture;
+        if (source) found.set(m.id, source);
+      }
+      if (m.role === 'user' && m.previews?.length) photo = m.previews.at(-1);
+      if (m.role === 'assistant' && m.drawing) picture = pictureOf(m.id) ?? picture;
+    }
+    return found;
+  }, [messages, picturesSeen]);
   const timeOf = useCallback(
     (id: number) => {
       const created = saidAtById.get(id);
@@ -454,7 +473,8 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
           drew = { recalled: event.recalled, remembered: event.remembered, for_now: event.for_now };
           setDrewOn(drew);
         }
-        else if (event.type === 'drawing') offered = { prompt: event.prompt, shape: event.shape, state: 'offered' };
+        else if (event.type === 'drawing')
+          offered = { prompt: event.prompt, shape: event.shape, state: 'offered', ...(event.edit ? { edit: event.edit, change: event.change ?? event.prompt } : {}) };
         else if (event.type === 'search') {
           // The model wants to search: the reply waits for the user's answer on the card.
           reply = '';
@@ -699,6 +719,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
                 showTime={showTimes}
                 drawTiers={drawTiers}
                 onDrawing={onDrawing}
+                editSource={editSources.get(m.id)}
                 {...(m.recalled?.length ? { timeOf, onJump: jumpTo, assistant } : {})}
               />
               {foldsHere.map(foldNote)}
@@ -932,6 +953,8 @@ type BubbleProps = {
   drawTiers?: DrawTier[];
   /** What became of a reply's picture card (drawn, declined), kept on the message so a private chat sends it back. */
   onDrawing?: (messageId: number, drawing: Drawing) => void;
+  /** For a card offering to change a picture: that picture, while this page has it. */
+  editSource?: string;
 };
 
 /** When a message was sent, in this browser's time zone: "5:15 PM", with the day when it isn't today. */
@@ -954,7 +977,7 @@ function sentLabel(sqliteUtc: string): { short: string; full: string } {
 /** A fenced code block (``` or ~~~) anywhere in the text: the only replies that get Show raw. */
 const hasCodeFence = (text: string) => /^ {0,3}(`{3,}|~{3,})/m.test(text);
 
-const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, drawTiers = NO_TIERS, onDrawing }: BubbleProps) {
+const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, drawTiers = NO_TIERS, onDrawing, editSource }: BubbleProps) {
   const { id, role, content } = message;
   // Raw: a reply's text exactly as stored, Markdown and all, to read or copy as sent.
   const [raw, setRaw] = useState(false);
@@ -999,6 +1022,7 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
             drawing={message.drawing}
             drawTiers={drawTiers}
             onChange={(drawing) => id !== undefined && onDrawing?.(id, drawing)}
+            {...(editSource ? { source: editSource } : {})}
           />
         ) : null}
       </div>

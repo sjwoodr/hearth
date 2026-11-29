@@ -1,5 +1,5 @@
 import type { SpeechLanguage } from '../../shared/speech.ts';
-import type { Drawing, DrawTier, Shape, Tier } from '../../shared/drawing.ts';
+import type { Drawing, DrawTier, EditSource, Shape, Tier } from '../../shared/drawing.ts';
 import type { Effort } from '../../shared/think-effort.ts';
 
 export class ApiError extends Error {
@@ -220,8 +220,8 @@ export type StreamEvent =
   | { type: 'recall'; recalled: Recalled[]; remembered: Remembered[]; for_now?: Remembered[] }
   /** The model asked to search for `query`; the reply waits for answerSearch. */
   | { type: 'search'; query: string }
-  /** The model offered to draw a picture: the reply carries a card with its description. */
-  | { type: 'drawing'; prompt: string; shape: Shape }
+  /** The model offered to draw a picture: the reply carries a card with its description (and, to change one, which and how). */
+  | { type: 'drawing'; prompt: string; shape: Shape; edit?: EditSource; change?: string }
   /** No `messageId` in a private chat: nothing was saved. */
   | { type: 'done'; messageId?: number; selfCorrected?: boolean; sources?: Source[]; context?: ContextUse; folds?: SummaryFold[] }
   | { type: 'stopped'; messageId?: number }
@@ -241,7 +241,7 @@ export type DrawEvent =
   | { type: 'backup' }
   | ({ type: 'progress' } & DrawProgress)
   | { type: 'working' }
-  | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier }
+  | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier; edited?: boolean }
   | { type: 'error'; error: string };
 
 /** Yields a reply's stream events as they arrive. */
@@ -354,7 +354,8 @@ export const api = {
   speech: (text: string, voice: string, language: SpeechLanguage, signal: AbortSignal) => send('POST', '/api/speech', { text, voice, language }, signal),
   saveSettings: (patch: SettingsChange) => request<UserSettings>('PUT', '/api/settings', patch),
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
-  async *draw(body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number }, signal?: AbortSignal) {
+  /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. */
+  async *draw(body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string }, signal?: AbortSignal) {
     yield* readEvents<DrawEvent>(await send('POST', '/api/drawing', body, signal));
   },
   /** "No thanks" on a reply's card. */

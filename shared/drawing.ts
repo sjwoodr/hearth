@@ -20,12 +20,32 @@ export const TIERS = ['fast', 'hires'] as const;
 export type Tier = (typeof TIERS)[number];
 export const TIER_LABEL: Record<Tier, string> = { fast: 'Fast', hires: 'Hi-Res' };
 export const isTier = (value: unknown): value is Tier => value === 'fast' || value === 'hires';
-/** A tier this user may draw with, and its model's name. */
-export type DrawTier = { id: Tier; model: string };
+/** A tier this user may draw with, its model's name, and whether that model can change a picture (`edits`). */
+export type DrawTier = { id: Tier; model: string; edits?: boolean };
+
+/**
+ * What an offer asks to change instead of drawing something new: the photo the user sent last ("photo"), or the last
+ * picture drawn in this chat ("picture"). The page sends that picture with the card's Change it, from what it holds:
+ * pictures are never stored, so after a reload there's only drawing it new.
+ */
+export const EDIT_SOURCES = ['photo', 'picture'] as const;
+export type EditSource = (typeof EDIT_SOURCES)[number];
+export const isEditSource = (value: unknown): value is EditSource => value === 'photo' || value === 'picture';
 
 export type DrawingState = 'offered' | 'drawn' | 'declined';
 /**
  * What a reply offered to draw (`messages.drawing`), and what became of it; once drawn, `seed` and `tier`, to draw it
- * again the same (a seed only repeats a picture on the same model).
+ * again the same (a seed only repeats a picture on the same model). An offer to change a picture also has `edit` (which
+ * picture) and `change` (the instruction for the editor; `prompt` is still the whole picture, to draw it new instead),
+ * and `edited` once the picture was changed rather than drawn new.
  */
-export type Drawing = { prompt: string; shape: Shape; state: DrawingState; seed?: number; tier?: Tier };
+export type Drawing = {
+  prompt: string;
+  shape: Shape;
+  state: DrawingState;
+  seed?: number;
+  tier?: Tier;
+  edit?: EditSource;
+  change?: string;
+  edited?: boolean;
+};

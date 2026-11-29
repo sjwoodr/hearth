@@ -11,8 +11,10 @@ import {
   drawingService,
   getDrawing,
   parseDrawingModels,
+  readDrawing,
   readJobProgress,
   setDrawing,
+  withDrawing,
   type DrawingConfig,
   type DrawProgress,
 } from './drawing.ts';
@@ -825,9 +827,10 @@ describe('the drawing catalog', () => {
 describe('the two tiers', () => {
   it('give everyone Fast and admins Hi-Res by default, Fast first', () => {
     const service = serviceOn(withAll(fakeImageServer()), TIERED);
-    expect(service.tiersFor(user('user'))).toEqual([{ id: 'fast', model: 'FLUX.2 klein 4B' }]);
+    // klein can change a picture (edits), Kroma can't.
+    expect(service.tiersFor(user('user'))).toEqual([{ id: 'fast', model: 'FLUX.2 klein 4B', edits: true }]);
     expect(service.tiersFor(user('admin'))).toEqual([
-      { id: 'fast', model: 'FLUX.2 klein 4B' },
+      { id: 'fast', model: 'FLUX.2 klein 4B', edits: true },
       { id: 'hires', model: 'Kroma (Krea 2 turbo)' },
     ]);
     expect(service.mayUse(user('user'), 'hires')).toBe(false);
@@ -983,5 +986,160 @@ describe('the two tiers', () => {
     expect(ids((await me(bob)).drawTiers)).toEqual(['hires']);
     expect((await draw(bob, { tier: 'fast' })).status).toBe(403);
     expect((await events(await draw(bob, {}))).at(-1)).toMatchObject({ type: 'done', tier: 'hires' });
+  });
+});
+
+// ── changing a picture: a photo they sent, or one drawn here ──
+
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]).toString('base64');
+const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBPVP8 ')]).toString('base64');
+const CHANGE = 'Make the sky dark and stormy; keep everything else the same.';
+const drawCall = (args: Record<string, unknown>) => ({ function: { name: 'draw_picture', arguments: args } });
+
+describe('changing a picture', () => {
+  it('reads an edit from the call: which picture and the change, the description standing in for a change left out', () => {
+    expect(drawingFromCall(drawCall({ prompt: DESCRIPTION, edit: 'picture', change: ` ${CHANGE} ` }))).toEqual({
+      prompt: DESCRIPTION,
+      shape: 'square',
+      edit: 'picture',
+      change: CHANGE,
+    });
+    expect(drawingFromCall(drawCall({ prompt: DESCRIPTION, shape: 'portrait', edit: 'photo' }))).toEqual({
+      prompt: DESCRIPTION,
+      shape: 'portrait',
+      edit: 'photo',
+      change: DESCRIPTION,
+    });
+    // Anything but a photo or a picture is a new picture; a change alone means nothing.
+    expect(drawingFromCall(drawCall({ prompt: DESCRIPTION, edit: 'video', change: CHANGE }))).toEqual({ prompt: DESCRIPTION, shape: 'square' });
+    expect(drawingFromCall(drawCall({ prompt: DESCRIPTION, change: CHANGE }))).toEqual({ prompt: DESCRIPTION, shape: 'square' });
+    expect(DRAWING_INSTRUCTIONS).toContain('edit ("photo" or "picture")');
+  });
+
+  it('tells the model later what it offered, and whether they changed the picture or drew a new one', () => {
+    const reply: ChatMessage = { role: 'assistant', content: 'Like this?' };
+    const offer = { prompt: DESCRIPTION, shape: 'landscape', edit: 'picture', change: CHANGE } as const;
+    const [called, answered] = withDrawing(reply, { ...offer, state: 'offered' });
+    expect(called!.tool_calls![0]!.function.arguments).toEqual({ prompt: DESCRIPTION, shape: 'landscape', edit: 'picture', change: CHANGE });
+    expect(answered!.content).toBe("The card was shown under your reply; they haven't drawn it.");
+    expect(withDrawing(reply, { ...offer, state: 'drawn', edited: true })[1]!.content).toBe(
+      'The card was shown under your reply, and they changed the picture as asked and saw the result.',
+    );
+    expect(withDrawing(reply, { ...offer, state: 'drawn' })[1]!.content).toBe(
+      'The card was shown under your reply, and they drew a new picture from your description instead of changing it, and saw it.',
+    );
+    // A plain picture reads as before.
+    expect(withDrawing(reply, { prompt: DESCRIPTION, shape: 'square', state: 'drawn' })[0]!.tool_calls![0]!.function.arguments).toEqual({ prompt: DESCRIPTION, shape: 'square' });
+  });
+
+  it("reads an edit a private chat sends back, and drops what isn't one", () => {
+    const base = { prompt: DESCRIPTION, shape: 'square' };
+    expect(readDrawing({ ...base, state: 'drawn', edit: 'photo', change: CHANGE, edited: true, seed: 3 })).toEqual({ ...base, state: 'drawn', edit: 'photo', change: CHANGE, edited: true });
+    expect(readDrawing({ ...base, state: 'offered', edit: 'photo', change: CHANGE, edited: true })).toEqual({ ...base, state: 'offered', edit: 'photo', change: CHANGE });
+    expect(readDrawing({ ...base, state: 'drawn', edit: 'nope', change: CHANGE, edited: true })).toEqual({ ...base, state: 'drawn' });
+    expect(readDrawing({ ...base, state: 'offered', edit: 'picture', change: 'x'.repeat(2001) })).toEqual({ ...base, state: 'offered', edit: 'picture', change: DESCRIPTION });
+    expect(readDrawing({ ...base, state: 'offered', edit: 'picture', change: 7 })).toEqual({ ...base, state: 'offered', edit: 'picture', change: DESCRIPTION });
+  });
+
+  it('knows which models change pictures: klein by its recipe, not Kroma, and a catalog entry saying otherwise', () => {
+    expect(drawingCatalog({ ...CONFIG, catalog: CATALOG }).map((m) => [m.id, m.edits])).toEqual([
+      ['klein', true],
+      ['kroma', false],
+      ['schnell', false],
+    ]);
+    const said = JSON.stringify([
+      { id: 'klein', recipe: 'flux2-klein-4b', models: KLEIN, edits: false },
+      { id: 'schnell', recipe: 'flux1-schnell', models: SCHNELL, edits: true },
+    ]);
+    expect(drawingCatalog({ ...CONFIG, catalog: said }).map((m) => m.edits)).toEqual([false, true]);
+    // Without a catalog: the configured model by its recipe, and hearth's Kroma beside it can't.
+    expect(drawingCatalog({ ...CONFIG, recipe: 'flux2-klein-4b', models: KLEIN_MODELS, kroma: { recipe: 'krea2-turbo', models: KROMA_MODELS } }).map((m) => m.edits)).toEqual([true, false]);
+  });
+
+  it("sends the picture to change with the change to Fast's model, and refuses one that can't change pictures", async () => {
+    const server = withAll(fakeImageServer());
+    const service = serviceOn(server, TIERED);
+    expect(await service.draw({ ...SQUARE, prompt: CHANGE, source: JPEG })).toBe(PNG);
+    expect(server.submits()[0]!.body).toMatchObject({ prompt: CHANGE, ref_images: [JPEG], model: { recipe: 'flux2-klein-4b', models: KLEIN } });
+    await service.draw(SQUARE);
+    expect(server.submits()[1]!.body).not.toHaveProperty('ref_images');
+    await expect(service.draw({ ...SQUARE, source: JPEG, tier: 'hires' })).rejects.toThrow("Kroma (Krea 2 turbo) can't change pictures.");
+    expect(server.submits()).toHaveLength(2);
+  });
+
+  async function tiered() {
+    const server = withAll(fakeImageServer());
+    const ctx = setupApp({ drawing: drawingService({ ...CONFIG, ...TIERED }, { fetcher: server.fetcher, pollMs: 2 })! });
+    const alice = await signIn(ctx, 'alice');
+    setRole(ctx.db, 'alice', 'admin');
+    const bob = await signIn(ctx, 'bob');
+    const draw = async (cookie: string, body: object) => call(ctx.app, cookie, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', ...body });
+    return { ...ctx, server, alice, bob, draw };
+  }
+
+  it("changes the reply's picture with Fast and records it; drawing it new afterwards keeps the offer", async () => {
+    const ctx = await tiered();
+    const bobId = userId(ctx.db, 'bob');
+    const chat = await newChat(ctx.app, ctx.bob);
+    ctx.model.draws = [{ prompt: DESCRIPTION, edit: 'picture', change: CHANGE }];
+    ctx.model.reply = ['Darker sky, coming up.'];
+    const offer = await say(ctx.app, ctx.bob, chat, 'Make the sky darker?');
+    expect(offer.find((e) => e.type === 'drawing')).toEqual({ type: 'drawing', prompt: DESCRIPTION, shape: 'square', edit: 'picture', change: CHANGE });
+    const messageId = (await messagesOf(ctx.app, ctx.bob, chat)).at(-1)!.id;
+    expect(getDrawing(ctx.db, bobId, messageId)).toEqual({ prompt: DESCRIPTION, shape: 'square', state: 'offered', edit: 'picture', change: CHANGE });
+
+    // Changed: with Fast whatever tier the card asks for, the picture and the card's change sent, never kept.
+    const changed = await events(await ctx.draw(ctx.bob, { shape: 'landscape', messageId, seed: 42, source: JPEG, change: 'Make it night.', tier: 'hires' }));
+    expect(changed.at(-1)).toEqual({ type: 'done', image: PNG, seed: 42, width: 1024, height: 768, tier: 'fast', edited: true });
+    expect(ctx.server.submits().at(-1)!.body).toMatchObject({ prompt: 'Make it night.', ref_images: [JPEG], width: 1024, height: 768, seed: 42, model: { recipe: 'flux2-klein-4b' } });
+    expect(getDrawing(ctx.db, bobId, messageId)).toEqual({
+      prompt: DESCRIPTION,
+      shape: 'landscape',
+      state: 'drawn',
+      seed: 42,
+      tier: 'fast',
+      edit: 'picture',
+      change: 'Make it night.',
+      edited: true,
+    });
+    expect(JSON.stringify(ctx.db.prepare('SELECT * FROM messages').all())).not.toContain(JPEG);
+
+    // Drawn new from the description instead: the offer stays an offer to change, no longer edited.
+    const fresh = await events(await ctx.draw(ctx.bob, { messageId, seed: 7 }));
+    expect(fresh.at(-1)).toEqual({ type: 'done', image: PNG, seed: 7, width: 1024, height: 1024, tier: 'fast' });
+    expect(ctx.server.submits().at(-1)!.body).not.toHaveProperty('ref_images');
+    expect(ctx.server.submits().at(-1)!.body).toMatchObject({ prompt: DESCRIPTION });
+    expect(getDrawing(ctx.db, bobId, messageId)).toEqual({ prompt: DESCRIPTION, shape: 'square', state: 'drawn', seed: 7, tier: 'fast', edit: 'picture', change: 'Make it night.' });
+
+    // The next reply's prompt says what became of it.
+    ctx.model.reply = ['Nice.'];
+    await say(ctx.app, ctx.bob, chat, 'Thanks!');
+    expect(JSON.stringify(ctx.model.calls.at(-1))).toContain('they drew a new picture from your description instead of changing it');
+  });
+
+  it("refuses a picture that isn't PNG or JPEG, one too big, a missing change, and a change Fast's model can't make", async () => {
+    const ctx = await tiered();
+    const refused = async (cookie: string, body: object, status: number, error: string) => {
+      const res = await ctx.draw(cookie, body);
+      expect(res.status).toBe(status);
+      expect(await res.json()).toEqual({ error });
+    };
+    const notImage = 'The picture to change must be a PNG or JPEG image.';
+    await refused(ctx.bob, { source: 'not base64!', change: CHANGE }, 400, notImage);
+    await refused(ctx.bob, { source: WEBP, change: CHANGE }, 400, notImage);
+    await refused(ctx.bob, { source: Buffer.from('GIF89a....').toString('base64'), change: CHANGE }, 400, notImage);
+    await refused(ctx.bob, { source: 42, change: CHANGE }, 400, notImage);
+    const big = Buffer.concat([Buffer.from(JPEG, 'base64'), Buffer.alloc(3_000_000)]).toString('base64');
+    await refused(ctx.bob, { source: big, change: CHANGE }, 400, 'The picture to change must be under 3 MB.');
+    await refused(ctx.bob, { source: JPEG }, 400, 'Say what to change in 1 to 2000 characters.');
+    await refused(ctx.bob, { source: JPEG, change: '  ' }, 400, 'Say what to change in 1 to 2000 characters.');
+    // Fast on Kroma: nothing to change pictures with, even for an admin, who can still draw it new.
+    await call(ctx.app, ctx.alice, 'PUT', '/drawing/tiers', { fast: { model: 'kroma' } });
+    await refused(ctx.alice, { source: JPEG, change: CHANGE }, 400, "Fast's model can't change pictures.");
+    // Fast for admins only: a member can't change one either.
+    await call(ctx.app, ctx.alice, 'PUT', '/drawing/tiers', { fast: { model: 'klein', users: 'admins' } });
+    expect((await ctx.draw(ctx.bob, { source: JPEG, change: CHANGE })).status).toBe(403);
+    expect(ctx.server.submits()).toHaveLength(0);
+    expect((await events(await ctx.draw(ctx.alice, { source: JPEG, change: CHANGE }))).at(-1)).toMatchObject({ type: 'done', edited: true });
   });
 });
