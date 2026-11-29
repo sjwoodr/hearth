@@ -1,9 +1,11 @@
 // The card under a reply that offered to draw a picture (README "Drawing pictures"): the model's description,
 // which the user can edit, and Draw. Nothing is drawn until they press it. The picture comes back to this page
 // only: it's never stored, so a reload leaves the card saying it was drawn, with Draw it again (the same seed
-// and description make the same picture) and nothing else.
+// and description make the same picture) and nothing else. Fast or Hi-Res: the tiers this user may use (an admin
+// sets each one's model, and who may use it); the toggle shows only when there's a choice, and the last one picked
+// is remembered in this browser.
 import { useEffect, useState } from 'react';
-import { MAX_DRAWING_PROMPT_CHARS, SHAPE_LABEL, SHAPES, type Drawing, type Shape } from '../../shared/drawing.ts';
+import { MAX_DRAWING_PROMPT_CHARS, SHAPE_LABEL, SHAPES, TIER_LABEL, type Drawing, type DrawTier, type Shape, type Tier } from '../../shared/drawing.ts';
 import { api, ApiError, type DrawProgress } from './api.ts';
 
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
@@ -15,6 +17,20 @@ function pictureUrl(base64: string): { url: string; type: string } {
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   const type = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : 'image/png';
   return { url: URL.createObjectURL(new Blob([bytes], { type })), type };
+}
+
+const TIER_KEY = 'hearth.drawTier';
+
+/** The tier to use: `wanted` if this user may, else the one they picked last, else their first. */
+function tierFor(tiers: DrawTier[], wanted?: Tier): Tier | undefined {
+  const mine = (t: string | null | undefined) => tiers.find((x) => x.id === t)?.id;
+  let last: string | null = null;
+  try {
+    last = localStorage.getItem(TIER_KEY);
+  } catch {
+    // storage blocked: no memory of the last pick
+  }
+  return mine(wanted) ?? mine(last) ?? tiers[0]?.id;
 }
 
 /** Where a picture has got to, in words. */
@@ -47,18 +63,22 @@ type Props = {
   /** Where this page keeps the picture while it's open: the reply's id, saved or not. */
   pictureKey?: number;
   drawing: Drawing;
-  /** Whether this user may draw (an admin, unless the server lets everyone). */
-  canDraw: boolean;
+  /** The tiers this user may draw with (Fast, Hi-Res), each with its model's name; none: they can't draw here. */
+  drawTiers: DrawTier[];
   /** What became of the card, for the message it belongs to. */
   onChange?: (drawing: Drawing) => void;
 };
 
-export function DrawingCard({ messageId, pictureKey, drawing, canDraw, onChange }: Props) {
+export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChange }: Props) {
+  const canDraw = drawTiers.length > 0;
   const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
   const [prompt, setPrompt] = useState(drawing.prompt);
   const [shape, setShape] = useState<Shape>(drawing.shape);
   const [state, setState] = useState(drawing.state);
   const [seed, setSeed] = useState(drawing.seed);
+  const [tier, setTier] = useState<Tier | undefined>(() => tierFor(drawTiers, drawing.tier));
+  // What drew the last picture: Draw it again uses it, as a seed only repeats a picture on the same model.
+  const [drawnTier, setDrawnTier] = useState<Tier | undefined>(drawing.tier);
   const [picture, setPicture] = useState(kept ?? null);
   const [editing, setEditing] = useState(false);
   const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController } | null>(null);
@@ -79,7 +99,14 @@ export function DrawingCard({ messageId, pictureKey, drawing, canDraw, onChange 
     const stop = new AbortController();
     setWorking({ since: Date.now(), progress: null, stop });
     try {
-      const body = { prompt: prompt.trim(), shape, ...(messageId !== undefined ? { messageId } : {}), ...(again !== undefined ? { seed: again } : {}) };
+      const use = again !== undefined ? tierFor(drawTiers, drawnTier) : tierFor(drawTiers, tier);
+      const body = {
+        prompt: prompt.trim(),
+        shape,
+        ...(use ? { tier: use } : {}),
+        ...(messageId !== undefined ? { messageId } : {}),
+        ...(again !== undefined ? { seed: again } : {}),
+      };
       for await (const event of api.draw(body, stop.signal)) {
         if (event.type === 'progress') {
           const { type: _type, ...progress } = event;
@@ -94,8 +121,9 @@ export function DrawingCard({ messageId, pictureKey, drawing, canDraw, onChange 
           }
           setPicture(made);
           setSeed(event.seed);
+          setDrawnTier(event.tier ?? use);
           setState('drawn');
-          onChange?.({ prompt: body.prompt, shape, state: 'drawn', seed: event.seed });
+          onChange?.({ prompt: body.prompt, shape, state: 'drawn', seed: event.seed, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
         }
       }
     } catch (err) {
@@ -103,6 +131,15 @@ export function DrawingCard({ messageId, pictureKey, drawing, canDraw, onChange 
       if (!stop.signal.aborted) setError(err instanceof ApiError ? err.message : "Couldn't reach hearth to draw it.");
     } finally {
       setWorking(null);
+    }
+  }
+
+  function chooseTier(t: Tier) {
+    setTier(t);
+    try {
+      localStorage.setItem(TIER_KEY, t);
+    } catch {
+      // storage blocked: picked for this card only
     }
   }
 
@@ -123,7 +160,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, canDraw, onChange 
           Stop
         </button>
       </p>
-      <span className="small muted">About half a minute; a minute or more when the model has to load first.</span>
+      <span className="small muted">About half a minute; a minute or more when the model has to load first (as after a switch between Fast and Hi-Res).</span>
     </div>
   );
   const problem = error && (
@@ -215,6 +252,24 @@ export function DrawingCard({ messageId, pictureKey, drawing, canDraw, onChange 
               </button>
             ))}
           </div>
+          {drawTiers.length > 1 && (
+            <div className="drawing-shapes drawing-tiers" role="radiogroup" aria-label="Quality">
+              {drawTiers.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={tier === t.id}
+                  className={`chip${tier === t.id ? ' on' : ''}`}
+                  disabled={!!working}
+                  title={t.model}
+                  onClick={() => chooseTier(t.id)}
+                >
+                  {TIER_LABEL[t.id]}
+                </button>
+              ))}
+            </div>
+          )}
           {!working && (
             <div className="drawing-actions">
               <button type="button" disabled={!prompt.trim()} onClick={() => void draw()}>

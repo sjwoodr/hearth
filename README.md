@@ -387,27 +387,32 @@ into `diffusion_models/`, `text_encoders/` and `vae/` (it lists what it finds at
 | Setting | |
 |---|---|
 | `HEARTH_DRAWING_URL` | `sd-server`'s address, e.g. `http://192.168.1.20:1234`. Empty: off. |
-| `HEARTH_DRAWING_USERS` | Who may draw with the configured model: `admins` (default) or `everyone`. Others see the card without its buttons. |
-| `HEARTH_DRAWING_RECIPE`, `HEARTH_DRAWING_MODELS` | The configured model: the recipe (from `/sdcpp/v1/recipes`) and its files as `slot=file id` pairs (ids from `/sdcpp/v1/model-files`). Default: Kroma, `krea2-turbo` with `diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors`. |
-| `HEARTH_DRAWING_STEPS`, `HEARTH_DRAWING_CFG_SCALE` | Override the recipe's own steps and guidance. Empty: the recipe's (Kroma turbo: 8 and 1). |
+| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. Empty: the single model below. |
+| `HEARTH_DRAWING_FAST`, `HEARTH_DRAWING_HIRES` | Each tier's starting model, by catalog id. Default: the catalog's first for Fast, its second for Hi-Res (`off`: no Hi-Res). |
+| `HEARTH_DRAWING_FAST_USERS`, `HEARTH_DRAWING_HIRES_USERS` | Who may use each tier to start with: `admins` or `everyone`. Default: `HEARTH_DRAWING_USERS` for Fast, admins for Hi-Res. |
+| `HEARTH_DRAWING_USERS` | Fast's default users when `HEARTH_DRAWING_FAST_USERS` is empty: `admins` (default) or `everyone`. Someone who may use neither tier sees the card without its buttons. |
+| `HEARTH_DRAWING_RECIPE`, `HEARTH_DRAWING_MODELS` | Without a catalog, one model: the recipe and its files as `slot=file id` pairs, with hearth's Kroma beside it as Hi-Res (needing review). Default: Kroma, `krea2-turbo` with `diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors`. |
+| `HEARTH_DRAWING_STEPS`, `HEARTH_DRAWING_CFG_SCALE` | That model's steps and guidance, over the recipe's own. Empty: the recipe's (Kroma turbo: 8 and 1). |
 | `HEARTH_DRAWING_API_KEY` | The key, when `sd-server` runs with `--api-key-file` (it then refuses anyone without one). Sent as `Authorization: Bearer`. |
 
-**An admin chooses the model, and who may draw follows it.** When the configured model isn't Kroma, hearth
-offers its own Kroma beside it, and an admin switches between the two in Settings, under For everyone →
-Drawing: the configured model is drawn by `HEARTH_DRAWING_USERS`, Kroma by admins only (its licence asks for a
-review of what's drawn, below). The choice is for everyone and survives a restart; choosing the configured
-model again lets the settings decide. Pages already open learn of a switch when they're next opened, and the
-first picture after one waits for the server to load the model (up to a minute).
+**Fast and Hi-Res.** The card offers two tiers, and remembers the one you picked last in this browser. An admin
+sets each tier's model (from the catalog) and who may use it (everyone, or admins only) in Settings, under For
+everyone → Drawing, for everyone at once and kept across restarts; the settings above are the starting point.
+A model marked `review` is for admins only in any tier, whatever the tier allows, so opening a tier to everyone
+only takes effect with a model that doesn't need review. Someone who may use one tier sees no toggle. Each
+drawing keeps its tier with its seed, so Draw it again uses the same model (a seed repeats a picture only on
+the same model). The server holds one model at a time: the first picture after a switch between tiers waits
+for it to load (up to a minute). Pages already open learn of an admin's change the next time they're opened.
 
 The chart's `drawing` values set these (the key from a Secret, `drawing.apiKeySecret`). hearth checks the
 server (at most every 30 s) when the model offers a picture: when it's off, or lacks the recipe or a file, or
 refuses the key, no card is shown and the model says it can't draw right now (a missing file or a refused
 key is also said once in the log). The server draws one picture at a time; others wait, and the card says so.
 
-The owner's setup: FLUX.2 klein 4B (`flux2-klein-4b`, Apache 2.0) with Qwen3-4B as its text encoder and the
-FLUX.2 VAE, for everyone; it fits the laptop's 8 GB and draws in 4 steps (an edit of a 1024x768 picture took
-~25 s; plain pictures not timed yet). Kroma (a Krea 2 fine-tune) with Qwen3-VL-4B and the Wan 2.1 VAE is the
-admins' alternative, for more detail. The server runs with `--flash-attn off,diffusion=on --vae-tiling` and
+The owner's setup: Fast is FLUX.2 klein 4B (`flux2-klein-4b`, Apache 2.0) with Qwen3-4B as its text encoder and
+the FLUX.2 VAE, for everyone; it fits the laptop's 8 GB and draws in 4 steps (an edit of a 1024x768 picture took
+~25 s; plain pictures not timed yet). Hi-Res is Kroma (a Krea 2 fine-tune) with Qwen3-VL-4B and the Wan 2.1 VAE,
+for admins, for more detail. The server runs with `--flash-attn off,diffusion=on --vae-tiling` and
 `--weight-residency-ttl 1800`, which unloads an idle model after 30 minutes (the next picture reloads it).
 Check your model's licence before you share an install: Krea 2's community licence allows commercial use
 under a revenue cap and asks whoever deploys it to filter or review what's drawn, which is why hearth keeps

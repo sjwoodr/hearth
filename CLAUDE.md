@@ -821,17 +821,23 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     kept loaded, 60 s, then 29.6 s and 30.4 s.
   - **Owner's calls:** an approval card (like search); pictures never stored, with a Download button (gone on
     reload); admins only at first, behind a chart value (`drawing.users`, `HEARTH_DRAWING_USERS`: admins or everyone).
-  - **The model is an admin's choice, and who may draw follows it** (same night, owner's call: "the review was
-    the reason we restricted it to admins"). The configured model (`HEARTH_DRAWING_RECIPE`/`_MODELS`, drawn by
-    `HEARTH_DRAWING_USERS`) comes first; when it isn't Kroma, hearth's own Kroma (`kroma` in config.ts) is offered
-    beside it, admins only, because the Krea 2 licence asks deployers to review what's drawn. An admin switches in
-    Settings → For everyone → Drawing (`GET /drawing/models`, `PUT /drawing/model`, admin only); the choice is a
-    `settings` row (`drawing_model`; choosing the configured model deletes it, a stored id no longer offered falls
-    back), and `allowed`, `draw` and the availability check all read the model in use per call. The owner's
-    instance: FLUX.2 klein 4B (Apache 2.0, 4 steps, fits the 8 GB card; an edit took ~25 s on the GPU laptop) for
-    everyone, Kroma for his detailed pictures. An availability answer is kept per model, so a check started before
-    a switch can't speak for the new one. Open pages keep their `canDraw` until reloaded (a Draw then gets the
-    403). Not measured: klein's plain pictures (speed, and whether they're good enough), which decides whether it stays.
+  - **Fast and Hi-Res: two tiers on the card, a catalog of models, and review as a hard cap** (same night, owner's
+    design: "the review was the reason we restricted it to admins"; it replaced a server-wide model switch shipped
+    an hour earlier). The catalog (`HEARTH_DRAWING_CATALOG`, JSON; the chart's `drawing.catalog`) lists the models;
+    without one, the configured model (`HEARTH_DRAWING_RECIPE`/`_MODELS`) and hearth's own Kroma beside it. `review:
+    true` (Kroma: the Krea 2 licence asks deployers to review what's drawn) makes a model admins only **in any tier,
+    whatever the tier allows**, so a toggle can't open Kroma by accident, and finding a review-free hi-res model is
+    enough to open Hi-Res. Tiers: Fast (default the first model, `HEARTH_DRAWING_FAST_USERS` else `_USERS`) and
+    Hi-Res (default the second, admins; may be off), changed by an admin in Settings → For everyone → Drawing
+    (`GET`/`PUT /drawing/tiers`, admin only), kept field by field in a `settings` row (`drawing_tiers`) so a changed
+    default still shows through. `POST /drawing` takes `tier` (default the user's first) and refuses a tier the user
+    can't use (403 "Hi-Res is only for admins here."); the drawing keeps its `tier` with its seed (a seed repeats a
+    picture only on the same model). `/me` carries `drawTiers`; the card shows the toggle only with a choice and
+    remembers the last pick per browser (`hearth.drawTier`). Availability is checked for the user's first tier's
+    model, kept per model, and a check overtaken by a change doesn't record. The owner's instance: Fast = FLUX.2
+    klein 4B (Apache 2.0, 4 steps, fits the 8 GB card; an edit took ~25 s on the GPU laptop) for everyone, Hi-Res =
+    Kroma for admins. A tier switch costs the server a reload (45-60 s measured). Open pages keep their tiers until
+    reloaded (a refused Draw says why). Not measured: klein's plain pictures (speed, and whether they're good enough).
   - **The flow:** `draw_picture` is handled in the reply like `save_notes`. The call shows a card (`drawing` event),
     the model gets `DRAWING_SHOWN` and carries on, and the reply is saved with the offer. Only
     `POST /drawing` (the card's Draw) reaches the image server. It records `drawn`, the description actually used
@@ -918,7 +924,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/word-lookup.ts`, `client/src/WordLookup.tsx`, `shared/tapped-word.ts` | word lookup popup: `POST /api/word` on its own small model (`HEARTH_WORD_MODEL`). The client finds the word from the tap's position, so messages aren't split into spans; taps are pointer events because phones don't reliably send `click` for plain text |
 | `server/web-search.ts` | `web_search` tool, search instructions, SearXNG client, `PendingSearches` |
 | `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence, colon side and quoted French phrase to its language's voice; `fallback` for the popup), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, after each paragraph, in the word popup and the voice picker (Settings) |
-| `server/drawing.ts`, `shared/drawing.ts`, `client/src/DrawingCard.tsx` | drawing pictures: the `draw_picture` tool and its instructions, `drawingService` (sd-server's job API: the recipe and files on every picture, availability, polling, cancel), `readJobProgress`, `withDrawing` (an offer as the model reads it later), `readDrawing` (one sent back by a private chat), `POST /drawing` (NDJSON: start/progress/working/done/error) and `/drawing/decline`; `drawingModels` and the admin's choice (`/drawing/models`, `/drawing/model`; the Drawing list in `ModelPicker.tsx`); shapes and the stored `Drawing`; the card under a reply |
+| `server/drawing.ts`, `shared/drawing.ts`, `client/src/DrawingCard.tsx` | drawing pictures: the `draw_picture` tool and its instructions, `drawingService` (sd-server's job API: the recipe and files on every picture, availability, polling, cancel), `readJobProgress`, `withDrawing` (an offer as the model reads it later), `readDrawing` (one sent back by a private chat), `POST /drawing` (NDJSON: start/progress/working/done/error) and `/drawing/decline`; `drawingCatalog`, `defaultTiers` and the tiers (`/drawing/tiers`; the Drawing rows in `ModelPicker.tsx`, the Fast/Hi-Res toggle on the card); shapes and the stored `Drawing`; the card under a reply |
 | `server/pocket-tts.ts`, `deploy/pocket-tts/` | Pocket TTS, reading aloud's second engine: `pocketTts` (a client per language server, one request at a time), `pocketVoices`; the image (CPU PyTorch, weights and voices baked in) and the chart's `pocketTts` |
 | `shared/stretch.ts` | the reading-aloud speed: the slider's range and step (`isSpeechRate`, `toSpeechRate`, `SPEECH_RATE_MARKS`), `stretcher` (WSOLA on the stream, pitch kept, the pace asked per frame), `stretchAll` |
 | `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.english_speech_rate`, `french_speech_rate`, `show_times`, migrations 024-025; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |

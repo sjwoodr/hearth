@@ -59,8 +59,10 @@ export function createApp(opts: AppOptions) {
     assistantName: assistantNameFor(db, id, opts.assistantName ?? 'hearth'),
     // Their own settings (user-settings.ts), so the page has them before it draws a message.
     settings: userSettings(db, id),
-    // Whether their Draw button works (drawing.ts): an image server is set up and they're allowed.
+    // Whether their Draw button works (drawing.ts): an image server is set up and at least one tier is theirs; and
+    // which tiers (Fast, Hi-Res) the card offers them.
     canDraw: !!opts.drawing?.allowed({ id, username, name, role: role as SessionUser['role'] }),
+    drawTiers: opts.drawing?.tiersFor({ id, username, name, role: role as SessionUser['role'] }) ?? [],
   });
 
   const app = new Hono<Env>();

@@ -16,7 +16,7 @@ import { MessageMarkdown } from './Markdown.tsx';
 import { WordLookup } from './WordLookup.tsx';
 import { SpeakButton } from './SpeakButton.tsx';
 import { DrawingCard } from './DrawingCard.tsx';
-import type { Drawing } from '../../shared/drawing.ts';
+import type { Drawing, DrawTier } from '../../shared/drawing.ts';
 import { speechText } from '../../shared/speech.ts';
 import { plainSymbols } from '../../shared/plain-symbols.ts';
 import { NO_EXTRACTION_HELP, NO_EXTRACTION_LABEL, parseNoExtraction } from '../../shared/no-extraction.ts';
@@ -24,6 +24,9 @@ import { pendingText } from '../../shared/pending-text.ts';
 import { EFFORT_LABEL, EFFORTS, higherEffort, isEffort, type Effort } from '../../shared/think-effort.ts';
 import { timeGap } from '../../shared/time-gap.ts';
 import { saidAt } from '../../shared/chat-span.ts';
+
+/** No tiers: one shared empty list, so memoised bubbles don't see a new one each render. */
+const NO_TIERS: DrawTier[] = [];
 
 type Props = {
   id: number | undefined;
@@ -48,8 +51,8 @@ type Props = {
   onSpan?: (span: { first: string; last: string } | null) => void;
   /** Show when each message was sent (Settings, Debug). */
   showTimes?: boolean;
-  /** Whether this user's Draw button works, on a reply that offered a picture. */
-  canDraw?: boolean;
+  /** The tiers this user may draw with (Fast, Hi-Res), on a reply that offered a picture; none: no Draw button. */
+  drawTiers?: DrawTier[];
 };
 
 /**
@@ -155,7 +158,7 @@ const thinkHelp = (setting: ThinkSetting, assistant: string): string =>
     off: 'Think: Off. Every reply is fast, with no reasoning first.',
   })[setting];
 
-export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan, showTimes = false, canDraw = false }: Props) {
+export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan, showTimes = false, drawTiers = NO_TIERS }: Props) {
   const id = privateChat ? undefined : storedId;
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   // A private chat's id for the server (its reply, stop and search card), for the life of this view.
@@ -694,7 +697,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
                 message={m}
                 highlight={!!highlight?.ids.includes(m.id)}
                 showTime={showTimes}
-                canDraw={canDraw}
+                drawTiers={drawTiers}
                 onDrawing={onDrawing}
                 {...(m.recalled?.length ? { timeOf, onJump: jumpTo, assistant } : {})}
               />
@@ -925,8 +928,8 @@ type BubbleProps = {
   assistant?: string;
   /** Show when it was sent (Settings, Debug). */
   showTime?: boolean;
-  /** Whether the Draw button on a reply's picture card works for this user. */
-  canDraw?: boolean;
+  /** The tiers this user may draw with on a reply's picture card; none: no Draw button. */
+  drawTiers?: DrawTier[];
   /** What became of a reply's picture card (drawn, declined), kept on the message so a private chat sends it back. */
   onDrawing?: (messageId: number, drawing: Drawing) => void;
 };
@@ -951,7 +954,7 @@ function sentLabel(sqliteUtc: string): { short: string; full: string } {
 /** A fenced code block (``` or ~~~) anywhere in the text: the only replies that get Show raw. */
 const hasCodeFence = (text: string) => /^ {0,3}(`{3,}|~{3,})/m.test(text);
 
-const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, canDraw = false, onDrawing }: BubbleProps) {
+const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, drawTiers = NO_TIERS, onDrawing }: BubbleProps) {
   const { id, role, content } = message;
   // Raw: a reply's text exactly as stored, Markdown and all, to read or copy as sent.
   const [raw, setRaw] = useState(false);
@@ -994,7 +997,7 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
             messageId={id !== undefined && id > 0 ? id : undefined}
             pictureKey={id}
             drawing={message.drawing}
-            canDraw={canDraw}
+            drawTiers={drawTiers}
             onChange={(drawing) => id !== undefined && onDrawing?.(id, drawing)}
           />
         ) : null}

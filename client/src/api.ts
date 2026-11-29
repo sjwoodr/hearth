@@ -1,5 +1,5 @@
 import type { SpeechLanguage } from '../../shared/speech.ts';
-import type { Drawing, Shape } from '../../shared/drawing.ts';
+import type { Drawing, DrawTier, Shape, Tier } from '../../shared/drawing.ts';
 import type { Effort } from '../../shared/think-effort.ts';
 
 export class ApiError extends Error {
@@ -89,16 +89,21 @@ export type Me = {
   /** What this user calls their assistant (their persona's name, else the server's default). */
   assistantName?: string;
   settings?: UserSettings;
-  /** Whether their Draw button works: a server draws pictures and they're allowed to use it. */
+  /** Whether their Draw button works: a server draws pictures and at least one tier is theirs. */
   canDraw?: boolean;
+  /** The tiers their card offers (Fast, Hi-Res), each with its model's name; none when they can't draw. */
+  drawTiers?: DrawTier[];
 };
 /** A chat model Ollama has; `capabilities` from Ollama (vision, thinking, tools). */
 /** `aliases`: other tags of the same weights, shown once. */
 export type ModelInfo = { name: string; size: number; parameterSize?: string; quantization?: string; capabilities: string[]; aliases?: string[] };
 export type ActiveModel = { model: string; default: string; isDefault: boolean; since?: string; by?: string; lastUsed?: string };
-/** A model hearth can draw with (server/drawing.ts): the first is the configured one; who may draw with it. */
-export type DrawingModelInfo = { id: string; label: string; users: 'admins' | 'everyone' };
-export type DrawingModels = { models: DrawingModelInfo[]; current: string };
+/** The card's tiers, for an admin (server/drawing.ts): the catalog to pick from, and each tier's model and who may use it. */
+export type DrawingTiers = {
+  catalog: { id: string; label: string; review: boolean }[];
+  tiers: Record<Tier, { model: string | null; users: 'admins' | 'everyone' }>;
+};
+export type DrawingTierChange = Partial<Record<Tier, { model?: string | null; users?: 'admins' | 'everyone' }>>;
 /** An admin's pause on every model call: until when, since when and who (ISO times). */
 export type ModelPause = { until: string; since: string; by: string };
 export type Conversation = { id: number; title: string | null; created_at: string; updated_at: string };
@@ -234,7 +239,7 @@ export type DrawEvent =
   | { type: 'start'; seed: number; width: number; height: number }
   | ({ type: 'progress' } & DrawProgress)
   | { type: 'working' }
-  | { type: 'done'; image: string; seed: number; width: number; height: number }
+  | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier }
   | { type: 'error'; error: string };
 
 /** Yields a reply's stream events as they arrive. */
@@ -335,9 +340,9 @@ export const api = {
   /** Admin only: pause every model call for `minutes` (hearth's models are unloaded), or end the pause. */
   pauseModels: (minutes: number) => request<{ pause: ModelPause }>('PUT', '/api/model/pause', { minutes }),
   resumeModels: () => request<{ pause: null }>('DELETE', '/api/model/pause'),
-  /** Admin only: the models that can draw pictures and the one in use (404 with no image server); switch for everyone. */
-  drawingModels: () => request<DrawingModels>('GET', '/api/drawing/models'),
-  setDrawingModel: (id: string) => request<DrawingModels>('PUT', '/api/drawing/model', { id }),
+  /** Admin only: the card's tiers and the catalog (404 with no image server); a change applies to everyone. */
+  drawingTiers: () => request<DrawingTiers>('GET', '/api/drawing/tiers'),
+  setDrawingTiers: (change: DrawingTierChange) => request<DrawingTiers>('PUT', '/api/drawing/tiers', change),
   /** What a tapped word or selected phrase means in its sentence. */
   lookupWord: (text: string, sentence: string) => request<WordMeaning>('POST', '/api/word', { text, sentence }),
   /** The speech model's voices and this user's; fails (503, or 404 when it's off) if nothing can read aloud. */
@@ -347,7 +352,7 @@ export const api = {
   speech: (text: string, voice: string, language: SpeechLanguage, signal: AbortSignal) => send('POST', '/api/speech', { text, voice, language }, signal),
   saveSettings: (patch: SettingsChange) => request<UserSettings>('PUT', '/api/settings', patch),
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
-  async *draw(body: { prompt: string; shape: Shape; messageId?: number; seed?: number }, signal?: AbortSignal) {
+  async *draw(body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number }, signal?: AbortSignal) {
     yield* readEvents<DrawEvent>(await send('POST', '/api/drawing', body, signal));
   },
   /** "No thanks" on a reply's card. */

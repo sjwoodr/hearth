@@ -8,6 +8,17 @@ export const isShape = (value: unknown): value is Shape => typeof value === 'str
 
 export const MAX_DRAWING_PROMPT_CHARS = 2000;
 
+/** The two choices on a card (server/drawing.ts): an admin sets each one's model, and who may use it, in Settings. */
+export const TIERS = ['fast', 'hires'] as const;
+export type Tier = (typeof TIERS)[number];
+export const TIER_LABEL: Record<Tier, string> = { fast: 'Fast', hires: 'Hi-Res' };
+export const isTier = (value: unknown): value is Tier => value === 'fast' || value === 'hires';
+/** A tier this user may draw with, and its model's name. */
+export type DrawTier = { id: Tier; model: string };
+
 export type DrawingState = 'offered' | 'drawn' | 'declined';
-/** What a reply offered to draw (`messages.drawing`), and what became of it; `seed` once drawn, to draw it again the same. */
-export type Drawing = { prompt: string; shape: Shape; state: DrawingState; seed?: number };
+/**
+ * What a reply offered to draw (`messages.drawing`), and what became of it; once drawn, `seed` and `tier`, to draw it
+ * again the same (a seed only repeats a picture on the same model).
+ */
+export type Drawing = { prompt: string; shape: Shape; state: DrawingState; seed?: number; tier?: Tier };

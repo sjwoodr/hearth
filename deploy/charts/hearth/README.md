@@ -23,12 +23,13 @@ gives the model today's date, and in UTC pods the evening is already tomorrow. `
 `env: {HEARTH_ASSISTANT_NAME: Gemma}` and keep the built-in prompt.
 
 `drawing.url` turns on drawing pictures. It points at stable-diffusion.cpp's `sd-server` on a machine with a
-GPU, outside the cluster, started with `--model-dir` (the README's "Drawing pictures"). Every picture names
-its recipe and files; leave `recipe` and `models` empty for hearth's (Kroma), or set both (`models`: slot →
-file id from the server's `/sdcpp/v1/model-files`), and hearth's Kroma is offered beside yours: an admin
-switches between them in Settings. `drawing.users` says who may draw with the configured model: `admins` (the
-default) or `everyone`; Kroma beside another model is admins only. `steps` and `cfgScale` override the
-recipe's own. If `sd-server` wants a key
+GPU, outside the cluster, started with `--model-dir` (the README's "Drawing pictures"). `drawing.catalog`
+lists the models (`id`, `label`, `recipe`, `models`: slot → file id from the server's `/sdcpp/v1/model-files`,
+`review: true` for a model whose licence asks for a review of what's drawn, `steps`, `cfgScale`). A picture's
+card offers two tiers, `drawing.fast` and `drawing.hires`, each `{model: <catalog id>, users: everyone|admins}`
+(defaults: the first model for `drawing.users`, the second for admins); an admin changes them in Settings, and
+a model that needs review is admins only in any tier. Without a catalog, `recipe` and `models` (empty: hearth's
+Kroma) set a single model, with hearth's Kroma beside it as Hi-Res. If `sd-server` wants a key
 (`--api-key-file`), put it in a Secret and name it in `drawing.apiKeySecret` (key `api-key`). With
 NetworkPolicies, let the api reach that address.
 

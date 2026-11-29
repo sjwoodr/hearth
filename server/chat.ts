@@ -595,7 +595,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
               notesSaved = true;
             }
             // One card per reply: a second call replaces the first. Off, nothing is shown and the model says so.
-            const shown = drawn.length ? await deps.drawing!.available() : false;
+            const shown = drawn.length ? await deps.drawing!.available(user) : false;
             if (drawn.length && shown) {
               drawing = drawn.at(-1)!.request;
               void send({ type: 'drawing', ...drawing });

@@ -96,6 +96,30 @@ capabilities:
   value: {{ .url | quote }}
 - name: HEARTH_DRAWING_USERS
   value: {{ .users | quote }}
+{{- with .catalog }}
+{{- range $i, $m := . }}
+{{- if not (and $m.id $m.recipe $m.models) }}
+{{- fail (printf "drawing.catalog[%d] needs an id, a recipe and its models (slot: file id)" $i) }}
+{{- end }}
+{{- end }}
+- name: HEARTH_DRAWING_CATALOG
+  value: {{ toJson . | quote }}
+{{- end }}
+{{- range $tier := list "fast" "hires" }}
+{{- with (index $.Values.drawing $tier) }}
+{{- if .model }}
+- name: HEARTH_DRAWING_{{ upper $tier }}
+  value: {{ .model | quote }}
+{{- end }}
+{{- if .users }}
+{{- if not (has .users (list "admins" "everyone")) }}
+{{- fail (printf "drawing.%s.users must be admins or everyone, not %q" $tier (toString .users)) }}
+{{- end }}
+- name: HEARTH_DRAWING_{{ upper $tier }}_USERS
+  value: {{ .users | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if and .recipe (not .models) }}
 {{- fail "drawing.models must name the files of drawing.recipe (slot: file id)" }}
 {{- end }}

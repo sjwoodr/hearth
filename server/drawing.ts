@@ -3,9 +3,9 @@
 // then: the reply carries a card with the description, and only the user's Draw sends it to the image
 // server (HEARTH_DRAWING_URL: stable-diffusion.cpp's sd-server, on another machine with a GPU), which takes
 // about half a minute. The picture streams back to the page and is never stored: a reload leaves the card
-// saying it was drawn, with its seed, so Draw again makes the same picture. An admin chooses the model in
-// Settings, for everyone (`DrawingModel`): the configured one (HEARTH_DRAWING_RECIPE and _MODELS, drawn by
-// HEARTH_DRAWING_USERS: admins, or everyone) or hearth's own Kroma, which only admins draw with.
+// saying it was drawn, with its seed, so Draw again makes the same picture. The card offers two tiers, Fast
+// and Hi-Res (`Tier`): an admin picks each one's model from the catalog and who may use it, in Settings, and a
+// model whose licence asks for review of what's drawn is for admins only whatever its tier says.
 //
 // Like web search, the user decides each time (the card), because a drawing costs another machine half a
 // minute and the description is the model's guess at what they want; unlike search, the model doesn't wait
@@ -19,19 +19,19 @@ import type { SessionUser } from './sessions.ts';
 
 type Env = { Variables: { user: SessionUser } };
 
-import { isShape, MAX_DRAWING_PROMPT_CHARS, SHAPES, type Drawing, type DrawingState, type Shape } from '../shared/drawing.ts';
+import { isShape, isTier, MAX_DRAWING_PROMPT_CHARS, SHAPES, TIER_LABEL, TIERS, type Drawing, type DrawingState, type DrawTier, type Shape, type Tier } from '../shared/drawing.ts';
 
 export type { Drawing } from '../shared/drawing.ts';
 export type DrawingUsers = 'admins' | 'everyone';
 
 /**
- * A model hearth can draw with. The configured one comes first and is the default; hearth's own Kroma is
- * offered beside any other, for admins only: its licence (the Krea 2 Community License) asks whoever deploys it
- * to review what it makes, and keeping it to admins is that review. An admin switches between them in Settings,
- * for everyone, and who may draw follows the model in use.
+ * A model hearth can draw with, from the catalog (HEARTH_DRAWING_CATALOG; without one, the configured model and
+ * hearth's own Kroma beside it). `review`: its licence asks whoever deploys it to review what it makes (Kroma's,
+ * the Krea 2 Community License, does), so only admins draw with it, whichever tier it's in and whatever that
+ * tier allows. Keeping it to admins is hearth's review.
  */
 export type DrawingModel = {
-  /** The recipe id, which is what an admin's choice stores. */
+  /** What a tier names it by. */
   id: string;
   label: string;
   recipe: string;
@@ -39,8 +39,11 @@ export type DrawingModel = {
   models: Record<string, string>;
   steps?: number;
   cfgScale?: number;
-  users: DrawingUsers;
+  review: boolean;
 };
+/** A tier's model (none: the tier is off; Hi-Res only) and who may use it. */
+export type TierSetting = { model: string | null; users: DrawingUsers };
+export type Tiers = Record<Tier, TierSetting>;
 export type DrawingRequest = { prompt: string; shape: Shape };
 
 export const DRAW_PICTURE_TOOL = {
@@ -185,19 +188,26 @@ export type DrawProgress =
   | { stage: 'finishing' };
 
 export type DrawFn = (
-  job: { prompt: string; width: number; height: number; seed: number },
+  /** `tier`: whose model draws it (Fast unless said); the route has already checked the user may use it. */
+  job: { prompt: string; width: number; height: number; seed: number; tier?: Tier },
   events?: { onProgress?: (p: DrawProgress) => void; signal?: AbortSignal },
 ) => Promise<string>;
 
 export type DrawingService = {
-  /** Whether this user may draw with the model in use (its `users`). */
+  /** Whether this user may draw at all: at least one tier is theirs. */
   allowed: (user: SessionUser) => boolean;
-  /** The models an admin can choose between (the configured one first) and the one in use. */
-  models: () => { list: DrawingModel[]; current: DrawingModel };
-  /** An admin's switch, for everyone; false for an id that isn't offered. */
-  choose: (id: string, by: string) => boolean;
-  /** Whether the image server answers and has the recipe and every file, checked at most every 30 seconds. */
-  available: () => Promise<boolean>;
+  /** The tiers this user may draw with, Fast first, each with its model's name. */
+  tiersFor: (user: SessionUser) => DrawTier[];
+  /** Whether this user may draw with `tier`. */
+  mayUse: (user: SessionUser, tier: Tier) => boolean;
+  /** The catalog an admin picks from. */
+  catalog: DrawingModel[];
+  /** Each tier's model and who may use it: the defaults, with an admin's choice over them. */
+  tiers: () => Tiers;
+  /** An admin's change to the tiers, for everyone; an error to show, or undefined once saved. */
+  setTiers: (change: unknown, by: string) => string | undefined;
+  /** Whether the image server answers and has the recipe and every file of `user`'s first tier's model (or Fast's), checked at most every 30 seconds per model. */
+  available: (user?: SessionUser) => Promise<boolean>;
   /** Draws one picture; the PNG, base64. An abort cancels the job on the server. */
   draw: DrawFn;
 };
@@ -222,8 +232,13 @@ export type DrawingConfig = {
   cfgScale?: number;
   /** Sent as Authorization: Bearer, when sd-server was started with --api-key-file. */
   apiKey?: string;
-  /** hearth's own Kroma (config.ts), offered beside a configured model that isn't it. Absent: only the configured one. */
+  /** hearth's own Kroma (config.ts), in the catalog beside a configured model that isn't it. Absent: only the configured one. */
   kroma?: { recipe: string; models: string };
+  /** HEARTH_DRAWING_CATALOG: a JSON list of models (id, label, recipe, models, review, steps, cfgScale). Empty: the configured model above, and hearth's Kroma. */
+  catalog?: string;
+  /** Each tier's default model id and who may use it (HEARTH_DRAWING_FAST, _FAST_USERS, _HIRES, _HIRES_USERS; "off" turns Hi-Res off). */
+  fast?: { model?: string; users?: DrawingUsers };
+  hires?: { model?: string; users?: DrawingUsers };
 };
 
 /** "diffusion_model=diffusion_models/x.gguf,llm=text_encoders/y.gguf" as {slot: file id}; throws on anything else. */
@@ -243,8 +258,53 @@ export function parseDrawingModels(text: string): Record<string, string> {
 const LABELS: Record<string, string> = { 'flux2-klein-4b': 'FLUX.2 klein 4B', 'krea2-turbo': 'Kroma (Krea 2 turbo)' };
 const labelFor = (recipe: string) => LABELS[recipe] ?? recipe;
 
-/** The models on offer: the configured one, then hearth's Kroma unless that's what's configured. Throws on malformed files. */
-export function drawingModels(config: DrawingConfig): DrawingModel[] {
+/** One catalog entry from HEARTH_DRAWING_CATALOG; throws on anything malformed, so a bad setting stops the start. */
+function catalogEntry(raw: unknown, at: number): DrawingModel {
+  const e = raw as Record<string, unknown> | null;
+  const where = `HEARTH_DRAWING_CATALOG entry ${at + 1}`;
+  if (!e || typeof e !== 'object') throw new Error(`${where} isn't an object.`);
+  if (typeof e.id !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(e.id)) throw new Error(`${where}: id must be a word like klein.`);
+  if (typeof e.recipe !== 'string' || !e.recipe) throw new Error(`${where} (${e.id}) names no recipe.`);
+  const models =
+    typeof e.models === 'string'
+      ? parseDrawingModels(e.models)
+      : e.models && typeof e.models === 'object'
+        ? parseDrawingModels(Object.entries(e.models as Record<string, unknown>).map(([slot, id]) => `${slot}=${String(id)}`).join(','))
+        : undefined;
+  if (!models) throw new Error(`${where} (${e.id}) names no files (models).`);
+  const steps = Number(e.steps) || undefined;
+  const cfgScale = Number(e.cfgScale) || undefined;
+  return {
+    id: e.id,
+    label: typeof e.label === 'string' && e.label.trim() ? e.label.trim() : labelFor(e.recipe),
+    recipe: e.recipe,
+    models,
+    ...(steps ? { steps } : {}),
+    ...(cfgScale ? { cfgScale } : {}),
+    review: e.review === true,
+  };
+}
+
+/**
+ * The models on offer. With HEARTH_DRAWING_CATALOG, its list; without, the configured model (HEARTH_DRAWING_RECIPE and
+ * _MODELS, drawn as configured) and hearth's Kroma beside it unless that's what's configured, needing review. Throws
+ * on anything malformed.
+ */
+export function drawingCatalog(config: DrawingConfig): DrawingModel[] {
+  if (config.catalog?.trim()) {
+    let list: unknown;
+    try {
+      list = JSON.parse(config.catalog);
+    } catch {
+      throw new Error("HEARTH_DRAWING_CATALOG isn't JSON.");
+    }
+    if (!Array.isArray(list) || !list.length) throw new Error('HEARTH_DRAWING_CATALOG must be a list of models.');
+    const models = list.map(catalogEntry);
+    const ids = models.map((m) => m.id);
+    const twice = ids.find((id, i) => ids.indexOf(id) !== i);
+    if (twice) throw new Error(`HEARTH_DRAWING_CATALOG names ${twice} twice.`);
+    return models;
+  }
   const configured: DrawingModel = {
     id: config.recipe,
     label: labelFor(config.recipe),
@@ -252,41 +312,57 @@ export function drawingModels(config: DrawingConfig): DrawingModel[] {
     models: parseDrawingModels(config.models),
     ...(config.steps ? { steps: config.steps } : {}),
     ...(config.cfgScale ? { cfgScale: config.cfgScale } : {}),
-    users: config.users,
+    review: false,
   };
   const kroma = config.kroma;
   if (!kroma || kroma.recipe === config.recipe) return [configured];
-  return [configured, { id: kroma.recipe, label: labelFor(kroma.recipe), recipe: kroma.recipe, models: parseDrawingModels(kroma.models), users: 'admins' }];
+  return [configured, { id: kroma.recipe, label: labelFor(kroma.recipe), recipe: kroma.recipe, models: parseDrawingModels(kroma.models), review: true }];
 }
 
-// The admin's choice lives in `settings`, like the chat model's (active-model.ts): it survives a restart. Choosing
-// the configured model deletes the row, so the chart's choice applies again.
-const CHOICE_KEY = 'drawing_model';
-type StoredChoice = { id: string; by: string; since: string };
+/**
+ * The tiers before an admin changes them: Fast is HEARTH_DRAWING_FAST's model (default the catalog's first) for
+ * HEARTH_DRAWING_FAST_USERS (default HEARTH_DRAWING_USERS); Hi-Res is HEARTH_DRAWING_HIRES's ("off" for none;
+ * default the catalog's second, if any) for HEARTH_DRAWING_HIRES_USERS (default admins). Throws on an unknown id.
+ */
+export function defaultTiers(config: DrawingConfig, catalog: DrawingModel[]): Tiers {
+  const known = (id: string | undefined, setting: string) => {
+    if (id && !catalog.some((m) => m.id === id)) throw new Error(`${setting} names ${id}, which isn't in the catalog.`);
+    return id;
+  };
+  const fast = known(config.fast?.model, 'HEARTH_DRAWING_FAST') ?? catalog[0]!.id;
+  const hiresSetting = config.hires?.model;
+  const hires = hiresSetting === 'off' ? null : (known(hiresSetting, 'HEARTH_DRAWING_HIRES') ?? catalog[1]?.id ?? null);
+  return { fast: { model: fast, users: config.fast?.users ?? config.users }, hires: { model: hires, users: config.hires?.users ?? 'admins' } };
+}
 
-function choiceStore(db: DB | undefined) {
-  let held: StoredChoice | undefined; // without a database (the service on its own, in tests)
+// An admin's tiers live in `settings`, like the chat model's choice (active-model.ts): they survive a restart, and
+// only what was changed is kept over the defaults, so a deploy that changes a default still shows through.
+const TIERS_KEY = 'drawing_tiers';
+type StoredTiers = { [T in Tier]?: Partial<TierSetting> } & { by?: string; since?: string };
+
+function tierStore(db: DB | undefined) {
+  let held: StoredTiers = {}; // without a database (the service on its own, in tests)
   return {
-    get(): StoredChoice | undefined {
+    get(): StoredTiers {
       if (!db) return held;
-      const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(CHOICE_KEY) as { value: string } | undefined;
+      const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(TIERS_KEY) as { value: string } | undefined;
       try {
-        return row ? (JSON.parse(row.value) as StoredChoice) : undefined;
+        return row ? (JSON.parse(row.value) as StoredTiers) : {};
       } catch {
-        return undefined;
+        return {};
       }
     },
-    set(value: StoredChoice | undefined) {
+    set(value: StoredTiers) {
       if (!db) return void (held = value);
-      if (value)
-        db.prepare(
-          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(CHOICE_KEY, JSON.stringify(value));
-      else db.prepare('DELETE FROM settings WHERE key = ?').run(CHOICE_KEY);
+      db.prepare(
+        `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(TIERS_KEY, JSON.stringify(value));
     },
   };
 }
+
+const isUsers = (value: unknown): value is DrawingUsers => value === 'admins' || value === 'everyone';
 
 /** A job's state as the card shows it, or undefined when there's nothing new to say (unknown stages included). */
 export function readJobProgress(job: { status?: string; queue_position?: number; progress?: { stage?: string; completed?: number | null; total?: number | null; unit?: string | null } }): DrawProgress | undefined {
@@ -320,8 +396,8 @@ const sleep = (ms: number, signal?: AbortSignal) =>
   });
 
 /**
- * The image server at `config.url`, or undefined when there's none. Throws on a malformed HEARTH_DRAWING_MODELS.
- * With `db` the admin's choice of model is kept in `settings`; without, in memory.
+ * The image server at `config.url`, or undefined when there's none. Throws on a malformed catalog or tier default.
+ * With `db` an admin's tiers are kept in `settings`; without, in memory.
  */
 export function drawingService(
   config: DrawingConfig,
@@ -329,17 +405,34 @@ export function drawingService(
 ): DrawingService | undefined {
   if (!config.url) return undefined;
   const base = config.url.replace(/\/+$/, '');
-  const offered = drawingModels(config);
-  const store = choiceStore(db);
-  // A stored choice that's no longer offered (the chart changed) falls back to the configured model.
-  const current = (): DrawingModel => offered.find((m) => m.id === store.get()?.id) ?? offered[0]!;
+  const catalog = drawingCatalog(config);
+  const defaults = defaultTiers(config, catalog);
+  const store = tierStore(db);
+  const byId = (id: string | null | undefined) => (id ? catalog.find((m) => m.id === id) : undefined);
+  // An admin's setting over the default, field by field; a stored model no longer in the catalog is ignored.
+  const tiers = (): Tiers => {
+    const stored = store.get();
+    const one = (t: Tier): TierSetting => {
+      const s = stored[t] ?? {};
+      const model = s.model === null && t === 'hires' ? null : byId(s.model) ? s.model! : defaults[t].model;
+      return { model, users: isUsers(s.users) ? s.users : defaults[t].users };
+    };
+    return { fast: one('fast'), hires: one('hires') };
+  };
+  const modelOf = (t: Tier) => byId(tiers()[t].model);
+  const mayUse = (user: SessionUser, t: Tier) => {
+    const setting = tiers()[t];
+    const model = byId(setting.model);
+    return !!model && (user.role === 'admin' || (setting.users === 'everyone' && !model.review));
+  };
+  const tiersFor = (user: SessionUser): DrawTier[] => TIERS.filter((t) => mayUse(user, t)).map((t) => ({ id: t, model: modelOf(t)!.label }));
   const headers: Record<string, string> = config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {};
   const call = (path: string, init: RequestInit = {}, timeout = REQUEST_TIMEOUT_MS) =>
     fetcher(`${base}${path}`, { ...init, headers: { ...headers, ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(timeout) });
 
   // Per model: a check that finishes after a switch doesn't speak for the new one.
   let known: { up: boolean; at: number; model: string } | undefined;
-  let checking: Promise<boolean> | undefined;
+  let checking: { model: string; run: Promise<boolean> } | undefined;
   // Said once each time it changes, so a wrong key or a missing file shows up in the log without repeating.
   let lastProblem: string | undefined;
   const report = (problem: string | undefined) => {
@@ -364,36 +457,58 @@ export function drawingService(
     }
   };
   const cancel = (id: string) => void call(`/sdcpp/v1/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => undefined);
-  const gone = () => {
-    known = { up: false, at: now(), model: current().id };
+  const gone = (model: string) => {
+    known = { up: false, at: now(), model };
     return new Error("The computer that draws pictures isn't answering. It may be switched off.");
   };
 
   return {
-    allowed: (user) => current().users === 'everyone' || user.role === 'admin',
-    models: () => ({ list: offered, current: current() }),
-    choose(id, by) {
-      if (!offered.some((m) => m.id === id)) return false;
-      store.set(id === offered[0]!.id ? undefined : { id, by, since: new Date(now()).toISOString() });
-      known = undefined;
-      checking = undefined;
-      return true;
+    allowed: (user) => TIERS.some((t) => mayUse(user, t)),
+    tiersFor,
+    mayUse,
+    catalog,
+    tiers,
+    setTiers(change, by) {
+      const c = change as { [T in Tier]?: { model?: unknown; users?: unknown } } | null;
+      if (!c || typeof c !== 'object') return 'Say what to change.';
+      const next: StoredTiers = { ...store.get() };
+      for (const t of TIERS) {
+        const asked = c[t];
+        if (asked === undefined) continue;
+        if (!asked || typeof asked !== 'object') return `Say what to change for ${TIER_LABEL[t]}.`;
+        const kept: Partial<TierSetting> = { ...next[t] };
+        if ('model' in asked) {
+          if (asked.model === null && t === 'hires') kept.model = null;
+          else if (typeof asked.model === 'string' && byId(asked.model)) kept.model = asked.model;
+          else return `${TIER_LABEL[t]} needs one of the catalog's models${t === 'hires' ? ', or none' : ''}.`;
+        }
+        if ('users' in asked) {
+          if (!isUsers(asked.users)) return 'Who may use it: admins or everyone.';
+          kept.users = asked.users;
+        }
+        next[t] = kept;
+      }
+      store.set({ ...next, by, since: new Date(now()).toISOString() });
+      return undefined;
     },
-    async available() {
-      const m = current();
+    async available(user) {
+      const first = user ? tiersFor(user)[0]?.id : undefined;
+      const m = modelOf(first ?? 'fast') ?? catalog[0]!;
       if (known && known.model === m.id && now() - known.at < CHECK_EVERY_MS) return known.up;
-      if (!checking) {
+      if (checking?.model !== m.id) {
+        // Kept per model, so an answer for one tier's model never stands in for another's.
         const run: Promise<boolean> = check(m).then((up) => {
           known = { up, at: now(), model: m.id };
-          if (checking === run) checking = undefined;
+          if (checking?.run === run) checking = undefined;
           return up;
         });
-        checking = run;
+        checking = { model: m.id, run };
       }
-      return checking;
+      return checking.run;
     },
     async draw(job, events = {}) {
-      const m = current();
+      const m = modelOf(job.tier ?? 'fast');
+      if (!m) throw new Error(`${TIER_LABEL[job.tier ?? 'fast']} is switched off.`);
       const sample = {
         ...(m.steps ? { sample_steps: m.steps } : {}),
         ...(m.cfgScale ? { guidance: { txt_cfg: m.cfgScale } } : {}),
@@ -415,7 +530,7 @@ export function drawingService(
           }),
         });
       } catch {
-        throw gone();
+        throw gone(m.id);
       }
       if (submitted.status !== 202 && !submitted.ok) {
         const why = (await submitted.json().catch(() => ({}))) as { code?: string; error?: string };
@@ -450,7 +565,7 @@ export function drawingService(
         } catch (err) {
           if (err instanceof Error && err.message.startsWith('The image server lost')) throw err;
           if (++failures < POLL_FAILURES) continue;
-          throw gone();
+          throw gone(m.id);
         }
         if (polled.status === 'completed') {
           const image = polled.result?.images?.[0]?.b64_json;
@@ -481,17 +596,16 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
   const refuse = (c: Context<Env>) =>
     service.allowed(c.get('user')) ? undefined : c.json({ error: 'Drawing pictures is only for admins here.' }, 403);
 
-  // The admin's choice of model, for everyone (Settings, "For everyone"); who may draw follows it.
-  const modelsView = () => {
-    const { list, current } = service.models();
-    return { models: list.map(({ id, label, users }) => ({ id, label, users })), current: current.id };
-  };
-  api.get('/drawing/models', requireAdmin, (c) => c.json(modelsView()));
-  api.put('/drawing/model', requireAdmin, async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { id?: unknown } | null;
-    if (typeof body?.id !== 'string' || !service.choose(body.id, c.get('user').username))
-      return c.json({ error: 'Choose one of the drawing models on offer.' }, 400);
-    return c.json(modelsView());
+  // The tiers, for an admin (Settings, "For everyone"): the catalog to pick from, and each tier's model and who
+  // may use it. A change applies to everyone at once.
+  const tiersView = () => ({
+    catalog: service.catalog.map(({ id, label, review }) => ({ id, label, review })),
+    tiers: service.tiers(),
+  });
+  api.get('/drawing/tiers', requireAdmin, (c) => c.json(tiersView()));
+  api.put('/drawing/tiers', requireAdmin, async (c) => {
+    const problem = service.setTiers(await c.req.json().catch(() => null), c.get('user').username);
+    return problem ? c.json({ error: problem }, 400) : c.json(tiersView());
   });
 
   // Draws one picture, as NDJSON: start (the seed and size), progress (queued, loading, preparing, drawing step n
@@ -501,12 +615,16 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     const refused = refuse(c);
     if (refused) return refused;
     const user = c.get('user');
-    const body = (await c.req.json().catch(() => null)) as { prompt?: unknown; shape?: unknown; messageId?: unknown; seed?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { prompt?: unknown; shape?: unknown; tier?: unknown; messageId?: unknown; seed?: unknown } | null;
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS)
       return c.json({ error: `Describe the picture in 1 to ${MAX_DRAWING_PROMPT_CHARS} characters.` }, 400);
     if (!isShape(body?.shape)) return c.json({ error: 'Choose square, landscape or portrait.' }, 400);
     const shape = body.shape;
+    // Fast unless the card says otherwise; each tier is checked on its own (Hi-Res may be admins only).
+    if (body.tier !== undefined && !isTier(body.tier)) return c.json({ error: 'Choose Fast or Hi-Res.' }, 400);
+    const tier: Tier = body.tier ?? service.tiersFor(user)[0]!.id;
+    if (!service.mayUse(user, tier)) return c.json({ error: `${TIER_LABEL[tier]} is only for admins here.` }, 403);
     const messageId = body.messageId === undefined ? undefined : parseMessageId(body.messageId);
     if (body.messageId !== undefined && !messageId) return c.json({ error: 'Not found' }, 404);
     if (messageId && !getDrawing(db, user.id, messageId)) return c.json({ error: 'Not found' }, 404);
@@ -524,11 +642,11 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       const alive = setInterval(() => void send({ type: 'working' }), KEEPALIVE_MS);
       try {
         const image = await service.draw(
-          { prompt, width, height, seed },
+          { prompt, width, height, seed, tier },
           { onProgress: (p) => void send({ type: 'progress', ...p }), signal: stop.signal },
         );
-        if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed });
-        await send({ type: 'done', image, seed, width, height });
+        if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed, tier });
+        await send({ type: 'done', image, seed, width, height, tier });
       } catch (err) {
         await send({ type: 'error', error: err instanceof Error ? err.message : "Couldn't draw that." });
       } finally {

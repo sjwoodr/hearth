@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, type ActiveModel, type DrawingModels, type ModelInfo, type ModelPause } from './api.ts';
+import { TIER_LABEL, TIERS, type Tier } from '../../shared/drawing.ts';
+import { api, type ActiveModel, type DrawingTierChange, type DrawingTiers, type ModelInfo, type ModelPause } from './api.ts';
 
 const CAPABILITIES = ['vision', 'thinking', 'tools'] as const;
 const LABELS: Record<(typeof CAPABILITIES)[number], string> = { vision: 'photos', thinking: 'Think', tools: 'web search' };
@@ -32,19 +33,19 @@ export function ModelControls({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  // The drawing model (server/drawing.ts): absent when there's no image server, or nothing to choose between.
-  const [drawing, setDrawing] = useState<DrawingModels | null>(null);
+  // The card's tiers (server/drawing.ts): absent when there's no image server.
+  const [drawing, setDrawing] = useState<DrawingTiers | null>(null);
 
   useEffect(() => {
     api.models().then(setData, (err) => setError(err instanceof Error ? err.message : String(err)));
-    api.drawingModels().then(setDrawing, () => setDrawing(null));
+    api.drawingTiers().then(setDrawing, () => setDrawing(null));
   }, []);
 
-  async function chooseDrawing(id: string) {
+  async function changeTier(tier: Tier, change: NonNullable<DrawingTierChange[Tier]>) {
     setBusy(true);
     setError('');
     try {
-      setDrawing(await api.setDrawingModel(id));
+      setDrawing(await api.setDrawingTiers({ [tier]: change }));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -151,32 +152,46 @@ export function ModelControls({
           })}
         </ul>
       )}
-      {drawing && drawing.models.length > 1 && (
-        <section className="drawing-models" aria-labelledby="drawing-models-title">
-          <h4 id="drawing-models-title">Drawing</h4>
+      {drawing && (
+        <section className="drawing-tier-settings" aria-labelledby="drawing-tiers-title">
+          <h4 id="drawing-tiers-title">Drawing</h4>
           <p className="muted">
-            The model that draws pictures, for everyone, and who may draw follows it. Others see the change the next time they
-            open hearth. The first picture after a switch waits up to a minute while the model loads.
+            A picture's card offers Fast and Hi-Res. Choose each one's model and who may use it, for everyone. A model whose
+            licence asks for a review of what's drawn is for admins only, whatever this says. The first picture after the
+            server switches models waits up to a minute while it loads. Others see a change the next time they open hearth.
           </p>
-          <ul className="model-list">
-            {drawing.models.map((m, i) => {
-              const current = m.id === drawing.current;
-              return (
-                <li key={m.id} className={current ? 'current' : undefined}>
-                  <button type="button" disabled={busy || current} aria-current={current ? 'true' : undefined} onClick={() => chooseDrawing(m.id)}>
-                    <span className="model-name">
+          {TIERS.map((t) => {
+            const setting = drawing.tiers[t];
+            const model = drawing.catalog.find((m) => m.id === setting.model);
+            return (
+              <div className="voice-row tier-row" key={t}>
+                <label htmlFor={`tier-${t}`} className="voice-language">
+                  {TIER_LABEL[t]}
+                </label>
+                <select id={`tier-${t}`} value={setting.model ?? ''} disabled={busy} onChange={(e) => void changeTier(t, { model: e.target.value || null })}>
+                  {t === 'hires' && <option value="">Off</option>}
+                  {drawing.catalog.map((m) => (
+                    <option key={m.id} value={m.id}>
                       {m.label}
-                      {i === 0 && <span className="muted"> · default</span>}
-                      {current && <span className="muted"> · in use</span>}
-                    </span>
-                    <span className="model-meta">
-                      <span className="chip">{m.users === 'everyone' ? 'everyone can draw' : 'admins only'}</span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                      {m.review ? ' (needs review)' : ''}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label={`Who may use ${TIER_LABEL[t]}`}
+                  value={setting.users}
+                  disabled={busy || !model}
+                  onChange={(e) => void changeTier(t, { users: e.target.value as 'admins' | 'everyone' })}
+                >
+                  <option value="everyone">Everyone</option>
+                  <option value="admins">Admins only</option>
+                </select>
+                {model?.review && setting.users === 'everyone' && (
+                  <span className="small muted">{model.label} needs review, so only admins can use it while it's here.</span>
+                )}
+              </div>
+            );
+          })}
         </section>
       )}
     </div>

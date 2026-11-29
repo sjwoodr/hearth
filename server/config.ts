@@ -14,6 +14,8 @@ function env(name: string, fallback: string): string {
 const isOff = (value: string) => ['0', 'false', 'off', 'no'].includes(value.trim().toLowerCase());
 
 const numCtx = Number(env('HEARTH_NUM_CTX', '65536'));
+/** A tier's users setting: admins, everyone, or unset (the default). */
+const drawingUsers = (value: string): 'admins' | 'everyone' | undefined => (value === 'everyone' || value === 'admins' ? value : undefined);
 /** hearth's own drawing model: Kroma (a Krea 2 turbo fine-tune) and its files, as the server's model-files names them. */
 const KROMA_DRAWING = {
   recipe: 'krea2-turbo',
@@ -102,10 +104,12 @@ export const config = {
   // Drawing pictures (server/drawing.ts): stable-diffusion.cpp's sd-server, e.g. http://192.168.1.20:1234, on a
   // machine with a GPU, started with --model-dir. Empty: the model is never offered draw_picture. Every picture
   // names its recipe and files (ids from the server's /sdcpp/v1/model-files), so another client's model can't
-  // be left current under it. The configured model (default Kroma, Krea 2 turbo) is drawn by HEARTH_DRAWING_USERS
-  // (admins or everyone); any other comes with hearth's Kroma beside it, which an admin can switch to in Settings
-  // and only admins draw with (its licence asks for review). Steps and guidance are the recipe's own unless set.
-  // The API key: sd-server's --api-key-file, sent as a Bearer token.
+  // be left current under it. The catalog (HEARTH_DRAWING_CATALOG, JSON) lists the models; without it, the
+  // configured model (RECIPE/MODELS/STEPS/CFG_SCALE, default Kroma) and hearth's Kroma beside any other. The card
+  // offers two tiers: Fast (default the first model, for FAST_USERS, else USERS) and Hi-Res (default the second,
+  // admins only; "off" for none); an admin changes both in Settings. A model marked `review` (Kroma: its licence
+  // asks for review of what's drawn) is admins only whatever its tier allows. The API key: sd-server's
+  // --api-key-file, sent as a Bearer token.
   drawing: {
     url: env('HEARTH_DRAWING_URL', ''),
     users: env('HEARTH_DRAWING_USERS', 'admins') === 'everyone' ? ('everyone' as const) : ('admins' as const),
@@ -115,6 +119,9 @@ export const config = {
     cfgScale: Number(env('HEARTH_DRAWING_CFG_SCALE', '')) || undefined,
     apiKey: env('HEARTH_DRAWING_API_KEY', '') || undefined,
     kroma: KROMA_DRAWING,
+    catalog: env('HEARTH_DRAWING_CATALOG', ''),
+    fast: { model: env('HEARTH_DRAWING_FAST', '') || undefined, users: drawingUsers(env('HEARTH_DRAWING_FAST_USERS', '')) },
+    hires: { model: env('HEARTH_DRAWING_HIRES', '') || undefined, users: drawingUsers(env('HEARTH_DRAWING_HIRES_USERS', '')) },
   },
   memoryIdleMinutes: Number(env('HEARTH_MEMORY_IDLE_MINUTES', '5')),
   systemPromptPath: path.resolve(root, env('HEARTH_SYSTEM_PROMPT', './prompts/system.md')),

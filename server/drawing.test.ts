@@ -5,8 +5,9 @@ import {
   DRAWING_OFF,
   DRAWING_SHOWN,
   drawingFromCall,
+  defaultTiers,
+  drawingCatalog,
   drawingInTurn,
-  drawingModels,
   drawingService,
   getDrawing,
   parseDrawingModels,
@@ -507,9 +508,9 @@ describe('drawing it', () => {
     const seed = list[0]!.seed as number;
     expect(list[0]).toEqual({ type: 'start', seed, width: 768, height: 1024 });
     expect(list[1]).toEqual({ type: 'progress', stage: 'drawing', step: 1, steps: 8 });
-    expect(list[2]).toEqual({ type: 'done', image: PNG, seed, width: 768, height: 1024 });
+    expect(list[2]).toEqual({ type: 'done', image: PNG, seed, width: 768, height: 1024, tier: 'fast' });
     expect(ctx.server.submits()[0]!.body).toMatchObject({ prompt: edited, width: 768, height: 1024, seed, model: { recipe: 'krea2-turbo', models: KROMA } });
-    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toEqual({ prompt: edited, shape: 'portrait', state: 'drawn', seed });
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toEqual({ prompt: edited, shape: 'portrait', state: 'drawn', seed, tier: 'fast' });
     // The picture itself is stored nowhere.
     expect(JSON.stringify(ctx.db.prepare('SELECT * FROM messages').all())).not.toContain(PNG);
   });
@@ -599,73 +600,147 @@ describe('drawing it', () => {
   });
 });
 
-// ── the admin's choice of model ──
+// ── the catalog and the two tiers ──
 
 const KLEIN = { diffusion_model: 'diffusion_models/klein.gguf', llm: 'text_encoders/qwen3.gguf', vae: 'vae/flux2.safetensors' };
 const KLEIN_MODELS = 'diffusion_model=diffusion_models/klein.gguf,llm=text_encoders/qwen3.gguf,vae=vae/flux2.safetensors';
-/** klein configured for everyone, with hearth's Kroma beside it (as config.ts passes it). */
-const WITH_KLEIN: Partial<DrawingConfig> = { recipe: 'flux2-klein-4b', models: KLEIN_MODELS, users: 'everyone', kroma: { recipe: 'krea2-turbo', models: KROMA_MODELS } };
-/** A server that has both models. */
-const withBoth = (server: ReturnType<typeof fakeImageServer>) => {
+const SCHNELL = { diffusion_model: 'diffusion_models/flux1-schnell.gguf', vae: 'vae/ae.safetensors' };
+/** The owner's catalog: klein (open) and Kroma (needs review), plus schnell, an open model for "Hi-Res for everyone". */
+const CATALOG = JSON.stringify([
+  { id: 'klein', label: 'FLUX.2 klein 4B', recipe: 'flux2-klein-4b', models: KLEIN },
+  { id: 'kroma', recipe: 'krea2-turbo', models: KROMA, review: true },
+  { id: 'schnell', label: 'FLUX.1 schnell', recipe: 'flux1-schnell', models: SCHNELL, steps: 4 },
+]);
+/** Fast klein for everyone, Hi-Res Kroma for admins (the defaults: first and second, admins for Hi-Res). */
+const TIERED: Partial<DrawingConfig> = { catalog: CATALOG, fast: { users: 'everyone' } };
+/** A server that has every catalog model. */
+const withAll = (server: ReturnType<typeof fakeImageServer>) => {
   server.recipes.push('flux2-klein-4b');
-  server.files.push(...Object.values(KLEIN));
+  server.files.push(...Object.values(KLEIN), ...Object.values(SCHNELL));
   return server;
 };
-const stored = (db: DB) => db.prepare("SELECT value FROM settings WHERE key = 'drawing_model'").get() as { value: string } | undefined;
+const storedTiers = (db: DB) => db.prepare("SELECT value FROM settings WHERE key = 'drawing_tiers'").get() as { value: string } | undefined;
 const SQUARE = { prompt: 'A cat.', width: 64, height: 64, seed: 1 };
+const ids = (tiers: { id: string }[]) => tiers.map((t) => t.id);
 
-describe("an admin's choice of drawing model", () => {
-  it("offers the configured model first, then hearth's Kroma for admins only; Kroma configured is offered once, as configured", () => {
-    const both = drawingModels({ ...CONFIG, ...WITH_KLEIN });
-    expect(both.map((m) => [m.id, m.label, m.users])).toEqual([
-      ['flux2-klein-4b', 'FLUX.2 klein 4B', 'everyone'],
-      ['krea2-turbo', 'Kroma (Krea 2 turbo)', 'admins'],
+describe('the drawing catalog', () => {
+  it('reads HEARTH_DRAWING_CATALOG: files as a map or slot=file pairs, a label from the recipe when none is given, review only when said', () => {
+    const catalog = drawingCatalog({ ...CONFIG, catalog: CATALOG });
+    expect(catalog.map((m) => [m.id, m.label, m.recipe, m.review])).toEqual([
+      ['klein', 'FLUX.2 klein 4B', 'flux2-klein-4b', false],
+      ['kroma', 'Kroma (Krea 2 turbo)', 'krea2-turbo', true],
+      ['schnell', 'FLUX.1 schnell', 'flux1-schnell', false],
     ]);
-    expect(both.map((m) => m.models)).toEqual([KLEIN, KROMA]);
-    // The configured model keeps its own users, steps and guidance; Kroma beside it takes the recipe's.
-    const tuned = drawingModels({ ...CONFIG, ...WITH_KLEIN, steps: 6, cfgScale: 1.5 });
-    expect(tuned[0]).toMatchObject({ steps: 6, cfgScale: 1.5 });
-    expect(tuned[1]).not.toHaveProperty('steps');
-    expect(drawingModels({ ...CONFIG, users: 'everyone', kroma: WITH_KLEIN.kroma }).map((m) => [m.id, m.users])).toEqual([['krea2-turbo', 'everyone']]);
-    expect(drawingModels(CONFIG)).toHaveLength(1);
+    expect(catalog.map((m) => m.models)).toEqual([KLEIN, KROMA, SCHNELL]);
+    expect(catalog[2]).toMatchObject({ steps: 4 });
+    expect(drawingCatalog({ ...CONFIG, catalog: JSON.stringify([{ id: 'k', recipe: 'flux2-klein-4b', models: KLEIN_MODELS }]) })[0]!.models).toEqual(KLEIN);
   });
 
-  it('lets everyone draw with klein and only admins with Kroma, following each switch', () => {
-    const service = serviceOn(withBoth(fakeImageServer()), WITH_KLEIN);
-    expect(service.models().current.id).toBe('flux2-klein-4b');
+  it("without one, is the configured model as configured, and hearth's Kroma beside another, needing review", () => {
+    expect(drawingCatalog({ ...CONFIG, recipe: 'flux2-klein-4b', models: KLEIN_MODELS, kroma: { recipe: 'krea2-turbo', models: KROMA_MODELS } }).map((m) => [m.id, m.review])).toEqual([
+      ['flux2-klein-4b', false],
+      ['krea2-turbo', true],
+    ]);
+    expect(drawingCatalog({ ...CONFIG, kroma: { recipe: 'krea2-turbo', models: KROMA_MODELS } }).map((m) => [m.id, m.review])).toEqual([['krea2-turbo', false]]);
+  });
+
+  it('stops the start on a malformed catalog or a tier naming a model it lacks', () => {
+    expect(() => drawingCatalog({ ...CONFIG, catalog: '{nope' })).toThrow(/isn't JSON/);
+    expect(() => drawingCatalog({ ...CONFIG, catalog: '[]' })).toThrow(/list of models/);
+    expect(() => drawingCatalog({ ...CONFIG, catalog: JSON.stringify([{ id: 'a', recipe: 'r', models: KLEIN }, { id: 'a', recipe: 'r', models: KLEIN }]) })).toThrow(/a twice/);
+    expect(() => drawingCatalog({ ...CONFIG, catalog: JSON.stringify([{ id: 'a', recipe: 'r' }]) })).toThrow(/names no files/);
+    expect(() => drawingCatalog({ ...CONFIG, catalog: JSON.stringify([{ id: 'a b', recipe: 'r', models: KLEIN }]) })).toThrow(/id must be/);
+    const catalog = drawingCatalog({ ...CONFIG, catalog: CATALOG });
+    expect(() => defaultTiers({ ...CONFIG, hires: { model: 'nope' } }, catalog)).toThrow(/HEARTH_DRAWING_HIRES names nope/);
+  });
+
+  it('defaults Fast to the first model for the configured users, Hi-Res to the second for admins, or off', () => {
+    const catalog = drawingCatalog({ ...CONFIG, catalog: CATALOG });
+    expect(defaultTiers({ ...CONFIG, catalog: CATALOG }, catalog)).toEqual({ fast: { model: 'klein', users: 'admins' }, hires: { model: 'kroma', users: 'admins' } });
+    expect(defaultTiers({ ...CONFIG, fast: { model: 'schnell', users: 'everyone' }, hires: { model: 'off' } }, catalog)).toEqual({
+      fast: { model: 'schnell', users: 'everyone' },
+      hires: { model: null, users: 'admins' },
+    });
+    expect(defaultTiers(CONFIG, drawingCatalog(CONFIG)).hires.model).toBeNull();
+  });
+});
+
+describe('the two tiers', () => {
+  it('give everyone Fast and admins Hi-Res by default, Fast first', () => {
+    const service = serviceOn(withAll(fakeImageServer()), TIERED);
+    expect(service.tiersFor(user('user'))).toEqual([{ id: 'fast', model: 'FLUX.2 klein 4B' }]);
+    expect(service.tiersFor(user('admin'))).toEqual([
+      { id: 'fast', model: 'FLUX.2 klein 4B' },
+      { id: 'hires', model: 'Kroma (Krea 2 turbo)' },
+    ]);
+    expect(service.mayUse(user('user'), 'hires')).toBe(false);
     expect(service.allowed(user('user'))).toBe(true);
-    expect(service.choose('krea2-turbo', 'alice')).toBe(true);
+  });
+
+  it("keep a model that needs review to admins whatever the tier allows, and open a tier whose model doesn't", () => {
+    const service = serviceOn(withAll(fakeImageServer()), TIERED);
+    expect(service.setTiers({ hires: { users: 'everyone' } }, 'alice')).toBeUndefined();
+    expect(service.mayUse(user('user'), 'hires')).toBe(false); // Kroma: review
+    expect(service.setTiers({ hires: { model: 'schnell' } }, 'alice')).toBeUndefined();
+    expect(ids(service.tiersFor(user('user')))).toEqual(['fast', 'hires']);
+    // Kroma in Fast, open to everyone, still isn't anyone's but an admin's: a member can't draw at all.
+    service.setTiers({ fast: { model: 'kroma' }, hires: { model: null } }, 'alice');
     expect(service.allowed(user('user'))).toBe(false);
-    expect(service.allowed(user('admin'))).toBe(true);
-    expect(service.choose('flux2-klein-4b', 'alice')).toBe(true);
-    expect(service.allowed(user('user'))).toBe(true);
-    expect(service.choose('flux1-schnell', 'alice')).toBe(false);
-    expect(service.models().current.id).toBe('flux2-klein-4b');
+    expect(ids(service.tiersFor(user('admin')))).toEqual(['fast']);
   });
 
-  it('names the model in use, and only its own steps, on every picture', async () => {
-    const server = withBoth(fakeImageServer());
-    const service = serviceOn(server, { ...WITH_KLEIN, steps: 6 });
+  it("take an admin's changes field by field, refuse what isn't on offer, and keep only what changed", () => {
+    const db = openDb(':memory:');
+    const start = () => drawingService({ ...CONFIG, ...TIERED }, { fetcher: withAll(fakeImageServer()).fetcher, db })!;
+    const service = start();
+    expect(service.setTiers({ fast: { model: 'nope' } }, 'alice')).toMatch(/Fast needs one of the catalog's models/);
+    expect(service.setTiers({ fast: { model: null } }, 'alice')).toMatch(/Fast needs/);
+    expect(service.setTiers({ hires: { users: 'some' } }, 'alice')).toMatch(/admins or everyone/);
+    expect(service.setTiers(null, 'alice')).toMatch(/Say what/);
+    expect(storedTiers(db)).toBeUndefined();
+    expect(service.setTiers({ hires: { model: 'schnell' } }, 'alice')).toBeUndefined();
+    expect(JSON.parse(storedTiers(db)!.value)).toMatchObject({ hires: { model: 'schnell' }, by: 'alice' });
+    // After a restart: the change, and the defaults for everything else.
+    expect(start().tiers()).toEqual({ fast: { model: 'klein', users: 'everyone' }, hires: { model: 'schnell', users: 'admins' } });
+    // A stored model that's left the catalog falls back to the default.
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'drawing_tiers'").run(JSON.stringify({ fast: { model: 'gone' } }));
+    expect(start().tiers().fast.model).toBe('klein');
+  });
+
+  it("draw with the tier's model and its own steps, Fast unless said, and refuse a tier that's off", async () => {
+    const server = withAll(fakeImageServer());
+    const service = serviceOn(server, TIERED);
     await service.draw(SQUARE);
-    service.choose('krea2-turbo', 'alice');
-    await service.draw(SQUARE);
+    await service.draw({ ...SQUARE, tier: 'hires' });
+    service.setTiers({ hires: { model: 'schnell' } }, 'alice');
+    await service.draw({ ...SQUARE, tier: 'hires' });
     expect(server.submits().map((r) => [r.body!.model, r.body!.sample_params])).toEqual([
-      [{ recipe: 'flux2-klein-4b', models: KLEIN }, { sample_steps: 6 }],
+      [{ recipe: 'flux2-klein-4b', models: KLEIN }, undefined],
       [{ recipe: 'krea2-turbo', models: KROMA }, undefined],
+      [{ recipe: 'flux1-schnell', models: SCHNELL }, { sample_steps: 4 }],
     ]);
+    service.setTiers({ hires: { model: null } }, 'alice');
+    await expect(service.draw({ ...SQUARE, tier: 'hires' })).rejects.toThrow(/Hi-Res is switched off/);
   });
 
-  it('asks the server about the model in use, again right after a switch', async () => {
-    const server = fakeImageServer(); // Kroma's recipe and files, not klein's
-    const service = serviceOn(server, WITH_KLEIN);
-    expect(await service.available()).toBe(false);
-    service.choose('krea2-turbo', 'alice');
-    expect(await service.available()).toBe(true);
-    service.choose('flux2-klein-4b', 'alice');
-    expect(await service.available()).toBe(false);
+  it("ask the server about the user's first tier's model, again after a change", async () => {
+    const server = fakeImageServer(); // Kroma's recipe and files only
+    const service = serviceOn(server, TIERED);
+    expect(await service.available(user('user'))).toBe(false); // Fast: klein, missing
+    service.setTiers({ fast: { model: 'kroma' } }, 'alice');
+    expect(await service.available(user('admin'))).toBe(true);
   });
 
-  it("doesn't let a check that was asked before a switch answer for the new model", async () => {
+  it("ask about a member's own first tier when Fast isn't theirs", async () => {
+    // Fast on Kroma (needs review) and Hi-Res on schnell, both for everyone: a member's first tier is Hi-Res.
+    const server = fakeImageServer(); // Kroma's files; schnell's recipe, but not its VAE
+    const service = serviceOn(server, { catalog: CATALOG, fast: { model: 'kroma', users: 'everyone' }, hires: { model: 'schnell', users: 'everyone' } });
+    expect(ids(service.tiersFor(user('user')))).toEqual(['hires']);
+    expect(await service.available(user('user'))).toBe(false);
+    expect(await service.available(user('admin'))).toBe(true);
+  });
+
+  it("don't let a check asked before a change answer for the model after it", async () => {
     const server = fakeImageServer();
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
@@ -673,67 +748,68 @@ describe("an admin's choice of drawing model", () => {
       await held;
       return server.fetcher(input, init);
     }) as typeof fetch;
-    const service = drawingService({ ...CONFIG, ...WITH_KLEIN }, { fetcher: slow, pollMs: 2 })!;
-    const beforeSwitch = service.available(); // klein: missing on the server
-    service.choose('krea2-turbo', 'alice');
-    const afterSwitch = service.available(); // Kroma: there
+    const service = drawingService({ ...CONFIG, ...TIERED }, { fetcher: slow, pollMs: 2 })!;
+    const before = service.available(user('admin')); // klein: missing
+    service.setTiers({ fast: { model: 'kroma' } }, 'alice');
+    const after = service.available(user('admin')); // Kroma: there
     release();
-    expect(await beforeSwitch).toBe(false);
-    expect(await afterSwitch).toBe(true);
-    expect(await service.available()).toBe(true);
+    expect(await before).toBe(false);
+    expect(await after).toBe(true);
+    expect(await service.available(user('admin'))).toBe(true);
   });
 
-  it('keeps the choice in settings across a restart; the configured model clears it, and one no longer offered falls back', () => {
+  it('are seen and changed by admins only; a member draws Fast, is refused Hi-Res, and the tier is kept with the picture', async () => {
     const db = openDb(':memory:');
-    const server = withBoth(fakeImageServer());
-    const start = () => drawingService({ ...CONFIG, ...WITH_KLEIN }, { fetcher: server.fetcher, db })!;
-    start().choose('krea2-turbo', 'alice');
-    expect(JSON.parse(stored(db)!.value)).toMatchObject({ id: 'krea2-turbo', by: 'alice' });
-    const restarted = start();
-    expect(restarted.models().current.id).toBe('krea2-turbo');
-    restarted.choose('flux2-klein-4b', 'alice');
-    expect(stored(db)).toBeUndefined();
-    db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('drawing_model', ?, datetime('now'))").run(JSON.stringify({ id: 'gone', by: 'x', since: '' }));
-    expect(start().models().current.id).toBe('flux2-klein-4b');
-  });
-
-  it('is seen and switched by admins only, and who may draw follows it for everyone', async () => {
-    const db = openDb(':memory:');
-    const server = withBoth(fakeImageServer());
-    const ctx = setupApp({ db, drawing: drawingService({ ...CONFIG, ...WITH_KLEIN }, { fetcher: server.fetcher, pollMs: 2, db })! });
+    const server = withAll(fakeImageServer());
+    const ctx = setupApp({ db, drawing: drawingService({ ...CONFIG, ...TIERED }, { fetcher: server.fetcher, pollMs: 2, db })! });
     const alice = await signIn(ctx, 'alice');
     setRole(ctx.db, 'alice', 'admin');
     const bob = await signIn(ctx, 'bob');
-    const me = async (cookie: string) => (await (await call(ctx.app, cookie, 'GET', '/me')).json()) as { canDraw: boolean };
-    const chat = await newChat(ctx.app, bob);
+    const me = async (cookie: string) => (await (await call(ctx.app, cookie, 'GET', '/me')).json()) as { canDraw: boolean; drawTiers: { id: string }[] };
+    const draw = async (cookie: string, body: object) => call(ctx.app, cookie, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', ...body });
 
-    // klein: bob may draw, and is offered draw_picture.
-    expect((await me(bob)).canDraw).toBe(true);
-    await say(ctx.app, bob, chat, 'Hello');
-    expect((await events(await call(ctx.app, bob, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square' }))).at(-1)!.type).toBe('done');
+    expect(await me(bob)).toMatchObject({ canDraw: true, drawTiers: [{ id: 'fast', model: 'FLUX.2 klein 4B' }] });
+    expect(ids((await me(alice)).drawTiers)).toEqual(['fast', 'hires']);
 
-    // Only an admin sees or switches the model.
-    expect((await call(ctx.app, bob, 'GET', '/drawing/models')).status).toBe(403);
-    expect((await call(ctx.app, bob, 'PUT', '/drawing/model', { id: 'krea2-turbo' })).status).toBe(403);
-    expect(stored(db)).toBeUndefined();
-    expect(await (await call(ctx.app, alice, 'GET', '/drawing/models')).json()).toEqual({
-      models: [
-        { id: 'flux2-klein-4b', label: 'FLUX.2 klein 4B', users: 'everyone' },
-        { id: 'krea2-turbo', label: 'Kroma (Krea 2 turbo)', users: 'admins' },
+    // bob: Fast by default; Hi-Res refused, by its name; a tier that isn't one, a 400.
+    expect((await events(await draw(bob, {}))).at(-1)).toMatchObject({ type: 'done', tier: 'fast' });
+    const refused = await draw(bob, { tier: 'hires' });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'Hi-Res is only for admins here.' });
+    expect((await draw(bob, { tier: 'ultra' })).status).toBe(400);
+    // alice: Hi-Res, kept on the reply's card with its seed.
+    const { messageId } = await offered({ ...ctx, server, alice, bob });
+    expect((await events(await draw(alice, { tier: 'hires', messageId, seed: 7 }))).at(-1)).toMatchObject({ type: 'done', tier: 'hires' });
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toMatchObject({ state: 'drawn', seed: 7, tier: 'hires' });
+    expect(server.submits().map((r) => (r.body!.model as { recipe: string }).recipe)).toEqual(['flux2-klein-4b', 'krea2-turbo']);
+
+    // Only an admin sees or changes the tiers.
+    expect((await call(ctx.app, bob, 'GET', '/drawing/tiers')).status).toBe(403);
+    expect((await call(ctx.app, bob, 'PUT', '/drawing/tiers', { hires: { users: 'everyone', model: 'schnell' } })).status).toBe(403);
+    expect(storedTiers(db)).toBeUndefined();
+    expect(await (await call(ctx.app, alice, 'GET', '/drawing/tiers')).json()).toEqual({
+      catalog: [
+        { id: 'klein', label: 'FLUX.2 klein 4B', review: false },
+        { id: 'kroma', label: 'Kroma (Krea 2 turbo)', review: true },
+        { id: 'schnell', label: 'FLUX.1 schnell', review: false },
       ],
-      current: 'flux2-klein-4b',
+      tiers: { fast: { model: 'klein', users: 'everyone' }, hires: { model: 'kroma', users: 'admins' } },
     });
-    expect((await call(ctx.app, alice, 'PUT', '/drawing/model', { id: 'nope' })).status).toBe(400);
-    expect((await call(ctx.app, alice, 'PUT', '/drawing/model', {})).status).toBe(400);
-    const switched = await call(ctx.app, alice, 'PUT', '/drawing/model', { id: 'krea2-turbo' });
-    expect(((await switched.json()) as { current: string }).current).toBe('krea2-turbo');
+    expect((await call(ctx.app, alice, 'PUT', '/drawing/tiers', { fast: { model: 'nope' } })).status).toBe(400);
 
-    // Kroma: bob can't draw, isn't offered the tool, and his card's Draw is refused; alice still can.
-    expect((await me(bob)).canDraw).toBe(false);
-    await say(ctx.app, bob, chat, 'Hello again');
-    expect(ctx.model.drawingOffered).toEqual([true, false]);
-    expect((await call(ctx.app, bob, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square' })).status).toBe(403);
-    expect((await me(alice)).canDraw).toBe(true);
-    expect(server.submits().map((r) => (r.body!.model as { recipe: string }).recipe)).toEqual(['flux2-klein-4b']);
+    // Hi-Res opened to everyone: Kroma still needs review, so bob still can't; on schnell he can.
+    await call(ctx.app, alice, 'PUT', '/drawing/tiers', { hires: { users: 'everyone' } });
+    expect(ids((await me(bob)).drawTiers)).toEqual(['fast']);
+    expect((await draw(bob, { tier: 'hires' })).status).toBe(403);
+    const opened = await call(ctx.app, alice, 'PUT', '/drawing/tiers', { hires: { model: 'schnell' } });
+    expect(((await opened.json()) as { tiers: { hires: unknown } }).tiers.hires).toEqual({ model: 'schnell', users: 'everyone' });
+    expect(ids((await me(bob)).drawTiers)).toEqual(['fast', 'hires']);
+    expect((await events(await draw(bob, { tier: 'hires' }))).at(-1)).toMatchObject({ type: 'done', tier: 'hires' });
+
+    // Fast on Kroma for everyone: bob can still draw Hi-Res (schnell), and Fast is refused him.
+    await call(ctx.app, alice, 'PUT', '/drawing/tiers', { fast: { model: 'kroma' } });
+    expect(ids((await me(bob)).drawTiers)).toEqual(['hires']);
+    expect((await draw(bob, { tier: 'fast' })).status).toBe(403);
+    expect((await events(await draw(bob, {}))).at(-1)).toMatchObject({ type: 'done', tier: 'hires' });
   });
 });
