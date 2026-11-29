@@ -187,10 +187,17 @@ export type DrawProgress =
   | { stage: 'drawing'; step: number; steps: number }
   | { stage: 'finishing' };
 
+export type DrawJob = { prompt: string; width: number; height: number; seed: number; tier?: Tier };
+export type DrawEvents = {
+  onProgress?: (p: DrawProgress) => void;
+  /** Said once, when the backup server takes the picture (the main one is off): it'll take minutes. */
+  onBackup?: () => void;
+  signal?: AbortSignal;
+};
 export type DrawFn = (
   /** `tier`: whose model draws it (Fast unless said); the route has already checked the user may use it. */
-  job: { prompt: string; width: number; height: number; seed: number; tier?: Tier },
-  events?: { onProgress?: (p: DrawProgress) => void; signal?: AbortSignal },
+  job: DrawJob,
+  events?: DrawEvents,
 ) => Promise<string>;
 
 export type DrawingService = {
@@ -206,9 +213,9 @@ export type DrawingService = {
   tiers: () => Tiers;
   /** An admin's change to the tiers, for everyone; an error to show, or undefined once saved. */
   setTiers: (change: unknown, by: string) => string | undefined;
-  /** Whether the image server answers and has the recipe and every file of `user`'s first tier's model (or Fast's), checked at most every 30 seconds per model. */
+  /** Whether an image server (the main one, else the backup) answers and has the recipe and every file of `user`'s first tier's model (or Fast's), checked at most every 30 seconds per model and server. */
   available: (user?: SessionUser) => Promise<boolean>;
-  /** Draws one picture; the PNG, base64. An abort cancels the job on the server. */
+  /** Draws one picture, on the main server unless only the backup can take it; the PNG, base64. An abort cancels the job on the server. */
   draw: DrawFn;
 };
 
@@ -220,6 +227,8 @@ const POLL_MS = 500;
 const POLL_FAILURES = 6;
 /** A first picture loads the model (~60 s on the measured laptop), a switch as long again, and a queue more. */
 const DRAW_TIMEOUT_MS = 6 * 60_000;
+/** The backup is slower: on the mini PC's integrated GPU Kroma takes ~22 s a step, ~3 minutes a 1024x768 picture once loaded. */
+const BACKUP_DRAW_TIMEOUT_MS = 15 * 60_000;
 
 export type DrawingConfig = {
   url: string;
@@ -232,6 +241,8 @@ export type DrawingConfig = {
   cfgScale?: number;
   /** Sent as Authorization: Bearer, when sd-server was started with --api-key-file. */
   apiKey?: string;
+  /** A second sd-server, for when the first can't be reached (HEARTH_DRAWING_FALLBACK_URL, _API_KEY; the key defaults to apiKey). */
+  fallback?: { url: string; apiKey?: string };
   /** hearth's own Kroma (config.ts), in the catalog beside a configured model that isn't it. Absent: only the configured one. */
   kroma?: { recipe: string; models: string };
   /** HEARTH_DRAWING_CATALOG: a JSON list of models (id, label, recipe, models, review, steps, cfgScale). Empty: the configured model above, and hearth's Kroma. */
@@ -395,38 +406,26 @@ const sleep = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true });
   });
 
-/**
- * The image server at `config.url`, or undefined when there's none. Throws on a malformed catalog or tier default.
- * With `db` an admin's tiers are kept in `settings`; without, in memory.
- */
-export function drawingService(
-  config: DrawingConfig,
-  { fetcher = fetch, now = Date.now, pollMs = POLL_MS, db }: { fetcher?: typeof fetch; now?: () => number; pollMs?: number; db?: DB } = {},
-): DrawingService | undefined {
-  if (!config.url) return undefined;
-  const base = config.url.replace(/\/+$/, '');
-  const catalog = drawingCatalog(config);
-  const defaults = defaultTiers(config, catalog);
-  const store = tierStore(db);
-  const byId = (id: string | null | undefined) => (id ? catalog.find((m) => m.id === id) : undefined);
-  // An admin's setting over the default, field by field; a stored model no longer in the catalog is ignored.
-  const tiers = (): Tiers => {
-    const stored = store.get();
-    const one = (t: Tier): TierSetting => {
-      const s = stored[t] ?? {};
-      const model = s.model === null && t === 'hires' ? null : byId(s.model) ? s.model! : defaults[t].model;
-      return { model, users: isUsers(s.users) ? s.users : defaults[t].users };
-    };
-    return { fast: one('fast'), hires: one('hires') };
-  };
-  const modelOf = (t: Tier) => byId(tiers()[t].model);
-  const mayUse = (user: SessionUser, t: Tier) => {
-    const setting = tiers()[t];
-    const model = byId(setting.model);
-    return !!model && (user.role === 'admin' || (setting.users === 'everyone' && !model.review));
-  };
-  const tiersFor = (user: SessionUser): DrawTier[] => TIERS.filter((t) => mayUse(user, t)).map((t) => ({ id: t, model: modelOf(t)!.label }));
-  const headers: Record<string, string> = config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {};
+/** The picture couldn't be handed to the server at all (switched off, unreachable), so another server may take it. */
+class Unreachable extends Error {}
+
+type ImageHost = {
+  backup: boolean;
+  /** Whether it answers and has `m`'s recipe and every file, asked at most every 30 seconds per model. */
+  available: (m: DrawingModel) => Promise<boolean>;
+  /** Draws with `m`; throws Unreachable when the picture couldn't be submitted. */
+  draw: (m: DrawingModel, job: DrawJob, events: DrawEvents) => Promise<string>;
+};
+
+/** One sd-server: its key, what it has, and its job API. The backup gets longer for a picture, and its own log lines. */
+function imageHost(
+  url: string,
+  apiKey: string | undefined,
+  backup: boolean,
+  { fetcher, now, pollMs }: { fetcher: typeof fetch; now: () => number; pollMs: number },
+): ImageHost {
+  const base = url.replace(/\/+$/, '');
+  const headers: Record<string, string> = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
   const call = (path: string, init: RequestInit = {}, timeout = REQUEST_TIMEOUT_MS) =>
     fetcher(`${base}${path}`, { ...init, headers: { ...headers, ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(timeout) });
 
@@ -436,13 +435,14 @@ export function drawingService(
   // Said once each time it changes, so a wrong key or a missing file shows up in the log without repeating.
   let lastProblem: string | undefined;
   const report = (problem: string | undefined) => {
-    if (problem !== lastProblem && problem) console.error(`drawing: the image server can't draw: ${problem}`);
+    if (problem !== lastProblem && problem) console.error(`drawing: the ${backup ? 'backup ' : ''}image server can't draw: ${problem}`);
     lastProblem = problem;
   };
   const check = async (m: DrawingModel): Promise<boolean> => {
     try {
       const [recipes, files] = await Promise.all([call('/sdcpp/v1/recipes', {}, CHECK_TIMEOUT_MS), call('/sdcpp/v1/model-files', {}, CHECK_TIMEOUT_MS)]);
-      if (recipes.status === 401 || files.status === 401) return report("it refused hearth's key (HEARTH_DRAWING_API_KEY)"), false;
+      if (recipes.status === 401 || files.status === 401)
+        return report(`it refused hearth's key (${backup ? 'HEARTH_DRAWING_FALLBACK_API_KEY' : 'HEARTH_DRAWING_API_KEY'})`), false;
       if (!recipes.ok || !files.ok) return report(`it answered ${recipes.ok ? files.status : recipes.status}`), false;
       const listed = ((await recipes.json()) as { recipes?: { id?: string }[] }).recipes ?? [];
       const present = new Set((((await files.json()) as { files?: { id?: string }[] }).files ?? []).map((f) => f.id));
@@ -457,43 +457,17 @@ export function drawingService(
     }
   };
   const cancel = (id: string) => void call(`/sdcpp/v1/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => undefined);
-  const gone = (model: string) => {
+  const gone = (model: string, unsent = false) => {
     known = { up: false, at: now(), model };
-    return new Error("The computer that draws pictures isn't answering. It may be switched off.");
+    const message = backup
+      ? "The backup computer that draws pictures isn't answering. It may be switched off."
+      : "The computer that draws pictures isn't answering. It may be switched off.";
+    return unsent ? new Unreachable(message) : new Error(message);
   };
 
   return {
-    allowed: (user) => TIERS.some((t) => mayUse(user, t)),
-    tiersFor,
-    mayUse,
-    catalog,
-    tiers,
-    setTiers(change, by) {
-      const c = change as { [T in Tier]?: { model?: unknown; users?: unknown } } | null;
-      if (!c || typeof c !== 'object') return 'Say what to change.';
-      const next: StoredTiers = { ...store.get() };
-      for (const t of TIERS) {
-        const asked = c[t];
-        if (asked === undefined) continue;
-        if (!asked || typeof asked !== 'object') return `Say what to change for ${TIER_LABEL[t]}.`;
-        const kept: Partial<TierSetting> = { ...next[t] };
-        if ('model' in asked) {
-          if (asked.model === null && t === 'hires') kept.model = null;
-          else if (typeof asked.model === 'string' && byId(asked.model)) kept.model = asked.model;
-          else return `${TIER_LABEL[t]} needs one of the catalog's models${t === 'hires' ? ', or none' : ''}.`;
-        }
-        if ('users' in asked) {
-          if (!isUsers(asked.users)) return 'Who may use it: admins or everyone.';
-          kept.users = asked.users;
-        }
-        next[t] = kept;
-      }
-      store.set({ ...next, by, since: new Date(now()).toISOString() });
-      return undefined;
-    },
-    async available(user) {
-      const first = user ? tiersFor(user)[0]?.id : undefined;
-      const m = modelOf(first ?? 'fast') ?? catalog[0]!;
+    backup,
+    async available(m) {
       if (known && known.model === m.id && now() - known.at < CHECK_EVERY_MS) return known.up;
       if (checking?.model !== m.id) {
         // Kept per model, so an answer for one tier's model never stands in for another's.
@@ -506,9 +480,7 @@ export function drawingService(
       }
       return checking.run;
     },
-    async draw(job, events = {}) {
-      const m = modelOf(job.tier ?? 'fast');
-      if (!m) throw new Error(`${TIER_LABEL[job.tier ?? 'fast']} is switched off.`);
+    async draw(m, job, events) {
       const sample = {
         ...(m.steps ? { sample_steps: m.steps } : {}),
         ...(m.cfgScale ? { guidance: { txt_cfg: m.cfgScale } } : {}),
@@ -530,7 +502,7 @@ export function drawingService(
           }),
         });
       } catch {
-        throw gone(m.id);
+        throw gone(m.id, true);
       }
       if (submitted.status !== 202 && !submitted.ok) {
         const why = (await submitted.json().catch(() => ({}))) as { code?: string; error?: string };
@@ -542,7 +514,7 @@ export function drawingService(
       const { id } = (await submitted.json()) as { id?: string };
       if (!id) throw new Error('The image server gave no job for the picture.');
       known = { up: true, at: now(), model: m.id };
-      const deadline = now() + DRAW_TIMEOUT_MS;
+      const deadline = now() + (backup ? BACKUP_DRAW_TIMEOUT_MS : DRAW_TIMEOUT_MS);
       let said = '';
       let failures = 0;
       for (;;) {
@@ -584,6 +556,93 @@ export function drawingService(
   };
 }
 
+/**
+ * The image server at `config.url` (and the backup at `config.fallback`, if set), or undefined when there's none.
+ * Throws on a malformed catalog or tier default. With `db` an admin's tiers are kept in `settings`; without, in memory.
+ */
+export function drawingService(
+  config: DrawingConfig,
+  { fetcher = fetch, now = Date.now, pollMs = POLL_MS, db }: { fetcher?: typeof fetch; now?: () => number; pollMs?: number; db?: DB } = {},
+): DrawingService | undefined {
+  if (!config.url) return undefined;
+  const catalog = drawingCatalog(config);
+  const defaults = defaultTiers(config, catalog);
+  const store = tierStore(db);
+  const byId = (id: string | null | undefined) => (id ? catalog.find((m) => m.id === id) : undefined);
+  // An admin's setting over the default, field by field; a stored model no longer in the catalog is ignored.
+  const tiers = (): Tiers => {
+    const stored = store.get();
+    const one = (t: Tier): TierSetting => {
+      const s = stored[t] ?? {};
+      const model = s.model === null && t === 'hires' ? null : byId(s.model) ? s.model! : defaults[t].model;
+      return { model, users: isUsers(s.users) ? s.users : defaults[t].users };
+    };
+    return { fast: one('fast'), hires: one('hires') };
+  };
+  const modelOf = (t: Tier) => byId(tiers()[t].model);
+  const mayUse = (user: SessionUser, t: Tier) => {
+    const setting = tiers()[t];
+    const model = byId(setting.model);
+    return !!model && (user.role === 'admin' || (setting.users === 'everyone' && !model.review));
+  };
+  const tiersFor = (user: SessionUser): DrawTier[] => TIERS.filter((t) => mayUse(user, t)).map((t) => ({ id: t, model: modelOf(t)!.label }));
+  const io = { fetcher, now, pollMs };
+  const main = imageHost(config.url, config.apiKey, false, io);
+  const backup = config.fallback?.url ? imageHost(config.fallback.url, config.fallback.apiKey ?? config.apiKey, true, io) : undefined;
+  // The backup is asked only when the main server can't draw `m`: a laptop that's on costs no extra requests.
+  const canDraw = async (m: DrawingModel) => (await main.available(m)) || (backup ? await backup.available(m) : false);
+
+  return {
+    allowed: (user) => TIERS.some((t) => mayUse(user, t)),
+    tiersFor,
+    mayUse,
+    catalog,
+    tiers,
+    setTiers(change, by) {
+      const c = change as { [T in Tier]?: { model?: unknown; users?: unknown } } | null;
+      if (!c || typeof c !== 'object') return 'Say what to change.';
+      const next: StoredTiers = { ...store.get() };
+      for (const t of TIERS) {
+        const asked = c[t];
+        if (asked === undefined) continue;
+        if (!asked || typeof asked !== 'object') return `Say what to change for ${TIER_LABEL[t]}.`;
+        const kept: Partial<TierSetting> = { ...next[t] };
+        if ('model' in asked) {
+          if (asked.model === null && t === 'hires') kept.model = null;
+          else if (typeof asked.model === 'string' && byId(asked.model)) kept.model = asked.model;
+          else return `${TIER_LABEL[t]} needs one of the catalog's models${t === 'hires' ? ', or none' : ''}.`;
+        }
+        if ('users' in asked) {
+          if (!isUsers(asked.users)) return 'Who may use it: admins or everyone.';
+          kept.users = asked.users;
+        }
+        next[t] = kept;
+      }
+      store.set({ ...next, by, since: new Date(now()).toISOString() });
+      return undefined;
+    },
+    async available(user) {
+      const first = user ? tiersFor(user)[0]?.id : undefined;
+      return canDraw(modelOf(first ?? 'fast') ?? catalog[0]!);
+    },
+    async draw(job, events = {}) {
+      const m = modelOf(job.tier ?? 'fast');
+      if (!m) throw new Error(`${TIER_LABEL[job.tier ?? 'fast']} is switched off.`);
+      // The main server, unless it can't draw this model and the backup can. One that turns out to be switched off
+      // when the picture is handed over passes it to the backup; a picture that fails later on the way fails.
+      const host = !backup || (await main.available(m)) || !(await backup.available(m)) ? main : backup;
+      if (host.backup) events.onBackup?.();
+      try {
+        return await host.draw(m, job, events);
+      } catch (err) {
+        if (!(err instanceof Unreachable) || host.backup || !backup || !(await backup.available(m))) throw err;
+        events.onBackup?.();
+        return backup.draw(m, job, events);
+      }
+    },
+  };
+}
+
 // ── routes ──
 
 const parseMessageId = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined);
@@ -606,8 +665,8 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     return problem ? c.json({ error: problem }, 400) : c.json(tiersView());
   });
 
-  // Draws one picture, as NDJSON: start (the seed and size), progress (queued, loading, preparing, drawing step n
-  // of m, finishing), then done (the PNG, base64) or error. With a messageId the card's outcome and seed are
+  // Draws one picture, as NDJSON: start (the seed and size), backup (once, if the backup server takes it), progress
+  // (queued, loading, preparing, drawing step n of m, finishing), then done (the PNG, base64) or error. With a messageId the card's outcome and seed are
   // saved on that reply; never the picture. A closed connection (the card's Stop) cancels the job.
   api.post('/drawing', async (c) => {
     const refused = refuse(c);
@@ -643,7 +702,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       try {
         const image = await service.draw(
           { prompt, width, height, seed, tier },
-          { onProgress: (p) => void send({ type: 'progress', ...p }), signal: stop.signal },
+          { onProgress: (p) => void send({ type: 'progress', ...p }), onBackup: () => void send({ type: 'backup' }), signal: stop.signal },
         );
         if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed, tier });
         await send({ type: 'done', image, seed, width, height, tier });

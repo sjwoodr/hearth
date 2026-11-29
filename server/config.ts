@@ -109,7 +109,8 @@ export const config = {
   // offers two tiers: Fast (default the first model, for FAST_USERS, else USERS) and Hi-Res (default the second,
   // admins only; "off" for none); an admin changes both in Settings. A model marked `review` (Kroma: its licence
   // asks for review of what's drawn) is admins only whatever its tier allows. The API key: sd-server's
-  // --api-key-file, sent as a Bearer token.
+  // --api-key-file, sent as a Bearer token. FALLBACK_URL: a second sd-server (slower, e.g. an integrated GPU) that
+  // draws when the first is off or lacks the model; its key is FALLBACK_API_KEY, else the same key.
   drawing: {
     url: env('HEARTH_DRAWING_URL', ''),
     users: env('HEARTH_DRAWING_USERS', 'admins') === 'everyone' ? ('everyone' as const) : ('admins' as const),
@@ -118,6 +119,9 @@ export const config = {
     steps: Number(env('HEARTH_DRAWING_STEPS', '')) || undefined,
     cfgScale: Number(env('HEARTH_DRAWING_CFG_SCALE', '')) || undefined,
     apiKey: env('HEARTH_DRAWING_API_KEY', '') || undefined,
+    fallback: env('HEARTH_DRAWING_FALLBACK_URL', '')
+      ? { url: env('HEARTH_DRAWING_FALLBACK_URL', ''), apiKey: env('HEARTH_DRAWING_FALLBACK_API_KEY', '') || undefined }
+      : undefined,
     kroma: KROMA_DRAWING,
     catalog: env('HEARTH_DRAWING_CATALOG', ''),
     fast: { model: env('HEARTH_DRAWING_FAST', '') || undefined, users: drawingUsers(env('HEARTH_DRAWING_FAST_USERS', '')) },

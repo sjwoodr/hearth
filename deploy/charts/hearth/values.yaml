@@ -121,6 +121,13 @@ drawing:
   apiKeySecret:
     name: ""
     key: api-key
+  # A second sd-server, slower (e.g. an integrated GPU), that draws when the first is off or lacks the model; the
+  # catalog is the same. Its key: its own Secret, else the one above.
+  fallback:
+    url: ""
+    apiKeySecret:
+      name: ""
+      key: api-key
 
 # Web search through SearXNG, e.g. http://searxng.searxng.svc:8080; "off" disables the tool.
 searxngUrl: "off"

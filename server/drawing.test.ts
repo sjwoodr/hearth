@@ -349,6 +349,162 @@ describe('the image server', () => {
   });
 });
 
+/** The main image server and a backup, each a fake, behind one fetch that sends each request to its host. */
+function twoServers() {
+  const main = fakeImageServer();
+  const backup = fakeImageServer();
+  const fetcher = ((input: string | URL | globalThis.Request, init?: RequestInit) =>
+    (new URL(String(input)).host === 'backup.test:1234' ? backup : main).fetcher(input, init)) as typeof fetch;
+  return { main, backup, fetcher };
+}
+const BACKUP = { url: 'http://backup.test:1234/' };
+const withBackup = (s: ReturnType<typeof twoServers>, config: Partial<DrawingConfig> = {}, now?: () => number) =>
+  drawingService({ ...CONFIG, fallback: BACKUP, ...config }, { fetcher: s.fetcher, pollMs: 2, ...(now ? { now } : {}) })!;
+const JOB = { prompt: 'x', width: 8, height: 8, seed: 1 };
+
+describe('the backup image server', () => {
+  it('stays unasked while the main server can draw', async () => {
+    const s = twoServers();
+    const service = withBackup(s);
+    const onBackup = vi.fn();
+    expect(await service.available()).toBe(true);
+    expect(await service.draw(JOB, { onBackup })).toBe(PNG);
+    expect(s.main.submits()).toHaveLength(1);
+    expect(s.backup.requests).toEqual([]);
+    expect(onBackup).not.toHaveBeenCalled();
+  });
+
+  it('draws when the main server is off, saying so once, and is asked again only after 30 seconds', async () => {
+    const s = twoServers();
+    let now = 1_000_000;
+    const service = withBackup(s, {}, () => now);
+    s.main.down = true;
+    const onBackup = vi.fn();
+    expect(await service.available()).toBe(true);
+    expect(await service.draw(JOB, { onBackup })).toBe(PNG);
+    expect(onBackup).toHaveBeenCalledTimes(1);
+    expect(s.main.submits()).toHaveLength(0);
+    expect(s.backup.submits()).toHaveLength(1);
+    expect(s.backup.submits()[0]!.body).toMatchObject({ prompt: 'x', seed: 1, model: { recipe: 'krea2-turbo', models: KROMA } });
+    // Back on: the next picture goes to it, once the main server's answer is 30 seconds old.
+    s.main.down = false;
+    expect(await service.draw(JOB)).toBe(PNG);
+    expect(s.backup.submits()).toHaveLength(2);
+    now += 31_000;
+    expect(await service.draw(JOB, { onBackup })).toBe(PNG);
+    expect(s.main.submits()).toHaveLength(1);
+    expect(onBackup).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes a picture the main server turns out to be off for, though it answered a moment ago', async () => {
+    const s = twoServers();
+    const service = withBackup(s);
+    expect(await service.available()).toBe(true);
+    s.main.down = true;
+    const onBackup = vi.fn();
+    expect(await service.draw(JOB, { onBackup })).toBe(PNG);
+    expect(s.main.submits()).toHaveLength(1); // tried, unreachable
+    expect(s.backup.submits()).toHaveLength(1);
+    expect(onBackup).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't take over a picture that failed on the main server after it was handed over", async () => {
+    const s = twoServers();
+    s.main.script = [{ status: 'failed', error: { message: 'out of memory' } }];
+    await expect(withBackup(s).draw(JOB)).rejects.toThrow("The image server couldn't draw it: out of memory.");
+    s.main.script = DONE;
+    s.main.pollBlips = 6; // POLL_FAILURES in a row: given up as switched off
+    await expect(withBackup(s).draw(JOB)).rejects.toThrow("The computer that draws pictures isn't answering. It may be switched off.");
+    expect(s.backup.submits()).toEqual([]);
+  });
+
+  it('draws a model the main server lacks, and is off when neither has it', async () => {
+    const s = twoServers();
+    let now = 1_000_000;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const service = withBackup(s, {}, () => now);
+      s.main.files = s.main.files.filter((f) => f !== KROMA.vae);
+      expect(await service.available()).toBe(true);
+      expect(await service.draw(JOB)).toBe(PNG);
+      expect(s.backup.submits()).toHaveLength(1);
+      s.backup.files = s.backup.files.filter((f) => f !== KROMA.vae);
+      now += 31_000;
+      expect(await service.available()).toBe(false);
+      expect(errors.mock.calls.map((c) => c[0])).toEqual([
+        `drawing: the image server can't draw: it has no file ${KROMA.vae}`,
+        `drawing: the backup image server can't draw: it has no file ${KROMA.vae}`,
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('says the backup stopped answering when it goes off mid-picture', async () => {
+    const s = twoServers();
+    s.main.down = true;
+    s.backup.pollBlips = 6; // POLL_FAILURES in a row: given up as switched off
+    await expect(withBackup(s).draw(JOB)).rejects.toThrow("The backup computer that draws pictures isn't answering. It may be switched off.");
+  });
+
+  it('says the main server is off when both are', async () => {
+    const s = twoServers();
+    s.main.down = true;
+    s.backup.down = true;
+    const service = withBackup(s);
+    expect(await service.available()).toBe(false);
+    await expect(service.draw(JOB)).rejects.toThrow("The computer that draws pictures isn't answering. It may be switched off.");
+    expect(s.backup.submits()).toEqual([]);
+  });
+
+  it('sends the backup its own key, or the main one when it has none, and logs a refused one as its own', async () => {
+    const s = twoServers();
+    s.main.down = true;
+    s.backup.key = 'sh4red';
+    expect(await withBackup(s, { apiKey: 'sh4red' }).draw(JOB)).toBe(PNG);
+    expect(s.backup.submits().at(-1)!.auth).toBe('Bearer sh4red');
+    s.backup.key = 'b4ckup';
+    expect(await withBackup(s, { apiKey: 'sh4red', fallback: { ...BACKUP, apiKey: 'b4ckup' } }).draw(JOB)).toBe(PNG);
+    expect(s.backup.submits().at(-1)!.auth).toBe('Bearer b4ckup');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await withBackup(s, { apiKey: 'sh4red' }).available()).toBe(false);
+      expect(errors.mock.calls.map((c) => c[0])).toEqual(["drawing: the backup image server can't draw: it refused hearth's key (HEARTH_DRAWING_FALLBACK_API_KEY)"]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("gives a picture there 15 minutes, against the main server's 6", async () => {
+    const steps: JobState[] = [sampling(1), sampling(2), sampling(3), sampling(4)];
+    const run = async (backup: boolean) => {
+      const s = twoServers();
+      s.main.down = backup;
+      (backup ? s.backup : s.main).script = steps;
+      let now = 0;
+      let seen = 0;
+      const drawing = withBackup(s, {}, () => now).draw(JOB, { onProgress: () => ((now += 7 * 60_000), seen++) });
+      await expect(drawing).rejects.toThrow('The picture took too long, so it was cancelled.');
+      expect((backup ? s.backup : s.main).cancels).toEqual(['job_1']);
+      return seen;
+    };
+    expect(await run(false)).toBe(1); // 7 minutes in: past 6
+    expect(await run(true)).toBe(3); // 7 and 14 minutes go on; 21 is past 15
+  });
+
+  it('streams a backup event when it draws, before the picture, and none when the main server does', async () => {
+    const s = twoServers();
+    const ctx = setupApp({ drawing: withBackup(s) });
+    const alice = await signIn(ctx, 'alice');
+    setRole(ctx.db, 'alice', 'admin');
+    const types = async () =>
+      (await events(await call(ctx.app, alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square' }))).map((e) => e.type).filter((t) => t !== 'progress');
+    expect(await types()).toEqual(['start', 'done']);
+    s.main.down = true;
+    expect(await types()).toEqual(['start', 'backup', 'done']);
+  });
+});
+
 describe('a reply that offers a picture', () => {
   it('shows the card, tells the model, saves the offer on the reply and lets the reply carry on', async () => {
     const ctx = await setup();

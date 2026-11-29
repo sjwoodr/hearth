@@ -7,6 +7,7 @@ port=1234
 sd=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 log=$sd/out/sd-server.log
 state=$(systemctl --user is-active sd-cpp 2>/dev/null)
+boot=$([ "$(systemctl --user is-enabled sd-cpp 2>/dev/null)" = enabled ] && echo 'yes' || echo 'no (start-sd-cpp.sh --at-boot)')
 pid=$(ss -ltnpH "sport = :$port" | grep -o 'pid=[0-9]*' | head -n 1 | cut -d= -f2)
 comm=$([ -n "$pid" ] && cat "/proc/$pid/comm" 2>/dev/null)
 
@@ -21,6 +22,7 @@ if [ "$comm" != sd-server ]; then
   elif ss -ltnH "sport = :$port" | grep . >/dev/null; then echo "sd-cpp: NOT RUNNING (port $port belongs to another user's process)"
   else echo 'sd-cpp: NOT RUNNING'; fi
   echo "  service: ${state:-unknown}. Start it with ./start-sd-cpp.sh"
+  echo "  at boot: $boot"
   [ "$state" = failed ] && echo "  it failed: ./logs-sd-cpp.sh --no-follow shows why"
   exit 3
 fi
@@ -29,6 +31,7 @@ main=$(systemctl --user show -p MainPID --value sd-cpp 2>/dev/null)
 how=$([ "$main" = "$pid" ] && echo 'the sd-cpp service' || echo 'by hand, not the service')
 echo "sd-cpp: RUNNING (pid $pid, started $how, up $(ago "$(ps -o etimes= -p "$pid" | tr -d ' ')"), nice $(ps -o ni= -p "$pid" | tr -d ' '))"
 echo "  listening: $(ss -ltnH "sport = :$port" | awk '{ print $4; exit }')"
+echo "  at boot:   $boot"
 awk '/^VmRSS:/ { printf "  memory:    %.1f GB of RAM in the process\n", $2 / 1048576 }' "/proc/$pid/status"
 
 # The GPU, from the kernel's per-process DRM stats in /proc/<pid>/fdinfo (amdgpu, Intel, and other open drivers):

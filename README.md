@@ -404,6 +404,15 @@ sd.cpp versions tested, to go back to if pictures start to differ. Set:
 | `HEARTH_DRAWING_RECIPE`, `HEARTH_DRAWING_MODELS` | Without a catalog, one model: the recipe and its files as `slot=file id` pairs, with hearth's Kroma beside it as Hi-Res (needing review). Default: Kroma, `krea2-turbo` with `diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors`. |
 | `HEARTH_DRAWING_STEPS`, `HEARTH_DRAWING_CFG_SCALE` | That model's steps and guidance, over the recipe's own. Empty: the recipe's (Kroma turbo: 8 and 1). |
 | `HEARTH_DRAWING_API_KEY` | The key, when `sd-server` runs with `--api-key-file` (it then refuses anyone without one). Sent as `Authorization: Bearer`. |
+| `HEARTH_DRAWING_FALLBACK_URL`, `HEARTH_DRAWING_FALLBACK_API_KEY` | A backup `sd-server`, slower, that draws when the first is off or lacks the model (same catalog). Its key defaults to `HEARTH_DRAWING_API_KEY`. Empty: no backup. |
+
+**A backup server.** The owner's main image server is a laptop that's often off; the backup is the mini PC itself,
+on its integrated GPU (Kroma ~3 minutes a picture there against ~30 s on the laptop). Each picture goes to the main
+server when it answers (checked at most every 30 s) and has the model; otherwise to the backup, and a laptop found
+switched off just as the picture is handed over passes it on too. The card then says the backup is drawing it and
+that it takes minutes, and the caption says where it was drawn. A picture that fails once it's under way isn't
+moved. The backup is asked nothing while the main server is up, and gets 15 minutes for a picture instead of 6. The
+same seed draws nearly the same picture on either (same model and sd.cpp version, CUDA on one, Vulkan on the other).
 
 **Fast and Hi-Res.** The card offers two tiers, and remembers the one you picked last in this browser. An admin
 sets each tier's model (from the catalog) and who may use it (everyone, or admins only) in Settings, under For
@@ -414,7 +423,8 @@ drawing keeps its tier with its seed, so Draw it again uses the same model (a se
 the same model). The server holds one model at a time: the first picture after a switch between tiers waits
 for it to load (up to a minute). Pages already open learn of an admin's change the next time they're opened.
 
-The chart's `drawing` values set these (the key from a Secret, `drawing.apiKeySecret`). hearth checks the
+The chart's `drawing` values set these (the key from a Secret, `drawing.apiKeySecret`; the backup's under
+`drawing.fallback`). hearth checks the
 server (at most every 30 s) when the model offers a picture: when it's off, or lacks the recipe or a file, or
 refuses the key, no card is shown and the model says it can't draw right now (a missing file or a refused
 key is also said once in the log). The server draws one picture at a time; others wait, and the card says so.

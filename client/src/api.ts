@@ -237,6 +237,8 @@ export type DrawProgress =
 /** One picture being drawn (api.draw): its seed and size, how it's getting on, then the PNG (base64) or why not. */
 export type DrawEvent =
   | { type: 'start'; seed: number; width: number; height: number }
+  // The main image server is off, so the slower backup is drawing it.
+  | { type: 'backup' }
   | ({ type: 'progress' } & DrawProgress)
   | { type: 'working' }
   | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier }

@@ -30,8 +30,11 @@ card offers two tiers, `drawing.fast` and `drawing.hires`, each `{model: <catalo
 (defaults: the first model for `drawing.users`, the second for admins); an admin changes them in Settings, and
 a model that needs review is admins only in any tier. Without a catalog, `recipe` and `models` (empty: hearth's
 Kroma) set a single model, with hearth's Kroma beside it as Hi-Res. If `sd-server` wants a key
-(`--api-key-file`), put it in a Secret and name it in `drawing.apiKeySecret` (key `api-key`). With
-NetworkPolicies, let the api reach that address.
+(`--api-key-file`), put it in a Secret and name it in `drawing.apiKeySecret` (key `api-key`).
+`drawing.fallback.url` adds a second, slower `sd-server` (an integrated GPU, say) that draws when the first is off
+or lacks the model, with the same catalog; its key comes from `drawing.fallback.apiKeySecret`, else the first
+one's. With NetworkPolicies, let the api reach both addresses (a server on the cluster's own node, by the node's
+IP).
 
 ## Install
 

@@ -12,7 +12,7 @@ import { api, ApiError, type DrawProgress } from './api.ts';
 // A private chat's replies have their own (negative) ids here, so they're kept the same way, until a reload.
 // With its seed and tier, so a card rebuilt from a record that never heard of the picture (a private chat stores none)
 // still knows it was drawn, and with what; and how long it took, for the caption.
-const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier; took?: number }>();
+const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier; took?: number; backup?: boolean }>();
 // Pictures folded away on this page (the ▸ on their bar), by reply, so a folded one stays folded when you come back.
 const folded = new Set<number>();
 
@@ -47,8 +47,8 @@ function seedOf(text: string): number | undefined {
  * The caption's first sentence: how long the picture took and its seed. Timed from Draw to the picture, waiting and
  * loading included, as "Answered in" under the reply times only the reply (and Draw another times each picture anew).
  */
-function aboutPicture(took: number | undefined, seed: number | undefined): string {
-  const time = took !== undefined ? `Drawn in ${(took / 1000).toFixed(1)} seconds` : '';
+function aboutPicture(took: number | undefined, seed: number | undefined, backup?: boolean): string {
+  const time = took !== undefined ? `Drawn in ${(took / 1000).toFixed(1)} seconds${backup ? ' on the backup server' : ''}` : '';
   if (time) return seed !== undefined ? `${time}, seed ${seed}. ` : `${time}. `;
   return seed !== undefined ? `Seed ${seed}. ` : '';
 }
@@ -128,6 +128,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   const [seed, setSeed] = useState(drawing.seed ?? kept?.seed);
   // How long the picture on show took to draw (ms); known only for pictures drawn on this page.
   const [took, setTook] = useState(kept?.took);
+  // Whether the slower backup server drew the picture on show (the main one was off).
+  const [byBackup, setByBackup] = useState(kept?.backup);
   // The next picture's seed, in its box: every card starts at DEFAULT_SEED (42), so the card for "the same, but with
   // a red door" keeps the first one's composition; re-rolled after each picture, so Draw another draws something new.
   const [nextSeed, setNextSeed] = useState(() => String(DEFAULT_SEED));
@@ -139,7 +141,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   // Removed with the × on its bar: gone from the page, and the card says so (the same seed draws it again).
   const [removed, setRemoved] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController } | null>(null);
+  const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController; backup?: boolean } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
@@ -156,6 +158,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     setNow(Date.now());
     const stop = new AbortController();
     const started = performance.now();
+    let backup = false;
     setWorking({ since: Date.now(), progress: null, stop });
     try {
       const use = again !== undefined ? tierFor(drawTiers, drawnTier) : tierFor(drawTiers, tier);
@@ -170,6 +173,9 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
         if (event.type === 'progress') {
           const { type: _type, ...progress } = event;
           setWorking((w) => w && { ...w, progress });
+        } else if (event.type === 'backup') {
+          backup = true;
+          setWorking((w) => w && { ...w, backup: true });
         } else if (event.type === 'error') setError(event.error);
         else if (event.type === 'done') {
           const made = pictureUrl(event.image);
@@ -177,10 +183,11 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           if (pictureKey !== undefined) {
             const old = drawn.get(pictureKey);
             if (old) URL.revokeObjectURL(old.url);
-            drawn.set(pictureKey, { ...made, seed: event.seed, took: ms, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
+            drawn.set(pictureKey, { ...made, seed: event.seed, took: ms, backup, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
           }
           setPicture(made);
           setTook(ms);
+          setByBackup(backup);
           setRemoved(false);
           fold(false);
           setSeed(event.seed);
@@ -241,7 +248,11 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           Stop
         </button>
       </p>
-      <span className="small muted">About half a minute; a minute or more when the model has to load first (as after a switch between Fast and Hi-Res).</span>
+      <span className="small muted">
+        {working.backup
+          ? 'The usual image server is off, so the slower backup is drawing it: several minutes, more when it has to load the model first.'
+          : 'About half a minute; a minute or more when the model has to load first (as after a switch between Fast and Hi-Res).'}
+      </span>
     </div>
   );
   const problem = error && (
@@ -280,7 +291,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
             </button>
           )}
           <span className="small muted">
-            {aboutPicture(took, seed)}Not kept anywhere: download it to keep it.
+            {aboutPicture(took, seed, byBackup)}Not kept anywhere: download it to keep it.
           </span>
           {canDraw && !working && <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />}
         </figcaption>}

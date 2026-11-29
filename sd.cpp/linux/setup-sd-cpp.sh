@@ -94,7 +94,7 @@ others=()
 if [ -d "$dir" ]; then
   while IFS= read -r -d '' entry; do
     case ${entry##*/} in
-      models|out|dl|releases|bin|api-key.txt|serve.sh|*-sd-cpp.sh|*.bak) ;;
+      models|out|dl|releases|bin|api-key.txt|sd-cpp.env|serve.sh|*-sd-cpp.sh|*.bak) ;;
       *) others+=("${entry##*/}") ;;
     esac
   done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0)

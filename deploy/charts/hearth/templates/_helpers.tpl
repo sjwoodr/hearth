@@ -150,6 +150,19 @@ capabilities:
     secretKeyRef: {name: {{ .name | quote }}, key: {{ .key | default "api-key" | quote }}}
 {{- end }}
 {{- end }}
+{{- with .fallback }}
+{{- if .url }}
+- name: HEARTH_DRAWING_FALLBACK_URL
+  value: {{ .url | quote }}
+{{- with .apiKeySecret }}
+{{- if .name }}
+- name: HEARTH_DRAWING_FALLBACK_API_KEY
+  valueFrom:
+    secretKeyRef: {name: {{ .name | quote }}, key: {{ .key | default "api-key" | quote }}}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end -}}

@@ -6,9 +6,16 @@
 # Clients send the key in api-key.txt (Authorization: Bearer). An idle model is unloaded after 30 minutes,
 # freeing the GPU; the next picture reloads it (about a minute).
 # start-sd-cpp.sh runs this as a systemd user service that outlives an SSH session; run it by hand to watch it.
+#
+# This machine's own settings go in sd-cpp.env next to this file (the setup never touches it), e.g.
+#   SD_IDLE_UNLOAD=300     seconds an unused model stays loaded (default 1800); shorter where the GPU's memory
+#                          is shared with other models, as on an integrated GPU beside Ollama
 set -euo pipefail
 sd=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 m=$sd/models
+SD_IDLE_UNLOAD=1800
+# shellcheck source=/dev/null
+[ -f "$sd/sd-cpp.env" ] && . "$sd/sd-cpp.env"
 
 have() { for f in "$@"; do [ -f "$m/$f" ] || return 1; done; }
 start=()
@@ -22,4 +29,4 @@ fi
 
 exec "$sd/bin/sd-server" -l 0.0.0.0 --listen-port 1234 --model-dir "$m" ${start[@]+"${start[@]}"} \
   --flash-attn off,diffusion=on --vae-tiling \
-  --api-key-file "$sd/api-key.txt" --weight-residency-ttl 1800
+  --api-key-file "$sd/api-key.txt" --weight-residency-ttl "$SD_IDLE_UNLOAD"

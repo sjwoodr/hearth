@@ -153,3 +153,40 @@ tests:
     asserts:
       - failedTemplate: {errorPattern: "drawing.hires.users must be admins or everyone"}
         template: api.yaml
+  - it: points the api at a backup image server, with its own key or none (hearth then sends the main one)
+    documentSelector: {path: kind, value: Deployment}
+    set:
+      drawing.url: "http://192.0.2.20:1234"
+      drawing.apiKeySecret.name: drawing-key
+      drawing.fallback.url: "http://192.0.2.30:1234"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_FALLBACK_URL, value: "http://192.0.2.30:1234"}
+        template: api.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_FALLBACK_API_KEY}
+          any: true
+        template: api.yaml
+  - it: gives the backup its own key from a Secret when named
+    documentSelector: {path: kind, value: Deployment}
+    set:
+      drawing.url: "http://192.0.2.20:1234"
+      drawing.fallback: {url: "http://192.0.2.30:1234", apiKeySecret: {name: backup-key, key: token}}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HEARTH_DRAWING_FALLBACK_API_KEY
+            valueFrom: {secretKeyRef: {name: backup-key, key: token}}
+        template: api.yaml
+  - it: ignores a backup when there's no main image server
+    documentSelector: {path: kind, value: Deployment}
+    set: {drawing.fallback.url: "http://192.0.2.30:1234"}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_FALLBACK_URL}
+          any: true
+        template: api.yaml
