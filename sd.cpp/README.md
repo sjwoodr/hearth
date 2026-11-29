@@ -51,7 +51,7 @@ kubectl -n hearth create secret generic hearth-drawing --from-file=api-key=api-k
 
 ```yaml
 drawing:
-  url: http://<laptop>:1234
+  url: http://<laptop's address>:1234        # an IP address: sd-server refuses a request addressed to a name
   fallback:
     url: http://<the backup's address>:1234    # the cluster's own node, by its IP
   apiKeySecret: {name: hearth-drawing}         # the backup uses it too unless drawing.fallback.apiKeySecret names another
@@ -71,6 +71,11 @@ drawing:
 
 With NetworkPolicies, let the api pod reach both on TCP 1234 (an `ipBlock` for each address; the backup on the
 node itself works the same way, as the model gateway on the host network does).
+
+Two sd-server rules to know (this release; the Notes in [`win/`](win/README.md) and [`linux/`](linux/README.md)): it
+answers only requests addressed to an IP address or `localhost`, so give hearth addresses, not names; and a picture
+request naming a file it doesn't have leaves it answering nothing until it's restarted. hearth checks the files are
+there before asking, so keep each catalog file in its right slot (`diffusion_model`, `llm`, `vae`).
 
 **4. Check it.** `status-sd-cpp.ps1` / `status-sd-cpp.sh` on each machine (running, at boot, memory, GPU). hearth's
 start-up log names both servers (`drawing http://<laptop>:1234, backup http://<backup>:1234 ...`). In a chat, ask

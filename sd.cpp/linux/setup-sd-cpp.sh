@@ -16,7 +16,8 @@
 #    glibc, as on Ubuntu 24.04) the same release is built from source (git, cmake, a C++ compiler and, for Vulkan,
 #    libvulkan-dev, glslc and spirv-headers). Each build goes in releases/<tag>-<backend>, and bin is a symlink to the current
 #    one; the one before is kept. A running server carries on with the old build until it's restarted.
-# 3. serve.sh and the *-sd-cpp.sh scripts from this folder, when they differ (the old copy is kept, dated).
+# 3. serve.sh, the *-sd-cpp.sh scripts and run-klein-cli.sh/run-kroma-cli.sh from this folder, when they differ
+#    (the old copy is kept, dated).
 # 4. api-key.txt: a new random key when there's none (readable by you only). It's never printed.
 # 5. With --models, the model files from Hugging Face, each checked against its SHA-256 once downloaded. A file
 #    already there with the right size is kept (one with the wrong size is reported, never replaced), one left in
@@ -27,7 +28,7 @@ set -euo pipefail
 repo=leejet/stable-diffusion.cpp
 default_dir=$HOME/src/other/sd.cpp
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-scripts=(serve.sh start-sd-cpp.sh stop-sd-cpp.sh logs-sd-cpp.sh status-sd-cpp.sh)
+scripts=(serve.sh start-sd-cpp.sh stop-sd-cpp.sh logs-sd-cpp.sh status-sd-cpp.sh run-klein-cli.sh run-kroma-cli.sh)
 
 # The models, by set: where each goes under models/, its size and SHA-256 (Hugging Face's own), and its source.
 # Kroma: Krea 2 turbo, a Krea 2 fine-tune (the Krea 2 Community License allows commercial use under a revenue cap and
@@ -94,7 +95,7 @@ others=()
 if [ -d "$dir" ]; then
   while IFS= read -r -d '' entry; do
     case ${entry##*/} in
-      models|out|dl|releases|bin|api-key.txt|sd-cpp.env|serve.sh|*-sd-cpp.sh|*.bak) ;;
+      models|out|dl|releases|bin|api-key.txt|sd-cpp.env|serve.sh|*-sd-cpp.sh|run-*-cli.sh|*.bak) ;;
       *) others+=("${entry##*/}") ;;
     esac
   done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0)
@@ -338,6 +339,7 @@ fi
 
 step 'Done'
 say "  start the server:  $dir/start-sd-cpp.sh   (then status-sd-cpp.sh, logs-sd-cpp.sh, stop-sd-cpp.sh)"
+say "  draw a test picture: $dir/run-klein-cli.sh or run-kroma-cli.sh   (into $dir/out)"
 say "  hearth's settings: HEARTH_DRAWING_URL=http://<this machine>:1234, and the key in $key"
 say '  a firewall, if this machine runs one, must let hearth reach TCP port 1234 (this script never changes it)'
 if [ ${#problems[@]} -gt 0 ]; then

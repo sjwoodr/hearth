@@ -13,6 +13,7 @@ in a folder of your choice (`~/src/other/sd.cpp` unless you say otherwise). The 
 | `stop-sd-cpp.sh` | Stops the service and any sd-server of yours on port 1234. |
 | `logs-sd-cpp.sh` | Shows the log and follows it (`--tail 200`, `--no-follow`, `--previous`). |
 | `status-sd-cpp.sh` | Running or not, whether it starts at boot, uptime, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
+| `run-klein-cli.sh`, `run-kroma-cli.sh` | Draw one picture on a running server with FLUX.2 klein or Kroma, over the same API as hearth, into `out/` (below). |
 
 The scripts find everything relative to their own folder, but there's one service name and one port per user.
 
@@ -23,7 +24,8 @@ sd.cpp/linux/setup-sd-cpp.sh --models kroma,klein     # asks where; Enter takes 
 ~/src/other/sd.cpp/start-sd-cpp.sh
 ```
 
-Then point hearth at it: `HEARTH_DRAWING_URL=http://<machine>:1234`, and the contents of `api-key.txt` as
+Then point hearth at it by the machine's IP address (sd-server refuses a request addressed to its name; see
+Notes): `HEARTH_DRAWING_URL=http://<address>:1234`, and the contents of `api-key.txt` as
 `HEARTH_DRAWING_API_KEY` (in the chart: `drawing.url`, and a Secret named in `drawing.apiKeySecret`). If the machine
 runs a firewall, let hearth reach TCP port 1234 (the setup never changes it). A folder that already holds other
 files is used only when you say so, and nothing in it is deleted. Model files left loose in `models/` by an
@@ -62,6 +64,36 @@ hearth names a model by its recipe and its files' ids under `models/` (e.g.
 Krea 2's licence allows commercial use under a revenue cap and asks whoever deploys it to filter or review what's
 drawn, which is why hearth keeps Kroma to admins.
 
+## Drawing a picture from the command line
+
+`run-klein-cli.sh` and `run-kroma-cli.sh` draw one picture on a running server, the way hearth does: they check
+that the server has the model's recipe and files, send a request naming them (so the server loads that model for
+it), and poll the job until the picture is done, with each stage and its time. With no options they draw a test
+prompt at seed 42, 1024x768, on this machine's server. They need `curl` and `jq`.
+
+```bash
+~/src/other/sd.cpp/run-klein-cli.sh
+~/src/other/sd.cpp/run-kroma-cli.sh --prompt "a lighthouse at dusk, oil painting" --seed 7 --shape portrait --open
+~/src/other/sd.cpp/run-klein-cli.sh --seed -1                 # a random seed, printed and in the file name
+~/src/other/sd.cpp/run-kroma-cli.sh --server http://<machine>:1234 --key-file <its api-key.txt>   # another machine
+```
+
+| Option | |
+|---|---|
+| `--prompt` | What to draw. |
+| `--seed` | 42 by default; below 0 picks one at random. The same prompt, seed, shape and model draw the same picture again. |
+| `--shape landscape\|square\|portrait` | 1024x768 (the default), 1024x1024 or 768x1024, hearth's three shapes. |
+| `--steps` | Overrides the recipe's steps (klein 4, Kroma 8). |
+| `--out` | Where to save the PNG. By default `out/<model>-<date>-<time>-seed<N>.png` beside the script. |
+| `--server`, `--key-file` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. A machine's name works: the script looks up its address (see Notes). |
+| `--open` | Opens the picture when it's done (`xdg-open`). |
+
+The key goes to `curl` in a file only you can read, so it never shows in the process list. Ctrl-C cancels the job
+on the server. A refused key, a missing model, a server that doesn't answer or one that stops answering ends the
+script with a message and exit code 1. The two scripts are the same apart from the model block at the top, so each
+works on its own. Tested against the GPU laptop's server (CUDA, RTX 4060): klein 20.9 s cold and 8.2 s warm, Kroma
+36.4 s; Ctrl-C stopped a job mid-sampling.
+
 ## Notes
 
 - **An integrated GPU is slower, and shares memory.** On the mini PC's Radeon 780M (Vulkan, `master-1154`), a
@@ -74,4 +106,11 @@ drawn, which is why hearth keeps Kroma to admins.
   `start-sd-cpp.sh` says when it's off.
 - **As hearth's backup** (the parent [README](../README.md), "Setting it up for hearth"): the main server's key in
   `api-key.txt`, `SD_IDLE_UNLOAD=300` in `sd-cpp.env`, and `start-sd-cpp.sh --at-boot`.
+- **Two sd-server rules (`master-1154-3d0df00`).** It answers only requests addressed to `localhost` or an IP
+  address, as a guard against DNS rebinding: by the machine's name it says 403 "Request origin is not allowed"
+  (unless its `--cors-origins` lists `http://<name>:1234`), so give hearth the address. And a picture request
+  naming a file the server lacks is refused (400 `invalid_model_config`), after which the server answers nothing at
+  all until it's restarted (reproduced; no fix upstream as of `master-1158`). A file in the wrong slot gets the same
+  refusal, so probably the same wedge (untested). hearth and the run scripts check that the files are there first,
+  but neither checks the slots.
 - **Not measured here:** the ROCm build.

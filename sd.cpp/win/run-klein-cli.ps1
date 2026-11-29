@@ -42,6 +42,17 @@ New-Item -ItemType Directory -Force -Path (Split-Path $Out) | Out-Null
 
 function Fail([string]$why) { Write-Host "${name}: $why" -ForegroundColor Red; exit 1 }
 
+# sd-server answers only requests addressed to localhost or an IP address (its guard against DNS rebinding; its
+# --cors-origins can allow a name), so a machine's name is looked up here and the request goes to its address.
+$via = ''
+$uri = [Uri]$Server
+if ($uri.HostNameType -eq 'Dns' -and $uri.Host -ne 'localhost') {
+  $ip = try { @([Net.Dns]::GetHostAddresses($uri.Host) | Where-Object { $_.AddressFamily -eq 'InterNetwork' })[0] } catch { $null }
+  if (-not $ip) { Fail "can't find $($uri.Host) on the network (try its IP address in -Server)" }
+  $via = " ($($uri.Host))"
+  $Server = '{0}://{1}:{2}{3}' -f $uri.Scheme, $ip, $uri.Port, $uri.AbsolutePath.TrimEnd('/')
+}
+
 $headers = @{}
 if (Test-Path $KeyFile) { $headers.Authorization = 'Bearer ' + (Get-Content $KeyFile -TotalCount 1).Trim() }
 else { Write-Warning "no key file at $KeyFile, so the request carries no key (fine only if the server wants none)" }
@@ -57,6 +68,9 @@ function Call([string]$method, [string]$path, $body) {
   try { return Invoke-RestMethod @call }
   catch {
     $res = $_.Exception.Response
+    if (-not $res -and ($_.Exception.Status -eq 'Timeout' -or $_.Exception.Message -match 'timed out')) {
+      Fail "the server at $Server took over 30 s to answer $method $path, so it may be stuck: restart it (stop-sd-cpp.ps1, then start-sd-cpp.ps1, on its machine)."
+    }
     if (-not $res) { Fail "no sd-server answering at $Server ($($_.Exception.Message)). Start it with start-sd-cpp.ps1, or check -Server." }
     $code = [int]$res.StatusCode
     $said = $_.ErrorDetails.Message
@@ -95,9 +109,17 @@ $request = @{
 }
 if ($Steps -gt 0) { $request.sample_params = @{ sample_steps = $Steps } }
 
-"$label on $Server, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })"
+"$label on $Server$via, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })"
 "  $Prompt"
 $clock = [Diagnostics.Stopwatch]::StartNew()
+# The recipe and every file first, as hearth checks them: sd-server master-1154 refuses a request naming a file it
+# lacks, then answers nothing more until it's restarted.
+if (-not (@((Call 'GET' '/sdcpp/v1/recipes' $null).recipes) | Where-Object { $_.id -eq $model.recipe })) {
+  Fail "the server has no recipe $($model.recipe) (an older sd.cpp? setup-sd-cpp.ps1 updates it)"
+}
+$have = @((Call 'GET' '/sdcpp/v1/model-files' $null).files | ForEach-Object { $_.id })
+$missing = @($model.models.Values | Where-Object { $have -notcontains $_ })
+if ($missing) { Fail "the server doesn't have $($missing -join ', '). Get $label with setup-sd-cpp.ps1 -Models $name." }
 $id = (Call 'POST' '/sdcpp/v1/img_gen' $request).id
 if (-not $id) { Fail 'the server gave no job for the picture' }
 $finished = $false

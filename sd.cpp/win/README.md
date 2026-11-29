@@ -28,7 +28,8 @@ The scripts find everything relative to their own folder, so a root other than `
    C:\sd\start-sd-cpp.ps1
    ```
 
-3. Point hearth at it: `HEARTH_DRAWING_URL=http://<machine>:1234`, and the contents of `C:\sd\api-key.txt`
+3. Point hearth at it by the machine's IP address (sd-server refuses a request addressed to its name; see
+   Notes): `HEARTH_DRAWING_URL=http://<address>:1234`, and the contents of `C:\sd\api-key.txt`
    as `HEARTH_DRAWING_API_KEY` (in the chart: `drawing.url`, and a Secret named in
    `drawing.apiKeySecret`). Give the machine a fixed address, such as a DHCP reservation for its wired MAC,
    so the URL keeps working. The firewall rule covers Private networks, so Windows must count this network
@@ -62,8 +63,8 @@ review what's drawn, which is why hearth keeps Kroma to admins.
 ## Drawing a picture from the command line
 
 `run-klein-cli.ps1` and `run-kroma-cli.ps1` draw one picture on the running server (`start-sd-cpp.ps1`), the way
-hearth does: the request names the model's recipe and files, so the server loads that model for it, and the job
-is polled until the picture is done, with each stage and its time. With no options they draw a test prompt at
+hearth does: they check that the server has the model's recipe and files, send a request naming them (so the
+server loads that model for it), and poll the job until the picture is done, with each stage and its time. With no options they draw a test prompt at
 seed 42, 1024x768.
 
 ```powershell
@@ -80,13 +81,15 @@ C:\sd\run-kroma-cli.ps1 -Server http://<machine>:1234 -KeyFile <its api-key.txt>
 | `-Shape landscape\|square\|portrait` | 1024x768 (the default), 1024x1024 or 768x1024, hearth's three shapes. |
 | `-Steps` | Overrides the recipe's steps (klein 4, Kroma 8). |
 | `-Out` | Where to save the PNG. By default `out\<model>-<date>-<time>-seed<N>.png` beside the script. |
-| `-Server`, `-KeyFile` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. |
+| `-Server`, `-KeyFile` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. A machine's name works: the script looks up its address (see Notes). |
 | `-Open` | Opens the picture when it's done. |
 
-Ctrl-C cancels the job on the server. A refused key, a model the server doesn't have, or no server at the address
-ends the script with a message and exit code 1. The two scripts are the same apart from the model block at the top,
+Ctrl-C cancels the job on the server. A refused key, a model the server doesn't have, a server that doesn't answer
+or one that stops answering ends the script with a message and exit code 1. The two scripts are the same apart from the model block at the top,
 so each works on its own. Tested in Windows PowerShell 5.1 against the Linux backup's sd-server (a Radeon 780M):
-48 s with klein and 193 s with Kroma for a 1024x768 picture, both cold, and Ctrl-C stopped the job on the server.
+48 s with klein and 193 s with Kroma for a 1024x768 picture, both cold, and Ctrl-C stopped the job on the server;
+and on the GPU laptop itself: klein 8.6 s warm, Kroma 65.4 s including the switch from klein. The same request from
+`run-klein-cli.sh` on Linux drew a byte-identical picture.
 
 ## Notes (measured on an 8 GB RTX 4060 laptop with 32 GB of RAM)
 
@@ -98,6 +101,12 @@ so each works on its own. Tested in Windows PowerShell 5.1 against the Linux bac
 - **Don't run `sd-cli` beside the server.** The server keeps a used model in RAM until the idle unload (~8-11 GB
   for Kroma), and `sd-cli` loads its own copy (~15 GB for Kroma), so together they can run a 32 GB machine
   short. `stop-sd-cpp.ps1` first.
-- **Windows PowerShell 5.1's `Invoke-RestMethod` hung on `POST /sdcpp/v1/img_gen` in an early test.** With the
-  JSON sent as UTF-8 bytes, as the run scripts do, it works; `curl.exe` is fine too.
+- **Two sd-server rules (`master-1154-3d0df00`).** It answers only requests addressed to `localhost` or an IP
+  address, as a guard against DNS rebinding: by the machine's name it says 403 "Request origin is not allowed"
+  (unless its `--cors-origins` lists `http://<name>:1234`), so give hearth the address. And a picture request
+  naming a file the server lacks is refused (400 `invalid_model_config`), after which the server answers nothing at
+  all until it's restarted (reproduced; no fix upstream as of `master-1158`). A file in the wrong slot gets the same
+  refusal, so probably the same wedge (untested). hearth and the run scripts check that the files are there first,
+  but neither checks the slots.
+  An early test's `Invoke-RestMethod` that "hung" on `POST /sdcpp/v1/img_gen` was probably this, not PowerShell.
 - **Not measured:** the Vulkan build against CUDA on an NVIDIA card. The laptop runs `cuda12`.
