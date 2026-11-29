@@ -4,9 +4,10 @@
 // and description make the same picture) and nothing else.
 import { useEffect, useState } from 'react';
 import { MAX_DRAWING_PROMPT_CHARS, SHAPE_LABEL, SHAPES, type Drawing, type Shape } from '../../shared/drawing.ts';
-import { api, ApiError } from './api.ts';
+import { api, ApiError, type DrawProgress } from './api.ts';
 
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
+// A private chat's replies have their own (negative) ids here, so they're kept the same way, until a reload.
 const drawn = new Map<number, { url: string; type: string }>();
 
 /** The picture as a URL the page can show and download: sd-server sends PNG (JPEG understood too). */
@@ -14,6 +15,23 @@ function pictureUrl(base64: string): { url: string; type: string } {
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   const type = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : 'image/png';
   return { url: URL.createObjectURL(new Blob([bytes], { type })), type };
+}
+
+/** Where a picture has got to, in words. */
+function progressText(p: DrawProgress | null): string {
+  if (!p) return 'Starting…';
+  switch (p.stage) {
+    case 'queued':
+      return p.position ? `Waiting: ${p.position} ${p.position === 1 ? 'picture' : 'pictures'} ahead…` : 'Waiting for another picture to finish…';
+    case 'loading':
+      return 'Loading the model…';
+    case 'preparing':
+      return 'Getting ready…';
+    case 'drawing':
+      return `Drawing: step ${p.step} of ${p.steps}`;
+    case 'finishing':
+      return 'Finishing…';
+  }
 }
 
 /** hearth-2026-11-28-2130.png: when it was drawn, here. */
@@ -24,22 +42,26 @@ function fileName(type: string): string {
 }
 
 type Props = {
-  /** The saved reply the card belongs to; its outcome and seed are recorded there. */
+  /** The saved reply the card belongs to; its outcome and seed are recorded there. None in a private chat. */
   messageId?: number;
+  /** Where this page keeps the picture while it's open: the reply's id, saved or not. */
+  pictureKey?: number;
   drawing: Drawing;
   /** Whether this user may draw (an admin, unless the server lets everyone). */
   canDraw: boolean;
+  /** What became of the card, for the message it belongs to. */
+  onChange?: (drawing: Drawing) => void;
 };
 
-export function DrawingCard({ messageId, drawing, canDraw }: Props) {
-  const kept = messageId !== undefined ? drawn.get(messageId) : undefined;
+export function DrawingCard({ messageId, pictureKey, drawing, canDraw, onChange }: Props) {
+  const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
   const [prompt, setPrompt] = useState(drawing.prompt);
   const [shape, setShape] = useState<Shape>(drawing.shape);
   const [state, setState] = useState(drawing.state);
   const [seed, setSeed] = useState(drawing.seed);
   const [picture, setPicture] = useState(kept ?? null);
   const [editing, setEditing] = useState(false);
-  const [working, setWorking] = useState<{ since: number; queued: boolean } | null>(null);
+  const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
@@ -54,26 +76,31 @@ export function DrawingCard({ messageId, drawing, canDraw }: Props) {
     setError(null);
     setEditing(false);
     setNow(Date.now());
-    setWorking({ since: Date.now(), queued: false });
+    const stop = new AbortController();
+    setWorking({ since: Date.now(), progress: null, stop });
     try {
       const body = { prompt: prompt.trim(), shape, ...(messageId !== undefined ? { messageId } : {}), ...(again !== undefined ? { seed: again } : {}) };
-      for await (const event of api.draw(body)) {
-        if (event.type === 'queued') setWorking((w) => w && { ...w, queued: true });
-        else if (event.type === 'error') setError(event.error);
+      for await (const event of api.draw(body, stop.signal)) {
+        if (event.type === 'progress') {
+          const { type: _type, ...progress } = event;
+          setWorking((w) => w && { ...w, progress });
+        } else if (event.type === 'error') setError(event.error);
         else if (event.type === 'done') {
           const made = pictureUrl(event.image);
-          if (messageId !== undefined) {
-            const old = drawn.get(messageId);
+          if (pictureKey !== undefined) {
+            const old = drawn.get(pictureKey);
             if (old) URL.revokeObjectURL(old.url);
-            drawn.set(messageId, made);
+            drawn.set(pictureKey, made);
           }
           setPicture(made);
           setSeed(event.seed);
           setState('drawn');
+          onChange?.({ prompt: body.prompt, shape, state: 'drawn', seed: event.seed });
         }
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't reach hearth to draw it.");
+      // Stop closes the request, and the server cancels the picture: nothing to report.
+      if (!stop.signal.aborted) setError(err instanceof ApiError ? err.message : "Couldn't reach hearth to draw it.");
     } finally {
       setWorking(null);
     }
@@ -81,20 +108,23 @@ export function DrawingCard({ messageId, drawing, canDraw }: Props) {
 
   async function decline() {
     setState('declined');
+    onChange?.({ prompt: prompt.trim(), shape, state: 'declined' });
     if (messageId !== undefined) await api.declineDrawing(messageId).catch(() => undefined);
   }
 
   const [width, height] = SHAPES[shape];
   const waited = working ? Math.floor((now - working.since) / 1000) : 0;
   const status = working && (
-    <p className="drawing-status" role="status">
-      {working.queued ? 'Waiting for another picture to finish…' : 'Drawing…'}
-      <span className="elapsed">{waited} s</span>
-      <span className="small muted">
-        {' '}
-        About half a minute; the first after the drawing computer starts takes about a minute.
-      </span>
-    </p>
+    <div className="drawing-status" role="status">
+      <p>
+        {progressText(working.progress)}
+        <span className="elapsed">{waited} s</span>
+        <button type="button" className="link" onClick={() => working.stop.abort()}>
+          Stop
+        </button>
+      </p>
+      <span className="small muted">About half a minute; a minute or more when the model has to load first.</span>
+    </div>
   );
   const problem = error && (
     <p className="drawing-error" role="alert">

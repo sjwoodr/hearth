@@ -23,10 +23,12 @@ gives the model today's date, and in UTC pods the evening is already tomorrow. `
 `env: {HEARTH_ASSISTANT_NAME: Gemma}` and keep the built-in prompt.
 
 `drawing.url` turns on drawing pictures. It points at stable-diffusion.cpp's `sd-server` on a machine with a
-GPU, outside the cluster (the README's "Drawing pictures"). `drawing.users` says who may draw: `admins`
-(the default) or `everyone`. `drawing.steps` and `drawing.cfgScale` suit the model it serves: 8 and 1 for a
-turbo model like Kroma turbo, ~20-30 and ~4 for a full one. With NetworkPolicies, let the api reach that
-address.
+GPU, outside the cluster, started with `--model-dir` (the README's "Drawing pictures"). `drawing.users` says
+who may draw: `admins` (the default) or `everyone`. Every picture names its recipe and files; leave `recipe`
+and `models` empty for hearth's (Kroma), or set both (`models`: slot → file id from the server's
+`/sdcpp/v1/model-files`). `steps` and `cfgScale` override the recipe's own. If `sd-server` wants a key
+(`--api-key-file`), put it in a Secret and name it in `drawing.apiKeySecret` (key `api-key`). With
+NetworkPolicies, let the api reach that address.
 
 ## Install
 

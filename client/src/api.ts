@@ -138,7 +138,15 @@ export type Remembered = { id: number; content: string };
 export type Recalled = { start: number; best: number; said: { role: 'user' | 'assistant'; text: string }[] };
 
 /** A private chat's message as sent back with each new one. */
-export type PrivateMessage = { role: 'user' | 'assistant'; content: string; imageCount?: number; sources?: Source[] | null; at?: string };
+export type PrivateMessage = {
+  role: 'user' | 'assistant';
+  content: string;
+  imageCount?: number;
+  sources?: Source[] | null;
+  at?: string;
+  /** A reply that offered a picture, and what became of its card: the model reads it in later turns. */
+  drawing?: Drawing | null;
+};
 
 export type SearchHit = {
   conversationId: number;
@@ -211,10 +219,17 @@ export type StreamEvent =
   | { type: 'stopped'; messageId?: number }
   | { type: 'error'; error: string };
 
-/** One picture being drawn (api.draw): its seed and size, waiting behind another, still working, then the PNG (base64) or why not. */
+/** Where a picture being drawn has got to (the image server's job, server/drawing.ts). */
+export type DrawProgress =
+  | { stage: 'queued'; position?: number }
+  | { stage: 'loading' }
+  | { stage: 'preparing' }
+  | { stage: 'drawing'; step: number; steps: number }
+  | { stage: 'finishing' };
+/** One picture being drawn (api.draw): its seed and size, how it's getting on, then the PNG (base64) or why not. */
 export type DrawEvent =
   | { type: 'start'; seed: number; width: number; height: number }
-  | { type: 'queued' }
+  | ({ type: 'progress' } & DrawProgress)
   | { type: 'working' }
   | { type: 'done'; image: string; seed: number; width: number; height: number }
   | { type: 'error'; error: string };

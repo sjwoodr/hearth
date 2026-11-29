@@ -140,7 +140,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
       `web search ${webSearch ? `${config.searxngUrl}, each search approved by the user` : 'off'}, ` +
       `reading aloud ${config.speechModel ? `${config.speechModel} (default voices ${config.speechVoices.english}, ${config.speechVoices.french})` : 'off'}` +
       `${pocket ? ` + Pocket TTS for ${pocket.languages.join(' and ')}` : ''}, ` +
-      `drawing ${drawing ? `${config.drawing.url} for ${config.drawing.users}, each picture approved by the user` : 'off'}, ` +
+      `drawing ${drawing ? `${config.drawing.url} (${config.drawing.recipe}${config.drawing.apiKey ? ', with a key' : ''}) for ${config.drawing.users}, each picture approved by the user` : 'off'}, ` +
       `${models.describe()}${jobs.memories ? '' : ', api only: the worker extracts memories and summarizes'})`,
   );
 });

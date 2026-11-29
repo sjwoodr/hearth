@@ -95,13 +95,21 @@ export const config = {
     french: env('HEARTH_POCKET_TTS_FRENCH_URL', ''),
   },
   // Drawing pictures (server/drawing.ts): stable-diffusion.cpp's sd-server, e.g. http://192.168.1.20:1234, on a
-  // machine with a GPU. Empty: the model is never offered draw_picture. Who may draw: admins or everyone. Steps
-  // and guidance suit a few-step "turbo" model (Kroma turbo: 8 steps, CFG 1); a full model wants ~20-30 and ~4.
+  // machine with a GPU, started with --model-dir. Empty: the model is never offered draw_picture. Who may draw:
+  // admins or everyone. Every picture names its recipe and files (ids from the server's /sdcpp/v1/model-files),
+  // so another client's model can't be left current under it; the default is Kroma (Krea 2 turbo). Steps and
+  // guidance are the recipe's own unless set. The API key: sd-server's --api-key-file, sent as a Bearer token.
   drawing: {
     url: env('HEARTH_DRAWING_URL', ''),
     users: env('HEARTH_DRAWING_USERS', 'admins') === 'everyone' ? ('everyone' as const) : ('admins' as const),
-    steps: Number(env('HEARTH_DRAWING_STEPS', '8')),
-    cfgScale: Number(env('HEARTH_DRAWING_CFG_SCALE', '1')),
+    recipe: env('HEARTH_DRAWING_RECIPE', 'krea2-turbo'),
+    models: env(
+      'HEARTH_DRAWING_MODELS',
+      'diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors',
+    ),
+    steps: Number(env('HEARTH_DRAWING_STEPS', '')) || undefined,
+    cfgScale: Number(env('HEARTH_DRAWING_CFG_SCALE', '')) || undefined,
+    apiKey: env('HEARTH_DRAWING_API_KEY', '') || undefined,
   },
   memoryIdleMinutes: Number(env('HEARTH_MEMORY_IDLE_MINUTES', '5')),
   systemPromptPath: path.resolve(root, env('HEARTH_SYSTEM_PROMPT', './prompts/system.md')),

@@ -3,6 +3,7 @@
 // server builds the prompt, streams the reply and forgets it. A search card waits in server memory
 // only (one per private chat, for an hour), so a restart drops it and Retry asks again.
 import type { PendingSearch, Source } from './web-search.ts';
+import { readDrawing, type Drawing } from './drawing.ts';
 
 /** A private chat's id, made by the browser: random, so one user's chats can't be guessed by another. */
 export const PRIVATE_CHAT_ID = /^[A-Za-z0-9-]{8,64}$/;
@@ -14,7 +15,15 @@ const MAX_HISTORY_CHARS = 1_000_000;
 const MAX_SOURCES = 20;
 
 /** `at`: when the browser says it was sent (SQLite's UTC format), or null. */
-export type PrivateMessage = { role: 'user' | 'assistant'; content: string; imageCount: number; sources: Source[] | null; at: string | null };
+export type PrivateMessage = {
+  role: 'user' | 'assistant';
+  content: string;
+  imageCount: number;
+  sources: Source[] | null;
+  at: string | null;
+  /** A reply that offered a picture, and what became of its card (drawing.ts): the browser keeps it. */
+  drawing: Drawing | null;
+};
 
 const isWebUrl = (url: unknown): url is string => {
   if (typeof url !== 'string' || url.length > 2000) return false;
@@ -52,7 +61,8 @@ export function parsePrivateHistory(value: unknown, maxUserChars: number): { mes
     total += m.content.length;
     const imageCount = Number.isInteger(m.imageCount) && m.imageCount > 0 ? Math.min(m.imageCount, 4) : 0;
     const at = typeof m.at === 'string' && SQLITE_TIME.test(m.at) && !Number.isNaN(timeOf(m.at)) ? (m.at as string) : null;
-    messages.push({ role: m.role, content: m.content, imageCount, sources: m.role === 'assistant' ? parseSources(m.sources) : null, at });
+    const assistant = m.role === 'assistant';
+    messages.push({ role: m.role, content: m.content, imageCount, sources: assistant ? parseSources(m.sources) : null, at, drawing: assistant ? readDrawing(m.drawing) : null });
   }
   if (total > MAX_HISTORY_CHARS) return { error: 'This private chat is too long to send. Start a new one.' };
   if (messages.at(-1)!.role !== 'user') return { error: 'The last message must be yours.' };

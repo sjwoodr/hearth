@@ -320,7 +320,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
   // Notes never leave the machine, so unlike search they need no setting, only a model that calls tools.
   const notesFor = (m: ModelNow) => can(m, 'tools');
   // Offered whether or not the image server is on, so the prompt's start doesn't change when it comes and
-  // goes: a call while it's off gets DRAWING_OFF, and the model says so. Stored chats only, for now.
+  // goes: a call while it's off gets DRAWING_OFF, and the model says so. Private chats too: the browser
+  // keeps the offer and its outcome with the rest of the chat.
   const drawingFor = (m: ModelNow, user: SessionUser) => !!deps.drawing?.allowed(user) && can(m, 'tools');
   const thinkingFor = (m: ModelNow, decision: ReplyDecision): ReplyDecision => (can(m, 'thinking') ? decision : { think: false, auto: false });
 
@@ -868,15 +869,19 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const stamp = (i: number) => (times && messages[i]!.role === 'user' ? `${sentAt(times[i]!, times[i - 1])} ` : '');
     // Images go with the message they came with (sent again for a retry); earlier ones are gone. The browser
     // holds replies as streamed, so they're cleaned here as a stored chat's are on saving (no copied stamp).
-    const history: ChatMessage[] = messages.map((m, i) =>
+    const history: ChatMessage[] = messages.flatMap((m, i) =>
       i === messages.length - 1 && images.length
-        ? { role: m.role, content: stamp(i) + m.content, images }
-        : { role: m.role, content: stamp(i) + withSources(withImageText(m.role === 'assistant' ? plainSymbols(m.content) : m.content, m.imageCount, null), m.sources) },
+        ? [{ role: m.role, content: stamp(i) + m.content, images }]
+        : withDrawing(
+            { role: m.role, content: stamp(i) + withSources(withImageText(m.role === 'assistant' ? plainSymbols(m.content) : m.content, m.imageCount, null), m.sources) },
+            m.drawing,
+          ),
     );
     const pause = times && times.length > 1 ? pauseNote(times.at(-2)!, times.at(-1)!) : '';
     const notesOn = notesFor(model);
-    const turn = await assemble(user, history, latest.content, decision, search, { notesOn, notes: notesOn ? privateNotes.get(key) : '', pause });
-    return streamReply(c, privateTarget(key), turn, { decision, search, notes: notesOn, model: model.name });
+    const drawing = drawingFor(model, user);
+    const turn = await assemble(user, history, latest.content, decision, search, { notesOn, notes: notesOn ? privateNotes.get(key) : '', pause, drawingOn: drawing });
+    return streamReply(c, privateTarget(key), turn, { decision, search, notes: notesOn, drawing, model: model.name });
   });
 
   api.post('/private/:chatId/stop', (c) => {
@@ -915,6 +920,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       searches: pending.searches,
       search: searchFor(model),
       notes: notesFor(model),
+      drawing: drawingFor(model, user),
       model: model.name,
       ...(approved ? { searching: pending.query } : {}),
     });

@@ -366,33 +366,42 @@ Settings names them under the voice lists.
 
 Ask for a picture ("can you draw me a lighthouse at sunset?") and the model offers one: a card under its
 reply shows the description it wrote for the image model. Edit it if you like, pick Square, Wide or Tall,
-and press **Draw**; or **No thanks**. Nothing is drawn until you press Draw. The picture appears in the card
-in about half a minute, with **Download**.
+and press **Draw**; or **No thanks**. Nothing is drawn until you press Draw. The card says how it's getting
+on (waiting, loading the model, step 3 of 8, finishing), with **Stop**, and the picture appears in it in
+about half a minute, with **Download**. It works in private chats too.
 
 **Pictures are never stored.** The picture lives in the page while it's open; reload and the card says it was
-drawn, with **Draw it again**, which makes the same picture from the description and seed it keeps. Download
-the ones you want. The model never sees the picture, only its own description and whether you drew it (in
-later turns, so "make it bluer" works).
+drawn, with **Draw it again**, which makes the same picture from the description and seed it keeps (a private
+chat keeps nothing, so it has no Draw it again). Download the ones you want. The model never sees the picture,
+only its own description and whether you drew it (in later turns, so "make it bluer" works).
 
 It runs on [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server`, on another
 machine with a GPU: a CPU or an integrated GPU takes minutes a picture (~3 on the mini PC's 780M), while an
-8 GB RTX 4060 laptop takes ~30 s once the model is loaded (the first picture ~60-70 s). Set:
+8 GB RTX 4060 laptop takes ~30 s once the model is loaded (the first picture about a minute). hearth uses the
+server's own job API (`/sdcpp/v1/img_gen`, then the job's progress) and names the recipe and its files on
+every picture, so a model someone else's request left loaded doesn't draw hearth's picture: the server
+switches back first (a reload, ~45-60 s). Start `sd-server` with `--model-dir` pointing at a folder sorted
+into `diffusion_models/`, `text_encoders/` and `vae/` (it lists what it finds at `/sdcpp/v1/model-files`),
+`-l 0.0.0.0`, and allow the port through that machine's firewall. Set:
 
 | Setting | |
 |---|---|
-| `HEARTH_DRAWING_URL` | `sd-server`'s address, e.g. `http://192.168.1.20:1234` (start it with `-l 0.0.0.0`, and allow the port through that machine's firewall). Empty: off. |
+| `HEARTH_DRAWING_URL` | `sd-server`'s address, e.g. `http://192.168.1.20:1234`. Empty: off. |
 | `HEARTH_DRAWING_USERS` | Who may draw: `admins` (default) or `everyone`. Others see the card without its buttons. |
-| `HEARTH_DRAWING_STEPS`, `HEARTH_DRAWING_CFG_SCALE` | Sampling steps and guidance for the model `sd-server` serves: 8 and 1 for a few-step turbo model (the defaults), ~20-30 and ~4 for a full one. |
+| `HEARTH_DRAWING_RECIPE`, `HEARTH_DRAWING_MODELS` | The recipe (from `/sdcpp/v1/recipes`) and its files as `slot=file id` pairs (ids from `/sdcpp/v1/model-files`). Default: Kroma, `krea2-turbo` with `diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors`. |
+| `HEARTH_DRAWING_STEPS`, `HEARTH_DRAWING_CFG_SCALE` | Override the recipe's own steps and guidance. Empty: the recipe's (Kroma turbo: 8 and 1). |
+| `HEARTH_DRAWING_API_KEY` | The key, when `sd-server` runs with `--api-key-file` (it then refuses anyone without one). Sent as `Authorization: Bearer`. |
 
-The chart's `drawing` values set these. hearth checks the server (at most every 30 s) when the model offers a
-picture: when it's off, or started without a model, no card is shown and the model says it can't draw right
-now. One picture at a time; a second waits for the first. Not in private chats yet.
+The chart's `drawing` values set these (the key from a Secret, `drawing.apiKeySecret`). hearth checks the
+server (at most every 30 s) when the model offers a picture: when it's off, or lacks the recipe or a file, or
+refuses the key, no card is shown and the model says it can't draw right now (a missing file or a refused
+key is also said once in the log). The server draws one picture at a time; others wait, and the card says so.
 
-The owner's setup: Kroma (a Krea 2 fine-tune, `kroma-v0.3.1-turbo-opd-Q6_K.gguf`) with Qwen3-VL-4B as its
-text encoder (`--llm`) and the Wan 2.1 VAE, flags `--flash-attn off,diffusion=on --vae-tiling`. Check your
-model's licence before you share an install: Krea 2's community licence allows commercial use under a revenue
-cap and asks whoever deploys it to filter or review what's drawn. The card, approved by the person asking,
-is hearth's review step.
+The owner's setup: Kroma (a Krea 2 fine-tune) with Qwen3-VL-4B as its text encoder and the Wan 2.1 VAE,
+started with `--flash-attn off,diffusion=on --vae-tiling` and `--weight-residency-ttl 1800`, which unloads an
+idle model after 30 minutes (the next picture reloads it). Check your model's licence before you share an
+install: Krea 2's community licence allows commercial use under a revenue cap and asks whoever deploys it to
+filter or review what's drawn. The card, approved by the person asking, is hearth's review step.
 
 ## Memory
 

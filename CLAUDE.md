@@ -828,18 +828,50 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     /drawing/decline` records No thanks. In later turns the reply reads as the call, the card's outcome as the
     tool's answer, then its text (`withDrawing`), so the model knows what it offered and what became of it.
     `fitHistory` drops a tool answer cut off from its call.
-  - **Offered whether or not the server is up** (to users allowed to draw, on a model with tools, stored chats only),
-    so the system prompt doesn't change when legion comes and goes (a reread). Availability is checked when the
-    model calls it (`/v1/models`, at most every 30 s; `{"data":[]}` means started without a model, so off), and
-    when off the model gets `DRAWING_OFF` and says so.
-  - **sd-server facts** (master-1154): `/sdapi/v1/txt2img` takes prompt, width, height, steps, cfg_scale, seed and
-    returns base64 PNG in `images[0]`. `/sdapi/v1/progress` never reports the step (`sampling_step` stays 0), so the
-    card shows seconds waited. It has no authentication and no idle unload. One picture at a time (a lock; the
-    second gets `queued`); a picture can't be stopped, so the request isn't tied to the page's.
+  - **Offered whether or not the server is up** (to users allowed to draw, on a model with tools), so the system
+    prompt doesn't change when legion comes and goes (a reread). Availability is checked when the model calls it, at
+    most every 30 s, and when off the model gets `DRAWING_OFF` and says so.
+  - **Private chats too** (owner's request, same night): the browser keeps each reply's `drawing` with the rest of
+    the transcript and sends it back (`readDrawing` checks it), so the model reads the outcome the same way. Draw
+    there records nothing; the picture lives in the page until a reload, and there's no Draw it again.
+  - **The native job API, with the recipe and files on every picture** (same night; another session found the
+    server can switch models per request). `POST /sdcpp/v1/img_gen` with `model: {recipe, models}` (HEARTH_DRAWING_RECIPE,
+    HEARTH_DRAWING_MODELS as slot=file id pairs; default Kroma), then `GET /sdcpp/v1/jobs/{id}` every 500 ms until
+    `completed`, `failed` or `cancelled`. An applied selection stays current for every later request that names
+    none (A1111 and OpenAI routes included), so naming it is what keeps another client's model from drawing
+    hearth's picture. The job's stage maps to the card (`readJobProgress`: `queued` → waiting, with its place; `loading`;
+    `waiting`/`preparing`/`conditioning` → getting ready (every job passes `waiting`, the execution lock, on the way
+    in: shown as waiting behind someone, it misled in the first browser check), `sampling` with `unit: steps` → step n of m, `vae_decode`/`encoding`
+    → finishing; unknown stages say nothing new). Stop (the request closing) cancels the job
+    (`POST /jobs/{id}/cancel`); so do 6 minutes. Five failed polls in a row are ridden out, a sixth gives up as
+    switched off. Availability: the recipe in `/sdcpp/v1/recipes` and every file in `/sdcpp/v1/model-files` (not
+    `/v1/models`, which is empty when the server starts with no model); a missing file or a refused key is logged
+    once per change, an unreachable server never (a laptop that's off is the usual state).
+  - **Measured on legion against the native API** (from paris, Node, with the key): Kroma by recipe, first load 63 s
+    (`preparing` 36 s, then 8 steps at ~3 s); loaded 29.4 s; a switch to another recipe (a ~15 GB FLUX.1 set; `loading`, then `preparing`
+    ~53 s; 512x512, 4 steps) 58.7 s; back to Kroma 44.6 s (`preparing` 18 s); naming no model used the current one
+    (29.9 s). After a switch both model sets stayed in RAM: 1.1-1.5 GB of 32 GB free until the idle unload
+    (`--weight-residency-ttl 1800`, the owner's 30 minutes). Submission is instant (202 in ~15 ms); PowerShell 5.1's
+    Invoke-RestMethod hung on it, curl and Node don't. Cancel mid-sampling: `cancel_requested`, then `cancelled`.
+    An unknown job is 404; an empty prompt is accepted (202), so hearth checks its own.
+  - **Checked in a browser against legion** (the new serve.cmd: --model-dir, the key, idle unload). WebKit, a stored
+    chat, warm: "Getting ready…", "Drawing: step 1 of 8" … "step 7 of 8", "Finishing…", the picture at 31 s. Stop
+    mid-sampling: no error, the earlier picture kept; the next picture waited "1 picture ahead" for the stopped job
+    to reach its checkpoint, then 32.9 s in all. Chromium, a private chat (the reply stubbed in the page to offer):
+    drawn through the real server, and the next message sent `{prompt, shape, state: 'drawn', seed}` back. Through
+    hearth's own client from Node, finishing to done took 4.4 s (a first browser run's 35 s was the check's own
+    watcher waiting 30 s on a status line that had gone).
+  - **sd-server facts** (master-1154-3d0df00; its api.md matches master): `--model-dir` wants category folders
+    (`diffusion_models/`, `text_encoders/`, `vae/`; a flat folder lists nothing), and file ids are paths under them.
+    The command-line model is only the starting configuration (`origin: command_line`, revision 0). `--api-key-file`
+    (clients send `Authorization: Bearer` or `X-Api-Key`; every route 401s without), `--weight-residency-ttl` (idle
+    unload; off by default), `--completed-ttl-seconds` (finished jobs kept 600 s). `/sdapi/v1/progress` never
+    reported the step; the job API does.
   - **Checked:** in WebKit and Chromium at phone width, light and dark, against legion. Edit, Tall, Draw: 69 s cold,
     768x1024, Download saved the PNG, and the edited description and seed were stored. After a reload the card says
     it was drawn, and Draw it again took 29.5 s. A non-admin sees the card without buttons.
-  - Mutation-checked (31 sabotages, all caught).
+  - Mutation-checked: 31 sabotages, then 41 more for the native API and private chats, all caught (after three
+    tests were tightened: another recipe named, polls failing in two runs of five, sampling counted in images).
   - **Not measured:** how reliably the real model calls it when asked, and stays quiet otherwise ("picture this").
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so
@@ -875,7 +907,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/word-lookup.ts`, `client/src/WordLookup.tsx`, `shared/tapped-word.ts` | word lookup popup: `POST /api/word` on its own small model (`HEARTH_WORD_MODEL`). The client finds the word from the tap's position, so messages aren't split into spans; taps are pointer events because phones don't reliably send `click` for plain text |
 | `server/web-search.ts` | `web_search` tool, search instructions, SearXNG client, `PendingSearches` |
 | `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence, colon side and quoted French phrase to its language's voice; `fallback` for the popup), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, after each paragraph, in the word popup and the voice picker (Settings) |
-| `server/drawing.ts`, `shared/drawing.ts`, `client/src/DrawingCard.tsx` | drawing pictures: the `draw_picture` tool and its instructions, `drawingService` (sd-server client: availability, one at a time), `withDrawing` (an offer as the model reads it later), `POST /drawing` (NDJSON: start/queued/working/done/error) and `/drawing/decline`; shapes and the stored `Drawing`; the card under a reply |
+| `server/drawing.ts`, `shared/drawing.ts`, `client/src/DrawingCard.tsx` | drawing pictures: the `draw_picture` tool and its instructions, `drawingService` (sd-server's job API: the recipe and files on every picture, availability, polling, cancel), `readJobProgress`, `withDrawing` (an offer as the model reads it later), `readDrawing` (one sent back by a private chat), `POST /drawing` (NDJSON: start/progress/working/done/error) and `/drawing/decline`; shapes and the stored `Drawing`; the card under a reply |
 | `server/pocket-tts.ts`, `deploy/pocket-tts/` | Pocket TTS, reading aloud's second engine: `pocketTts` (a client per language server, one request at a time), `pocketVoices`; the image (CPU PyTorch, weights and voices baked in) and the chart's `pocketTts` |
 | `shared/stretch.ts` | the reading-aloud speed: the slider's range and step (`isSpeechRate`, `toSpeechRate`, `SPEECH_RATE_MARKS`), `stretcher` (WSOLA on the stream, pitch kept, the pace asked per frame), `stretchAll` |
 | `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.english_speech_rate`, `french_speech_rate`, `show_times`, migrations 024-025; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |

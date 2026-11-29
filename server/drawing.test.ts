@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fitHistory } from './context.ts';
 import {
   DRAWING_INSTRUCTIONS,
@@ -8,47 +8,107 @@ import {
   drawingInTurn,
   drawingService,
   getDrawing,
+  parseDrawingModels,
+  readJobProgress,
   setDrawing,
   type DrawingConfig,
+  type DrawProgress,
 } from './drawing.ts';
 import type { DB } from './db.ts';
 import type { ChatMessage } from './ollama.ts';
 import type { SessionUser } from './sessions.ts';
-import { call, setupApp, signIn, unstamp, type TestApp } from './testing.ts';
+import { call, ORIGIN, setupApp, signIn, unstamp, type TestApp } from './testing.ts';
 import { setRole } from './users.ts';
 
 // A picture's bytes as sd-server sends them: base64 PNG (the signature is enough here).
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64');
 const DESCRIPTION = 'A red lighthouse on a rocky coast at sunset, waves breaking below, warm light, oil painting.';
 
-type Request = { url: string; body?: Record<string, unknown> };
+type Request = { url: string; auth?: string; body?: Record<string, unknown> };
+type JobState = { status: string; queue_position?: number; progress?: Record<string, unknown>; result?: unknown; error?: unknown } | 'blip';
 
-/** A stand-in for sd-server: its model list, txt2img (held while `hold` is set), or nothing at all when down. */
+const KROMA = { diffusion_model: 'diffusion_models/kroma.gguf', llm: 'text_encoders/qwen.gguf', vae: 'vae/wan.safetensors' };
+const KROMA_MODELS = 'diffusion_model=diffusion_models/kroma.gguf, llm=text_encoders/qwen.gguf,vae=vae/wan.safetensors';
+const sampling = (completed: number) => ({ status: 'generating', progress: { stage: 'sampling', completed, total: 8, unit: 'steps' } });
+/** A first picture as legion's server reports it: queued, the model loading, getting ready, the steps, decoding, done. */
+const FIRST_PICTURE: JobState[] = [
+  { status: 'queued', queue_position: 1 },
+  { status: 'generating', progress: { stage: 'waiting' } },
+  { status: 'generating', progress: { stage: 'loading' } },
+  { status: 'generating', progress: { stage: 'preparing', completed: null, total: null, unit: null } },
+  sampling(1),
+  sampling(1), // the same again: nothing new to say
+  sampling(2),
+  { status: 'generating', progress: { stage: 'vae_decode' } },
+  { status: 'generating', progress: { stage: 'encoding', detail: 'image' } },
+  { status: 'completed', result: { output_format: 'png', images: [{ index: 0, b64_json: PNG }] } },
+];
+const DONE: JobState[] = [sampling(1), { status: 'completed', result: { images: [{ index: 0, b64_json: PNG }] } }];
+
+/**
+ * A stand-in for sd-server's native API: its recipes and files, img_gen (202 and a job, unless `refuse` says
+ * otherwise), and each job stepping through `script` one poll at a time, staying on the last state. `key` makes
+ * every route want it; `down` makes every request fail as an unreachable host does.
+ */
 function fakeImageServer() {
+  let made = 0;
   const server = {
     requests: [] as Request[],
-    models: [{ id: 'sd-cpp-local', object: 'model' }] as unknown[],
     down: false,
-    status: 200,
-    hold: undefined as Promise<void> | undefined,
+    key: undefined as string | undefined,
+    recipes: ['krea2-turbo', 'flux1-schnell'],
+    files: [...Object.values(KROMA), 'diffusion_models/flux1-schnell.gguf'],
+    refuse: undefined as { status: number; body: object } | undefined,
+    script: DONE,
+    jobs: new Map<string, { polls: number; cancelled: boolean }>(),
+    cancels: [] as string[],
+    /** Polls that fail as a dropped connection does, then answer again. */
+    pollBlips: 0,
+    pollStatus: 200,
     fetcher: (async (input: string | URL | globalThis.Request, init?: RequestInit) => {
       const url = String(input);
-      server.requests.push({ url, ...(init?.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
+      const path = new URL(url).pathname;
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      server.requests.push({ url, ...(auth ? { auth } : {}), ...(init?.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
       if (server.down) throw new TypeError('fetch failed');
-      if (url.endsWith('/v1/models')) return Response.json({ data: server.models });
-      if (url.endsWith('/sdapi/v1/txt2img')) {
-        await server.hold;
-        if (server.status !== 200) return Response.json({ error: 'prompt required' }, { status: server.status });
-        return Response.json({ images: [PNG], parameters: {}, info: '' });
+      if (server.key && auth !== `Bearer ${server.key}`) return Response.json({ error: 'unauthorized' }, { status: 401 });
+      if (path === '/sdcpp/v1/recipes') return Response.json({ recipes: server.recipes.map((id) => ({ id })), errors: [] });
+      if (path === '/sdcpp/v1/model-files') return Response.json({ files: server.files.map((id) => ({ id, name: id.split('/').pop() })), errors: [] });
+      if (path === '/sdcpp/v1/img_gen') {
+        if (server.refuse) return Response.json(server.refuse.body, { status: server.refuse.status });
+        const id = `job_${++made}`;
+        server.jobs.set(id, { polls: 0, cancelled: false });
+        return Response.json({ id, kind: 'img_gen', status: 'queued', poll_url: `/sdcpp/v1/jobs/${id}` }, { status: 202 });
+      }
+      const job = /^\/sdcpp\/v1\/jobs\/([^/]+)(\/cancel)?$/.exec(path);
+      if (job) {
+        const state = server.jobs.get(job[1]!);
+        if (job[2]) {
+          server.cancels.push(job[1]!);
+          if (state) state.cancelled = true;
+          return Response.json({ id: job[1], cancel_requested: true, status: 'generating' });
+        }
+        if (server.pollBlips > 0) {
+          server.pollBlips--;
+          throw new TypeError('fetch failed');
+        }
+        if (server.pollStatus !== 200 || !state) return Response.json({ error: 'job not found' }, { status: state ? server.pollStatus : 404 });
+        if (state.cancelled) return Response.json({ id: job[1], status: 'cancelled', error: { code: 'cancelled', message: 'job cancelled by client' } });
+        const now = server.script[Math.min(state.polls++, server.script.length - 1)]!;
+        if (now === 'blip') throw new TypeError('fetch failed');
+        return Response.json({ id: job[1], ...now });
       }
       return new Response('not found', { status: 404 });
     }) as typeof fetch,
-    draws: () => server.requests.filter((r) => r.url.endsWith('/txt2img')),
+    submits: () => server.requests.filter((r) => r.url.endsWith('/img_gen')),
   };
   return server;
 }
 
-const CONFIG: DrawingConfig = { url: 'http://drawing.test:1234/', users: 'admins', steps: 8, cfgScale: 1 };
+const CONFIG: DrawingConfig = { url: 'http://drawing.test:1234/', users: 'admins', recipe: 'krea2-turbo', models: KROMA_MODELS };
+/** The service on a fake server, polling every few milliseconds. */
+const serviceOn = (server: ReturnType<typeof fakeImageServer>, config: Partial<DrawingConfig> = {}, now?: () => number) =>
+  drawingService({ ...CONFIG, ...config }, { fetcher: server.fetcher, pollMs: 2, ...(now ? { now } : {}) })!;
 const user = (role: 'user' | 'admin'): SessionUser => ({ id: 1, username: 'u', name: 'u', role });
 
 type Event = { type: string; [k: string]: unknown };
@@ -64,7 +124,7 @@ const messagesOf = async (app: TestApp, cookie: string, id: number) =>
 /** An app with an image server, alice an admin (and bob not, unless the server lets everyone draw). */
 async function setup(config: Partial<DrawingConfig> = {}) {
   const server = fakeImageServer();
-  const drawing = drawingService({ ...CONFIG, ...config }, server.fetcher)!;
+  const drawing = serviceOn(server, config);
   const ctx = setupApp({ drawing });
   const alice = await signIn(ctx, 'alice');
   setRole(ctx.db, 'alice', 'admin');
@@ -128,69 +188,161 @@ describe('the draw_picture call', () => {
 describe('the image server', () => {
   it('lets admins draw, or everyone when set', () => {
     const server = fakeImageServer();
-    const admins = drawingService(CONFIG, server.fetcher)!;
+    const admins = serviceOn(server);
     expect([admins.allowed(user('admin')), admins.allowed(user('user'))]).toEqual([true, false]);
-    const everyone = drawingService({ ...CONFIG, users: 'everyone' }, server.fetcher)!;
-    expect(everyone.allowed(user('user'))).toBe(true);
-    expect(drawingService({ ...CONFIG, url: '' }, server.fetcher)).toBeUndefined();
+    expect(serviceOn(server, { users: 'everyone' }).allowed(user('user'))).toBe(true);
+    expect(drawingService({ ...CONFIG, url: '' })).toBeUndefined();
   });
 
-  it('is available only with a model loaded, asked at most every 30 seconds', async () => {
+  it('reads the files as slot=id pairs, and refuses anything else at start', () => {
+    expect(parseDrawingModels(KROMA_MODELS)).toEqual(KROMA);
+    for (const bad of ['', 'vae', '=vae/x.safetensors', 'vae=', 'Diffusion Model=x.gguf']) expect(() => parseDrawingModels(bad), bad).toThrow();
+    expect(() => drawingService({ ...CONFIG, models: 'vae' })).toThrow('HEARTH_DRAWING_MODELS');
+  });
+
+  it('is available when it has the recipe and every file, asked at most every 30 seconds, and says why not once', async () => {
     const server = fakeImageServer();
     let now = 1_000_000;
-    const service = drawingService(CONFIG, server.fetcher, () => now)!;
-    expect(await service.available()).toBe(true);
-    expect(server.requests.map((r) => r.url)).toEqual(['http://drawing.test:1234/v1/models']);
-    server.models = []; // started without a model: it answers but can't draw
-    now += 29_000;
-    expect(await service.available()).toBe(true); // still the answer from before
-    now += 2000;
-    expect(await service.available()).toBe(false);
-    server.down = true;
-    now += 31_000;
-    expect(await service.available()).toBe(false);
-    expect(server.requests).toHaveLength(3);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const service = serviceOn(server, {}, () => now);
+      expect(await service.available()).toBe(true);
+      expect(server.requests.map((r) => new URL(r.url).pathname).sort()).toEqual(['/sdcpp/v1/model-files', '/sdcpp/v1/recipes']);
+      server.files = server.files.filter((f) => f !== KROMA.vae);
+      now += 29_000;
+      expect(await service.available()).toBe(true); // still the answer from before
+      now += 2000;
+      expect(await service.available()).toBe(false);
+      now += 31_000;
+      expect(await service.available()).toBe(false);
+      expect(errors.mock.calls.map((c) => c[0])).toEqual([`drawing: the image server can't draw: it has no file ${KROMA.vae}`]);
+      server.files.push(KROMA.vae);
+      server.recipes = ['flux1-schnell'];
+      now += 31_000;
+      expect(await service.available()).toBe(false);
+      expect(errors.mock.calls.at(-1)![0]).toBe("drawing: the image server can't draw: it has no recipe krea2-turbo");
+      server.down = true; // switched off: the usual state for a laptop, no log line
+      now += 31_000;
+      expect(await service.available()).toBe(false);
+      expect(errors).toHaveBeenCalledTimes(2);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
-  it("sends the description, the size, the model's steps and guidance and the seed, and returns the picture", async () => {
+  it('sends its key, and is unavailable, saying so, when the key is wrong', async () => {
     const server = fakeImageServer();
-    const service = drawingService({ ...CONFIG, steps: 20, cfgScale: 4.5 }, server.fetcher)!;
-    expect(await service.draw({ prompt: DESCRIPTION, width: 1024, height: 768, seed: 42 })).toBe(PNG);
-    expect(server.draws()).toEqual([
-      {
-        url: 'http://drawing.test:1234/sdapi/v1/txt2img',
-        body: { prompt: DESCRIPTION, negative_prompt: '', width: 1024, height: 768, steps: 20, cfg_scale: 4.5, seed: 42, batch_size: 1 },
-      },
+    server.key = 'k3y';
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await serviceOn(server, { apiKey: 'k3y' }).available()).toBe(true);
+      expect(server.requests.every((r) => r.auth === 'Bearer k3y')).toBe(true);
+      expect(await serviceOn(server, { apiKey: 'wrong' }).available()).toBe(false);
+      expect(await serviceOn(server).available()).toBe(false);
+      expect(errors.mock.calls[0]![0]).toContain("it refused hearth's key");
+      await expect(serviceOn(server, { apiKey: 'wrong' }).draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).rejects.toThrow("refused hearth's key");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('names the recipe and its files on every picture, with the description, size and seed, and the recipe\'s own steps unless set', async () => {
+    const server = fakeImageServer();
+    expect(await serviceOn(server).draw({ prompt: DESCRIPTION, width: 1024, height: 768, seed: 42 })).toBe(PNG);
+    await serviceOn(server, { steps: 20, cfgScale: 4.5 }).draw({ prompt: DESCRIPTION, width: 768, height: 1024, seed: 43 });
+    const schnell = 'diffusion_model=diffusion_models/flux1-schnell.gguf,vae=vae/ae.safetensors';
+    await serviceOn(server, { recipe: 'flux1-schnell', models: schnell }).draw({ prompt: DESCRIPTION, width: 1024, height: 1024, seed: 44 });
+    const base = { prompt: DESCRIPTION, negative_prompt: '', batch_count: 1, output_format: 'png', model: { recipe: 'krea2-turbo', models: KROMA } };
+    expect(server.submits().map((r) => r.body)).toEqual([
+      { ...base, width: 1024, height: 768, seed: 42 },
+      { ...base, width: 768, height: 1024, seed: 43, sample_params: { sample_steps: 20, guidance: { txt_cfg: 4.5 } } },
+      { ...base, width: 1024, height: 1024, seed: 44, model: { recipe: 'flux1-schnell', models: { diffusion_model: 'diffusion_models/flux1-schnell.gguf', vae: 'vae/ae.safetensors' } } },
     ]);
   });
 
-  it('draws one picture at a time, and says when one waits', async () => {
+  it('reports each new stage once: queued, loading, getting ready, each step, finishing', async () => {
     const server = fakeImageServer();
-    const service = drawingService(CONFIG, server.fetcher)!;
-    let release!: () => void;
-    server.hold = new Promise<void>((r) => (release = r));
-    const queued: string[] = [];
-    const first = service.draw({ prompt: 'one', width: 8, height: 8, seed: 1 }, { onQueued: () => queued.push('one') });
-    const second = service.draw({ prompt: 'two', width: 8, height: 8, seed: 2 }, { onQueued: () => queued.push('two') });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(server.draws().map((r) => r.body!.prompt)).toEqual(['one']);
-    expect(queued).toEqual(['two']);
-    release();
-    await Promise.all([first, second]);
-    expect(server.draws().map((r) => r.body!.prompt)).toEqual(['one', 'two']);
+    server.script = FIRST_PICTURE;
+    const seen: DrawProgress[] = [];
+    expect(await serviceOn(server).draw({ prompt: 'x', width: 8, height: 8, seed: 1 }, { onProgress: (p) => seen.push(p) })).toBe(PNG);
+    expect(seen).toEqual([
+      { stage: 'queued', position: 1 },
+      { stage: 'preparing' }, // the execution lock, a moment on the way in
+      { stage: 'loading' },
+      { stage: 'preparing' },
+      { stage: 'drawing', step: 1, steps: 8 },
+      { stage: 'drawing', step: 2, steps: 8 },
+      { stage: 'finishing' },
+    ]);
   });
 
-  it('says plainly when the computer is off, and remembers it for the next offer', async () => {
+  it('reads stages it doesn\'t know as nothing new, and sampling without steps as getting ready', () => {
+    expect(readJobProgress({ status: 'generating', progress: { stage: 'adetailer' } })).toBeUndefined();
+    expect(readJobProgress({ status: 'generating', progress: { stage: 'sampling', completed: null, total: null, unit: null } })).toEqual({ stage: 'preparing' });
+    expect(readJobProgress({ status: 'generating', progress: { stage: 'sampling', completed: 1, total: 2, unit: 'images' } })).toEqual({ stage: 'preparing' });
+    expect(readJobProgress({ status: 'generating', progress: { stage: 'conditioning' } })).toEqual({ stage: 'preparing' });
+    expect(readJobProgress({ status: 'queued', queue_position: 0 })).toEqual({ stage: 'queued' });
+  });
+
+  it("says what went wrong when the job fails, as when a model won't load", async () => {
     const server = fakeImageServer();
-    const service = drawingService(CONFIG, server.fetcher)!;
-    server.down = true;
-    await expect(service.draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).rejects.toThrow("The computer that draws pictures isn't answering. It may be switched off.");
+    server.script = [{ status: 'generating', progress: { stage: 'loading' } }, { status: 'failed', error: { code: 'generation_failed', message: 'failed to load diffusion_model' } }];
+    await expect(serviceOn(server).draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).rejects.toThrow("The image server couldn't draw it: failed to load diffusion_model.");
+  });
+
+  it('cancels the job when stopped, and when it takes too long', async () => {
+    const server = fakeImageServer();
+    server.script = [sampling(1)]; // never finishes
+    const stop = new AbortController();
+    const drawing = serviceOn(server).draw({ prompt: 'x', width: 8, height: 8, seed: 1 }, { onProgress: () => stop.abort(), signal: stop.signal });
+    await expect(drawing).rejects.toThrow('Stopped.');
+    expect(server.cancels).toEqual(['job_1']);
+
+    let now = 0;
+    const slow = serviceOn(server, {}, () => now);
+    const late = slow.draw({ prompt: 'x', width: 8, height: 8, seed: 1 }, { onProgress: () => (now += 7 * 60_000) });
+    await expect(late).rejects.toThrow('The picture took too long, so it was cancelled.');
+    expect(server.cancels).toEqual(['job_1', 'job_2']);
+  });
+
+  it('says when the job was cancelled on the server, or lost there', async () => {
+    const server = fakeImageServer();
+    server.script = [{ status: 'cancelled', error: { code: 'cancelled' } }];
+    await expect(serviceOn(server).draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).rejects.toThrow('The picture was cancelled on the image server.');
+    server.script = DONE;
+    server.pollStatus = 410;
+    await expect(serviceOn(server).draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).rejects.toThrow('The image server lost the picture');
+  });
+
+  it('rides out a few failed polls, and gives up as switched off after more', async () => {
+    const server = fakeImageServer();
+    server.pollBlips = 5;
+    expect(await serviceOn(server).draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).toBe(PNG);
+    // Five, an answer, five more: never six in a row, so it carries on.
+    const blips = Array<JobState>(5).fill('blip');
+    server.script = [...blips, sampling(1), ...blips, ...DONE];
+    expect(await serviceOn(server).draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).toBe(PNG);
+    server.script = DONE;
+    server.pollBlips = 6;
+    const service = serviceOn(server);
+    await expect(service.draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).rejects.toThrow("The computer that draws pictures isn't answering.");
     const before = server.requests.length;
-    expect(await service.available()).toBe(false);
-    expect(server.requests).toHaveLength(before); // known off: no second wait for a timeout
-    server.down = false;
-    server.status = 500;
-    await expect(service.draw({ prompt: 'x', width: 8, height: 8, seed: 1 })).rejects.toThrow('The image server answered 500.');
+    expect(await service.available()).toBe(false); // known off: no second wait for a timeout
+    expect(server.requests).toHaveLength(before);
+  });
+
+  it('says why the server refused the picture', async () => {
+    const server = fakeImageServer();
+    const draw = () => serviceOn(server).draw({ prompt: 'x', width: 8, height: 8, seed: 1 });
+    server.refuse = { status: 400, body: { code: 'invalid_model_config', error: 'unknown model or incorrect category: diffusion_model' } };
+    await expect(draw()).rejects.toThrow("The image server doesn't have the model hearth asks for (unknown model or incorrect category: diffusion_model).");
+    server.refuse = { status: 429, body: { error: 'queue full' } };
+    await expect(draw()).rejects.toThrow('too many pictures waiting');
+    server.refuse = { status: 500, body: { error: 'boom' } };
+    await expect(draw()).rejects.toThrow('The image server refused the picture (500: boom).');
+    server.refuse = undefined;
+    server.down = true;
+    await expect(draw()).rejects.toThrow("The computer that draws pictures isn't answering. It may be switched off.");
   });
 });
 
@@ -212,7 +364,7 @@ describe('a reply that offers a picture', () => {
       { role: 'tool', tool_name: 'draw_picture', content: DRAWING_SHOWN },
     ]);
     // Nothing is drawn by the offer itself: only the availability check went out.
-    expect(ctx.server.draws()).toEqual([]);
+    expect(ctx.server.submits()).toEqual([]);
 
     const reply = (await messagesOf(ctx.app, ctx.alice, id)).at(-1)!;
     expect(reply.content).toBe('Here is what I would draw.');
@@ -231,7 +383,7 @@ describe('a reply that offers a picture', () => {
     expect((await messagesOf(ctx.app, ctx.alice, id)).at(-1)!.drawing).toBeNull();
   });
 
-  it('is offered to admins only by default, to everyone when set, never in private chats, and keeps the prompt start steady', async () => {
+  it('is offered to admins only by default, to everyone when set, in private chats too, and keeps the prompt start steady', async () => {
     const ctx = await setup();
     const forAlice = await newChat(ctx.app, ctx.alice);
     await say(ctx.app, ctx.alice, forAlice, 'Hello');
@@ -249,7 +401,7 @@ describe('a reply that offers a picture', () => {
 
     const res = await call(ctx.app, ctx.alice, 'POST', '/private/0123456789abcdef0123456789abcdef/messages', { messages: [{ role: 'user', content: 'Hi' }] });
     await res.text();
-    expect(ctx.model.drawingOffered.at(-1)).toBe(false);
+    expect(ctx.model.drawingOffered.at(-1)).toBe(true);
 
     const open = await setup({ users: 'everyone' });
     const chat = await newChat(open.app, open.bob);
@@ -293,27 +445,100 @@ describe('a reply that offers a picture', () => {
   });
 });
 
+describe('a private chat', () => {
+  const PRIVATE = '/private/0123456789abcdef0123456789abcdef';
+  const send = async (ctx: Awaited<ReturnType<typeof setup>>, messages: object[]) =>
+    events(await call(ctx.app, ctx.alice, 'POST', `${PRIVATE}/messages`, { messages }));
+
+  it('shows the card and saves nothing; the browser sends the offer back, and the model reads what became of it', async () => {
+    const ctx = await setup();
+    ctx.model.draws = [{ prompt: DESCRIPTION, shape: 'portrait' }];
+    ctx.model.reply = ['Here is what I would draw.'];
+    const first = await send(ctx, [{ role: 'user', content: 'Draw me a lighthouse?' }]);
+    expect(first.map((e) => e.type)).toEqual(['start', 'drawing', 'delta', 'done']);
+    expect(first[1]).toEqual({ type: 'drawing', prompt: DESCRIPTION, shape: 'portrait' });
+    expect(ctx.db.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 0 });
+
+    // Drawn without a reply to record it on: the picture comes back, and nothing is written.
+    const drawn = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'portrait' }));
+    expect(drawn.map((e) => e.type)).toEqual(['start', 'progress', 'done']);
+    expect(ctx.db.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 0 });
+
+    ctx.model.reply = ['Glad you like it.'];
+    await send(ctx, [
+      { role: 'user', content: 'Draw me a lighthouse?' },
+      { role: 'assistant', content: 'Here is what I would draw.', drawing: { prompt: DESCRIPTION, shape: 'portrait', state: 'drawn', seed: 5 } },
+      { role: 'user', content: 'Love it.' },
+    ]);
+    const prompt = ctx.model.calls.at(-1)!;
+    const at = prompt.findIndex((m) => m.tool_calls?.length);
+    expect(prompt.slice(at, at + 3)).toEqual([
+      { role: 'assistant', content: '', tool_calls: [{ function: { name: 'draw_picture', arguments: { prompt: DESCRIPTION, shape: 'portrait' } } }] },
+      { role: 'tool', tool_name: 'draw_picture', content: 'The card was shown under your reply, and they drew the picture and saw it.' },
+      { role: 'assistant', content: 'Here is what I would draw.' },
+    ]);
+  });
+
+  it("ignores a drawing the browser sends that isn't well formed, or that sits on the user's message", async () => {
+    const ctx = await setup();
+    ctx.model.reply = ['Fine.'];
+    const offer = { prompt: DESCRIPTION, shape: 'square', state: 'offered' };
+    for (const drawing of [{ ...offer, shape: 'panorama' }, { ...offer, state: 'framed' }, { ...offer, prompt: ' ' }, { ...offer, prompt: 'x'.repeat(2001) }, 'a lighthouse']) {
+      await send(ctx, [
+        { role: 'user', content: 'Draw me a lighthouse?' },
+        { role: 'assistant', content: 'Here is what I would draw.', drawing },
+        { role: 'user', content: 'Thanks.' },
+      ]);
+      expect(ctx.model.calls.at(-1)!.some((m) => m.tool_calls?.length), JSON.stringify(drawing)).toBe(false);
+    }
+    await send(ctx, [{ role: 'user', content: 'Draw?', drawing: offer }, { role: 'assistant', content: 'Sure.' }, { role: 'user', content: 'Thanks.' }]);
+    expect(ctx.model.calls.at(-1)!.some((m) => m.tool_calls?.length)).toBe(false);
+  });
+});
+
 describe('drawing it', () => {
   it('streams the picture, and records on the reply that it was drawn, with the description used and its seed', async () => {
     const ctx = await setup();
     const { messageId } = await offered(ctx, 'portrait');
     const edited = `${DESCRIPTION} Seen from the beach.`;
     const list = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: edited, shape: 'portrait', messageId }));
-    expect(list.map((e) => e.type)).toEqual(['start', 'done']);
+    expect(list.map((e) => e.type)).toEqual(['start', 'progress', 'done']);
     const seed = list[0]!.seed as number;
     expect(list[0]).toEqual({ type: 'start', seed, width: 768, height: 1024 });
-    expect(list[1]).toEqual({ type: 'done', image: PNG, seed, width: 768, height: 1024 });
-    expect(ctx.server.draws()[0]!.body).toMatchObject({ prompt: edited, width: 768, height: 1024, seed });
+    expect(list[1]).toEqual({ type: 'progress', stage: 'drawing', step: 1, steps: 8 });
+    expect(list[2]).toEqual({ type: 'done', image: PNG, seed, width: 768, height: 1024 });
+    expect(ctx.server.submits()[0]!.body).toMatchObject({ prompt: edited, width: 768, height: 1024, seed, model: { recipe: 'krea2-turbo', models: KROMA } });
     expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toEqual({ prompt: edited, shape: 'portrait', state: 'drawn', seed });
     // The picture itself is stored nowhere.
     expect(JSON.stringify(ctx.db.prepare('SELECT * FROM messages').all())).not.toContain(PNG);
+  });
+
+  it('cancels the job on the image server when the page stops listening (the card\'s Stop)', async () => {
+    const ctx = await setup();
+    const { messageId } = await offered(ctx);
+    ctx.server.script = [sampling(1)]; // never finishes on its own
+    const stop = new AbortController();
+    const res = await ctx.app.request('/api/drawing', {
+      method: 'POST',
+      headers: { Cookie: ctx.alice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: DESCRIPTION, shape: 'square', messageId }),
+      signal: stop.signal,
+    });
+    const reader = res.body!.getReader();
+    const seen = new TextDecoder();
+    let text = '';
+    while (!text.includes('"progress"')) text += seen.decode((await reader.read()).value);
+    stop.abort();
+    await reader.cancel().catch(() => undefined);
+    await vi.waitFor(() => expect(ctx.server.cancels).toEqual(['job_1']));
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!.state).toBe('offered');
   });
 
   it('draws the same picture again from its seed, after a reload', async () => {
     const ctx = await setup();
     const { messageId } = await offered(ctx);
     await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId, seed: 1234 }));
-    expect(ctx.server.draws()[0]!.body).toMatchObject({ seed: 1234 });
+    expect(ctx.server.submits()[0]!.body).toMatchObject({ seed: 1234 });
     const fresh = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square' }));
     expect(fresh[0]!.seed).not.toBe(1234);
   });
@@ -338,7 +563,7 @@ describe('drawing it', () => {
     expect((await draw(ctx.alice, { prompt: 'x'.repeat(2001) })).status).toBe(400);
     expect((await draw(ctx.alice, { shape: 'panorama' })).status).toBe(400);
     expect((await draw(ctx.alice, { messageId: 'one' })).status).toBe(404);
-    expect(ctx.server.draws()).toEqual([]);
+    expect(ctx.server.submits()).toEqual([]);
   });
 
   it("never touches another user's reply, nor a reply that offered nothing", async () => {
@@ -350,7 +575,7 @@ describe('drawing it', () => {
     expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toEqual({ prompt: DESCRIPTION, shape: 'square', state: 'offered' });
     const question = (await messagesOf(ctx.app, ctx.alice, (await offered(ctx)).id))[0]!;
     expect((await draw(ctx.alice, question.id)).status).toBe(404);
-    expect(ctx.server.draws()).toEqual([]);
+    expect(ctx.server.submits()).toEqual([]);
   });
 
   it("can't record anything on another user's reply, even past the routes", async () => {

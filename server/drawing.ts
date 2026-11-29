@@ -122,6 +122,16 @@ export function getDrawing(db: DB, userId: number, messageId: number): Drawing |
 
 export const parseDrawing = (json: string | null): Drawing | null => (json ? (JSON.parse(json) as Drawing) : null);
 
+const STATES: readonly DrawingState[] = ['offered', 'drawn', 'declined'];
+/** A drawing as a browser sends it back with a private chat's history; null if it isn't a well-formed one. */
+export function readDrawing(value: unknown): Drawing | null {
+  const d = value as Partial<Drawing> | null;
+  if (!d || typeof d !== 'object' || typeof d.prompt !== 'string' || !isShape(d.shape) || !STATES.includes(d.state as DrawingState)) return null;
+  const prompt = d.prompt.trim();
+  if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS) return null;
+  return { prompt, shape: d.shape, state: d.state as DrawingState };
+}
+
 /** Records what became of a message's drawing; false if it isn't one of this user's. */
 export function setDrawing(db: DB, userId: number, messageId: number, drawing: Drawing): boolean {
   return (
@@ -135,47 +145,149 @@ export function setDrawing(db: DB, userId: number, messageId: number, drawing: D
 }
 
 // ── the image server ──
+//
+// sd-server's native job API (stable-diffusion.cpp, examples/server/api.md; checked against master-1154-3d0df00):
+// POST /sdcpp/v1/img_gen names the recipe and its files on every picture, so a picture is Kroma's even after
+// someone else's request left another model current (an applied selection stays current for every later
+// request that names none). It answers 202 with a job, and GET /sdcpp/v1/jobs/{id} reports the job's stage
+// (loading a model, sampling step n of 8, encoding) until it completes, fails or is cancelled. The A1111 route
+// hearth used first (/sdapi/v1/txt2img) used whatever model was current and never reported its step.
+// Measured on the owner's laptop (RTX 4060 8 GB, 32 GB RAM): Kroma's first picture 63 s, then ~29 s; a switch
+// to another recipe and back took 59 s and 45 s, and left both models in RAM (1.5 GB free) until the server's
+// idle unload.
 
-// sd-server's /sdapi/v1/progress never reports its step (sampling_step stays 0 throughout, measured on
-// master-1154), so the page shows the time taken instead.
-export type DrawFn = (job: { prompt: string; width: number; height: number; seed: number }, events?: { onQueued?: () => void }) => Promise<string>;
+/** What a picture is waiting on, for the card. */
+export type DrawProgress =
+  | { stage: 'queued'; position?: number }
+  | { stage: 'loading' }
+  | { stage: 'preparing' }
+  | { stage: 'drawing'; step: number; steps: number }
+  | { stage: 'finishing' };
+
+export type DrawFn = (
+  job: { prompt: string; width: number; height: number; seed: number },
+  events?: { onProgress?: (p: DrawProgress) => void; signal?: AbortSignal },
+) => Promise<string>;
 
 export type DrawingService = {
   /** Whether this user may draw (HEARTH_DRAWING_USERS). */
   allowed: (user: SessionUser) => boolean;
-  /** Whether the image server answers with a model loaded, checked at most every 30 seconds. */
+  /** Whether the image server answers and has the recipe and every file, checked at most every 30 seconds. */
   available: () => Promise<boolean>;
-  /** Draws one picture; the PNG, base64. */
+  /** Draws one picture; the PNG, base64. An abort cancels the job on the server. */
   draw: DrawFn;
 };
 
 const CHECK_EVERY_MS = 30_000;
-const CHECK_TIMEOUT_MS = 2000;
-/** A first picture loads the model (~60 s on the measured laptop); a queue can add as much again. */
-const DRAW_TIMEOUT_MS = 5 * 60_000;
+const CHECK_TIMEOUT_MS = 3000;
+const REQUEST_TIMEOUT_MS = 15_000;
+const POLL_MS = 500;
+/** Polls that may fail in a row (a blip on the network) before the picture is given up on. */
+const POLL_FAILURES = 6;
+/** A first picture loads the model (~60 s on the measured laptop), a switch as long again, and a queue more. */
+const DRAW_TIMEOUT_MS = 6 * 60_000;
 
-export type DrawingConfig = { url: string; users: DrawingUsers; steps: number; cfgScale: number };
+export type DrawingConfig = {
+  url: string;
+  users: DrawingUsers;
+  /** The recipe and its files, named on every picture: a recipe id from /sdcpp/v1/recipes, and slot=file id pairs from /sdcpp/v1/model-files. */
+  recipe: string;
+  models: string;
+  /** Overrides of the recipe's own steps and guidance; undefined uses the recipe's. */
+  steps?: number;
+  cfgScale?: number;
+  /** Sent as Authorization: Bearer, when sd-server was started with --api-key-file. */
+  apiKey?: string;
+};
 
-/** The image server at `config.url`, or undefined when there's none. */
-export function drawingService(config: DrawingConfig, fetcher: typeof fetch = fetch, now = Date.now): DrawingService | undefined {
+/** "diffusion_model=diffusion_models/x.gguf,llm=text_encoders/y.gguf" as {slot: file id}; throws on anything else. */
+export function parseDrawingModels(text: string): Record<string, string> {
+  const models: Record<string, string> = {};
+  for (const pair of text.split(',').map((p) => p.trim()).filter(Boolean)) {
+    const at = pair.indexOf('=');
+    const slot = pair.slice(0, at).trim();
+    const id = pair.slice(at + 1).trim();
+    if (at < 1 || !id || !/^[a-z0-9_]+$/.test(slot)) throw new Error(`HEARTH_DRAWING_MODELS: "${pair}" isn't slot=file (e.g. vae=vae/ae.safetensors).`);
+    models[slot] = id;
+  }
+  if (!Object.keys(models).length) throw new Error('HEARTH_DRAWING_MODELS names no files.');
+  return models;
+}
+
+/** A job's state as the card shows it, or undefined when there's nothing new to say (unknown stages included). */
+export function readJobProgress(job: { status?: string; queue_position?: number; progress?: { stage?: string; completed?: number | null; total?: number | null; unit?: string | null } }): DrawProgress | undefined {
+  const p = job.progress ?? {};
+  if (job.status === 'queued' || p.stage === 'queued') return { stage: 'queued', ...(job.queue_position ? { position: job.queue_position } : {}) };
+  switch (p.stage) {
+    // Every job passes through it on the way in (the execution lock), for a moment when nothing else runs; a
+    // job behind another is `queued`, with its place. Said as getting ready, not as waiting behind someone.
+    case 'waiting':
+    case 'preparing':
+    case 'conditioning':
+      return { stage: 'preparing' };
+    case 'loading':
+      return { stage: 'loading' };
+    case 'sampling':
+      return p.unit === 'steps' && Number.isInteger(p.completed) && Number.isInteger(p.total) && p.total! > 0
+        ? { stage: 'drawing', step: p.completed!, steps: p.total! }
+        : { stage: 'preparing' };
+    case 'vae_decode':
+    case 'encoding':
+      return { stage: 'finishing' };
+    default:
+      return undefined;
+  }
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true });
+  });
+
+/** The image server at `config.url`, or undefined when there's none. Throws on a malformed HEARTH_DRAWING_MODELS. */
+export function drawingService(
+  config: DrawingConfig,
+  { fetcher = fetch, now = Date.now, pollMs = POLL_MS }: { fetcher?: typeof fetch; now?: () => number; pollMs?: number } = {},
+): DrawingService | undefined {
   if (!config.url) return undefined;
   const base = config.url.replace(/\/+$/, '');
+  const models = parseDrawingModels(config.models);
+  const headers: Record<string, string> = config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {};
+  const call = (path: string, init: RequestInit = {}, timeout = REQUEST_TIMEOUT_MS) =>
+    fetcher(`${base}${path}`, { ...init, headers: { ...headers, ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(timeout) });
+
   let known: { up: boolean; at: number } | undefined;
   let checking: Promise<boolean> | undefined;
-  const check = async () => {
+  // Said once each time it changes, so a wrong key or a missing file shows up in the log without repeating.
+  let lastProblem: string | undefined;
+  const report = (problem: string | undefined) => {
+    if (problem !== lastProblem && problem) console.error(`drawing: the image server can't draw: ${problem}`);
+    lastProblem = problem;
+  };
+  const check = async (): Promise<boolean> => {
     try {
-      const res = await fetcher(`${base}/v1/models`, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
-      if (!res.ok) return false;
-      // Started without a model, the server answers but can't draw: it lists no models.
-      const body = (await res.json()) as { data?: unknown[] };
-      return !Array.isArray(body.data) || body.data.length > 0;
+      const [recipes, files] = await Promise.all([call('/sdcpp/v1/recipes', {}, CHECK_TIMEOUT_MS), call('/sdcpp/v1/model-files', {}, CHECK_TIMEOUT_MS)]);
+      if (recipes.status === 401 || files.status === 401) return report("it refused hearth's key (HEARTH_DRAWING_API_KEY)"), false;
+      if (!recipes.ok || !files.ok) return report(`it answered ${recipes.ok ? files.status : recipes.status}`), false;
+      const listed = ((await recipes.json()) as { recipes?: { id?: string }[] }).recipes ?? [];
+      const present = new Set((((await files.json()) as { files?: { id?: string }[] }).files ?? []).map((f) => f.id));
+      if (!listed.some((r) => r.id === config.recipe)) return report(`it has no recipe ${config.recipe}`), false;
+      const missing = Object.values(models).filter((id) => !present.has(id));
+      if (missing.length) return report(`it has no file ${missing.join(', ')}`), false;
+      report(undefined);
+      return true;
     } catch {
+      // Switched off or unreachable: the usual state for a laptop, not worth a log line.
       return false;
     }
   };
-  let turn: Promise<unknown> = Promise.resolve();
-  // Pictures asked for and not yet back, this one's included once it's asked.
-  let pending = 0;
+  const cancel = (id: string) => void call(`/sdcpp/v1/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => undefined);
+  const gone = () => {
+    known = { up: false, at: now() };
+    return new Error("The computer that draws pictures isn't answering. It may be switched off.");
+  };
+
   return {
     allowed: (user) => config.users === 'everyone' || user.role === 'admin',
     async available() {
@@ -188,44 +300,76 @@ export function drawingService(config: DrawingConfig, fetcher: typeof fetch = fe
       return checking;
     },
     async draw(job, events = {}) {
-      // One picture at a time: the server has one GPU, and a second request would only wait there instead.
-      const before = turn;
-      let done!: () => void;
-      turn = new Promise<void>((resolve) => (done = resolve));
-      if (pending++ > 0) events.onQueued?.();
-      await before;
+      const sample = {
+        ...(config.steps ? { sample_steps: config.steps } : {}),
+        ...(config.cfgScale ? { guidance: { txt_cfg: config.cfgScale } } : {}),
+      };
+      let submitted: Response;
       try {
-        // Not tied to the page's request: a picture can't be stopped once started, so it runs to the end and
-        // the next one waits for it, rather than starting beside it.
-        const res = await fetcher(`${base}/sdapi/v1/txt2img`, {
+        submitted = await call('/sdcpp/v1/img_gen', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt: job.prompt,
             negative_prompt: '',
             width: job.width,
             height: job.height,
-            steps: config.steps,
-            cfg_scale: config.cfgScale,
             seed: job.seed,
-            batch_size: 1,
+            batch_count: 1,
+            output_format: 'png',
+            ...(Object.keys(sample).length ? { sample_params: sample } : {}),
+            model: { recipe: config.recipe, models },
           }),
-          signal: AbortSignal.timeout(DRAW_TIMEOUT_MS),
         });
-        if (!res.ok) throw new Error(`The image server answered ${res.status}.`);
-        known = { up: true, at: now() };
-        const image = ((await res.json()) as { images?: unknown[] }).images?.[0];
-        if (typeof image !== 'string' || !image) throw new Error('The image server sent no picture.');
-        return image;
-      } catch (err) {
-        if (err instanceof TypeError || (err instanceof DOMException && err.name === 'TimeoutError')) {
-          known = { up: false, at: now() };
-          throw new Error("The computer that draws pictures isn't answering. It may be switched off.");
+      } catch {
+        throw gone();
+      }
+      if (submitted.status !== 202 && !submitted.ok) {
+        const why = (await submitted.json().catch(() => ({}))) as { code?: string; error?: string };
+        if (submitted.status === 401) throw new Error("The image server refused hearth's key.");
+        if (submitted.status === 429) throw new Error('The image server has too many pictures waiting. Try again in a minute.');
+        if (why.code === 'invalid_model_config') throw new Error(`The image server doesn't have the model hearth asks for (${why.error ?? config.recipe}).`);
+        throw new Error(`The image server refused the picture (${submitted.status}${why.error ? `: ${why.error}` : ''}).`);
+      }
+      const { id } = (await submitted.json()) as { id?: string };
+      if (!id) throw new Error('The image server gave no job for the picture.');
+      known = { up: true, at: now() };
+      const deadline = now() + DRAW_TIMEOUT_MS;
+      let said = '';
+      let failures = 0;
+      for (;;) {
+        await sleep(pollMs, events.signal);
+        if (events.signal?.aborted) {
+          cancel(id);
+          throw new Error('Stopped.');
         }
-        throw err;
-      } finally {
-        pending--;
-        done();
+        if (now() > deadline) {
+          cancel(id);
+          throw new Error('The picture took too long, so it was cancelled.');
+        }
+        let polled: { status?: string; result?: { images?: { b64_json?: string }[] }; error?: { message?: string } };
+        try {
+          const res = await call(`/sdcpp/v1/jobs/${encodeURIComponent(id)}`);
+          if (res.status === 404 || res.status === 410) throw new Error('The image server lost the picture (it may have restarted). Try again.');
+          if (!res.ok) throw new Error(`The image server answered ${res.status}.`);
+          polled = (await res.json()) as typeof polled;
+          failures = 0;
+        } catch (err) {
+          if (err instanceof Error && err.message.startsWith('The image server lost')) throw err;
+          if (++failures < POLL_FAILURES) continue;
+          throw gone();
+        }
+        if (polled.status === 'completed') {
+          const image = polled.result?.images?.[0]?.b64_json;
+          if (!image) throw new Error('The image server sent no picture.');
+          return image;
+        }
+        if (polled.status === 'failed') throw new Error(`The image server couldn't draw it: ${polled.error?.message ?? 'no reason given'}.`);
+        if (polled.status === 'cancelled') throw new Error('The picture was cancelled on the image server.');
+        const progress = readJobProgress(polled);
+        if (progress && JSON.stringify(progress) !== said) {
+          said = JSON.stringify(progress);
+          events.onProgress?.(progress);
+        }
       }
     },
   };
@@ -243,8 +387,9 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
   const refuse = (c: Context<Env>) =>
     service.allowed(c.get('user')) ? undefined : c.json({ error: 'Drawing pictures is only for admins here.' }, 403);
 
-  // Draws one picture, as NDJSON: start (the seed and size), queued (behind another picture), then done (the
-  // PNG, base64) or error. With a messageId the card's outcome and seed are saved on that reply; never the picture.
+  // Draws one picture, as NDJSON: start (the seed and size), progress (queued, loading, preparing, drawing step n
+  // of m, finishing), then done (the PNG, base64) or error. With a messageId the card's outcome and seed are
+  // saved on that reply; never the picture. A closed connection (the card's Stop) cancels the job.
   api.post('/drawing', async (c) => {
     const refused = refuse(c);
     if (refused) return refused;
@@ -263,13 +408,18 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
     c.header('Cache-Control', 'no-cache');
     return stream(c, async (s) => {
+      const stop = new AbortController();
+      s.onAbort(() => stop.abort());
       let writes: Promise<unknown> = Promise.resolve();
       const send = (event: object) => (writes = writes.then(() => s.write(`${JSON.stringify(event)}\n`)).catch(() => undefined));
       await send({ type: 'start', seed, width, height });
-      // Something every few seconds, so no proxy on the way takes the quiet half minute for a dead connection.
+      // Something every few seconds, so no proxy on the way takes a long load for a dead connection.
       const alive = setInterval(() => void send({ type: 'working' }), KEEPALIVE_MS);
       try {
-        const image = await service.draw({ prompt, width, height, seed }, { onQueued: () => void send({ type: 'queued' }) });
+        const image = await service.draw(
+          { prompt, width, height, seed },
+          { onProgress: (p) => void send({ type: 'progress', ...p }), signal: stop.signal },
+        );
         if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed });
         await send({ type: 'done', image, seed, width, height });
       } catch (err) {

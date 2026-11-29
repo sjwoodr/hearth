@@ -11,7 +11,7 @@ tests:
           content: {name: HEARTH_DRAWING_URL}
           any: true
         template: api.yaml
-  - it: points the api at the image server, for admins by default, with a turbo model's steps
+  - it: points the api at the image server, for admins by default, leaving the recipe, files and steps to hearth's defaults
     documentSelector: {path: kind, value: Deployment}
     set: {drawing.url: "http://192.0.2.20:1234"}
     asserts:
@@ -22,16 +22,38 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: HEARTH_DRAWING_USERS, value: admins}
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: HEARTH_DRAWING_STEPS, value: "8"}
         template: api.yaml
-      - contains:
+      - notContains:
           path: spec.template.spec.containers[0].env
-          content: {name: HEARTH_DRAWING_CFG_SCALE, value: "1"}
-  - it: lets everyone draw when set
+          content: {name: HEARTH_DRAWING_RECIPE}
+          any: true
+        template: api.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_MODELS}
+          any: true
+        template: api.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_STEPS}
+          any: true
+        template: api.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_API_KEY}
+          any: true
+        template: api.yaml
+  - it: takes another recipe, its steps and guidance, lets everyone draw, and reads the key from a Secret
     documentSelector: {path: kind, value: Deployment}
-    set: {drawing.url: "http://192.0.2.20:1234", drawing.users: everyone, drawing.steps: 28, drawing.cfgScale: 4.5}
+    values: [../ci/test-values.yaml]
+    set:
+      drawing.url: "http://192.0.2.20:1234"
+      drawing.users: everyone
+      drawing.recipe: flux1-schnell
+      drawing.models: {diffusion_model: diffusion_models/schnell.gguf, clip_l: text_encoders/clip_l.safetensors, t5xxl: text_encoders/t5xxl.safetensors, vae: vae/ae.safetensors}
+      drawing.steps: 4
+      drawing.cfgScale: 1.5
+      drawing.apiKeySecret.name: hearth-drawing
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -39,14 +61,35 @@ tests:
         template: api.yaml
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: HEARTH_DRAWING_STEPS, value: "28"}
+          content: {name: HEARTH_DRAWING_RECIPE, value: flux1-schnell}
+        template: api.yaml
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: HEARTH_DRAWING_CFG_SCALE, value: "4.5"}
+          content: {name: HEARTH_DRAWING_MODELS, value: "clip_l=text_encoders/clip_l.safetensors,diffusion_model=diffusion_models/schnell.gguf,t5xxl=text_encoders/t5xxl.safetensors,vae=vae/ae.safetensors"}
+        template: api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_STEPS, value: "4"}
+        template: api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_CFG_SCALE, value: "1.5"}
+        template: api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HEARTH_DRAWING_API_KEY
+            valueFrom: {secretKeyRef: {name: hearth-drawing, key: api-key}}
         template: api.yaml
   - it: refuses anything but admins or everyone
     set: {drawing.url: "http://192.0.2.20:1234", drawing.users: admin}
     asserts:
       - failedTemplate:
           errorMessage: 'drawing.users must be admins or everyone, not "admin"'
+        template: api.yaml
+  - it: refuses a recipe without its files
+    set: {drawing.url: "http://192.0.2.20:1234", drawing.recipe: flux1-schnell}
+    asserts:
+      - failedTemplate:
+          errorMessage: "drawing.models must name the files of drawing.recipe (slot: file id)"
         template: api.yaml

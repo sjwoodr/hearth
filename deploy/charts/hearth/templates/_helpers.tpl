@@ -96,10 +96,36 @@ capabilities:
   value: {{ .url | quote }}
 - name: HEARTH_DRAWING_USERS
   value: {{ .users | quote }}
+{{- if and .recipe (not .models) }}
+{{- fail "drawing.models must name the files of drawing.recipe (slot: file id)" }}
+{{- end }}
+{{- with .recipe }}
+- name: HEARTH_DRAWING_RECIPE
+  value: {{ . | quote }}
+{{- end }}
+{{- $pairs := list }}
+{{- range $slot, $file := .models }}
+{{- $pairs = append $pairs (printf "%s=%s" $slot $file) }}
+{{- end }}
+{{- if $pairs }}
+- name: HEARTH_DRAWING_MODELS
+  value: {{ join "," $pairs | quote }}
+{{- end }}
+{{- with .steps }}
 - name: HEARTH_DRAWING_STEPS
-  value: {{ .steps | quote }}
+  value: {{ . | quote }}
+{{- end }}
+{{- with .cfgScale }}
 - name: HEARTH_DRAWING_CFG_SCALE
-  value: {{ .cfgScale | quote }}
+  value: {{ . | quote }}
+{{- end }}
+{{- with .apiKeySecret }}
+{{- if .name }}
+- name: HEARTH_DRAWING_API_KEY
+  valueFrom:
+    secretKeyRef: {name: {{ .name | quote }}, key: {{ .key | default "api-key" | quote }}}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end -}}

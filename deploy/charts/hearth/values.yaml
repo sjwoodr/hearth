@@ -88,15 +88,26 @@ pocketTts:
   tolerations: []
 
 # Drawing pictures (README "Drawing pictures"): stable-diffusion.cpp's sd-server on a machine with a GPU,
-# outside the cluster, e.g. http://192.168.1.20:1234. The model offers a picture on a card; nothing is drawn
-# until the user presses Draw, and the picture is never stored. Empty url: off. `users`: who may draw,
-# admins or everyone. Steps and cfgScale suit a few-step turbo model (8 and 1); a full model wants
-# ~20-30 and ~4. The api must be allowed to reach the address (a NetworkPolicy, if you use them).
+# outside the cluster, e.g. http://192.168.1.20:1234, started with --model-dir. The model offers a picture on
+# a card; nothing is drawn until the user presses Draw, and the picture is never stored. Empty url: off.
+# `users`: who may draw, admins or everyone. Every picture names a recipe and its files, so another client's
+# model left current can't draw hearth's picture: empty `recipe` and `models` use hearth's (Kroma: krea2-turbo
+# with diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf, text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf and
+# vae/wan_2.1_vae.safetensors). For another, set both: `models` maps each slot to a file id, as the server's
+# /sdcpp/v1/model-files lists them (empty here so a values file's map isn't merged with Kroma's). `steps`
+# and `cfgScale`: null uses the recipe's own. `apiKeySecret`: a Secret holding
+# the key sd-server reads with --api-key-file (never put the key in values). The api must be allowed to reach
+# the address (a NetworkPolicy, if you use them).
 drawing:
   url: ""
   users: admins
-  steps: 8
-  cfgScale: 1
+  recipe: ""
+  models: {}
+  steps: null
+  cfgScale: null
+  apiKeySecret:
+    name: ""
+    key: api-key
 
 # Web search through SearXNG, e.g. http://searxng.searxng.svc:8080; "off" disables the tool.
 searxngUrl: "off"

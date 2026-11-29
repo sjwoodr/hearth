@@ -103,7 +103,7 @@ const newPrivateId = () => Array.from(crypto.getRandomValues(new Uint8Array(16))
 
 /** The chat as a private request sends it: no ids or image bytes, and when each was sent, for the model's sense of time. */
 const privateHistory = (messages: ViewMessage[]): PrivateMessage[] =>
-  messages.map((m) => ({ role: m.role, content: m.content, imageCount: m.image_count, sources: m.sources, at: m.created_at }));
+  messages.map((m) => ({ role: m.role, content: m.content, imageCount: m.image_count, sources: m.sources, at: m.created_at, drawing: m.drawing ?? null }));
 /** How often a page that lost its stream checks whether the reply is saved yet. */
 const CATCH_UP_POLL_MS = 2000;
 
@@ -202,6 +202,11 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
       setHighlight({ focus: ids.includes(r.best) ? r.best : r.start, ids });
     },
     [messages],
+  );
+  // A picture card's outcome, kept on its message: a private chat sends it back, so the model knows what it offered.
+  const onDrawing = useCallback(
+    (messageId: number, drawing: Drawing) => setMessages((ms) => ms.map((m) => (m.id === messageId ? { ...m, drawing } : m))),
+    [],
   );
   // A web search the model asked for, waiting on the user's answer; and the one running now.
   const [searchRequest, setSearchRequest] = useState<string | null>(null);
@@ -690,6 +695,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
                 highlight={!!highlight?.ids.includes(m.id)}
                 showTime={showTimes}
                 canDraw={canDraw}
+                onDrawing={onDrawing}
                 {...(m.recalled?.length ? { timeOf, onJump: jumpTo, assistant } : {})}
               />
               {foldsHere.map(foldNote)}
@@ -921,6 +927,8 @@ type BubbleProps = {
   showTime?: boolean;
   /** Whether the Draw button on a reply's picture card works for this user. */
   canDraw?: boolean;
+  /** What became of a reply's picture card (drawn, declined), kept on the message so a private chat sends it back. */
+  onDrawing?: (messageId: number, drawing: Drawing) => void;
 };
 
 /** When a message was sent, in this browser's time zone: "5:15 PM", with the day when it isn't today. */
@@ -943,7 +951,7 @@ function sentLabel(sqliteUtc: string): { short: string; full: string } {
 /** A fenced code block (``` or ~~~) anywhere in the text: the only replies that get Show raw. */
 const hasCodeFence = (text: string) => /^ {0,3}(`{3,}|~{3,})/m.test(text);
 
-const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, canDraw = false }: BubbleProps) {
+const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, canDraw = false, onDrawing }: BubbleProps) {
   const { id, role, content } = message;
   // Raw: a reply's text exactly as stored, Markdown and all, to read or copy as sent.
   const [raw, setRaw] = useState(false);
@@ -982,7 +990,13 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
         {body}
         {role === 'assistant' && message.sources?.length ? <Sources sources={message.sources} /> : null}
         {role === 'assistant' && !streaming && message.drawing ? (
-          <DrawingCard messageId={id !== undefined && id > 0 ? id : undefined} drawing={message.drawing} canDraw={canDraw} />
+          <DrawingCard
+            messageId={id !== undefined && id > 0 ? id : undefined}
+            pictureKey={id}
+            drawing={message.drawing}
+            canDraw={canDraw}
+            onChange={(drawing) => id !== undefined && onDrawing?.(id, drawing)}
+          />
         ) : null}
       </div>
       {(sent || canShowRaw || canSpeak || (role === 'assistant' && message.note)) && (
