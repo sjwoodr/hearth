@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type ActiveModel, type ModelInfo, type ModelPause } from './api.ts';
+import { api, type ActiveModel, type DrawingModels, type ModelInfo, type ModelPause } from './api.ts';
 
 const CAPABILITIES = ['vision', 'thinking', 'tools'] as const;
 const LABELS: Record<(typeof CAPABILITIES)[number], string> = { vision: 'photos', thinking: 'Think', tools: 'web search' };
@@ -32,9 +32,25 @@ export function ModelControls({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // The drawing model (server/drawing.ts): absent when there's no image server, or nothing to choose between.
+  const [drawing, setDrawing] = useState<DrawingModels | null>(null);
+
   useEffect(() => {
     api.models().then(setData, (err) => setError(err instanceof Error ? err.message : String(err)));
+    api.drawingModels().then(setDrawing, () => setDrawing(null));
   }, []);
+
+  async function chooseDrawing(id: string) {
+    setBusy(true);
+    setError('');
+    try {
+      setDrawing(await api.setDrawingModel(id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function setPause(run: () => Promise<{ pause: ModelPause | null }>) {
     setBusy(true);
@@ -134,6 +150,34 @@ export function ModelControls({
             );
           })}
         </ul>
+      )}
+      {drawing && drawing.models.length > 1 && (
+        <section className="drawing-models" aria-labelledby="drawing-models-title">
+          <h4 id="drawing-models-title">Drawing</h4>
+          <p className="muted">
+            The model that draws pictures, for everyone, and who may draw follows it. Others see the change the next time they
+            open hearth. The first picture after a switch waits up to a minute while the model loads.
+          </p>
+          <ul className="model-list">
+            {drawing.models.map((m, i) => {
+              const current = m.id === drawing.current;
+              return (
+                <li key={m.id} className={current ? 'current' : undefined}>
+                  <button type="button" disabled={busy || current} aria-current={current ? 'true' : undefined} onClick={() => chooseDrawing(m.id)}>
+                    <span className="model-name">
+                      {m.label}
+                      {i === 0 && <span className="muted"> · default</span>}
+                      {current && <span className="muted"> · in use</span>}
+                    </span>
+                    <span className="model-meta">
+                      <span className="chip">{m.users === 'everyone' ? 'everyone can draw' : 'admins only'}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
     </div>
   );

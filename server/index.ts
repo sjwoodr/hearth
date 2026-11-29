@@ -63,7 +63,7 @@ const { embed, json } = models;
 // Reading aloud's second engine, on the CPU: no Ollama slot, so it doesn't go through the gateway.
 const pocket = pocketTts(config.pocketTts);
 // Drawing pictures, on another machine's GPU (drawing.ts): no Ollama slot either.
-const drawing = drawingService(config.drawing);
+const drawing = drawingService(config.drawing, { db });
 
 const app = createApp({
   db,
@@ -140,7 +140,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
       `web search ${webSearch ? `${config.searxngUrl}, each search approved by the user` : 'off'}, ` +
       `reading aloud ${config.speechModel ? `${config.speechModel} (default voices ${config.speechVoices.english}, ${config.speechVoices.french})` : 'off'}` +
       `${pocket ? ` + Pocket TTS for ${pocket.languages.join(' and ')}` : ''}, ` +
-      `drawing ${drawing ? `${config.drawing.url} (${config.drawing.recipe}${config.drawing.apiKey ? ', with a key' : ''}) for ${config.drawing.users}, each picture approved by the user` : 'off'}, ` +
+      `drawing ${drawing ? `${config.drawing.url} (${drawing.models().list.map((m) => `${m.id} for ${m.users}`).join(', ')}; ${drawing.models().current.id} in use${config.drawing.apiKey ? '; with a key' : ''}), each picture approved by the user` : 'off'}, ` +
       `${models.describe()}${jobs.memories ? '' : ', api only: the worker extracts memories and summarizes'})`,
   );
 });

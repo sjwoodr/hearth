@@ -96,6 +96,9 @@ export type Me = {
 /** `aliases`: other tags of the same weights, shown once. */
 export type ModelInfo = { name: string; size: number; parameterSize?: string; quantization?: string; capabilities: string[]; aliases?: string[] };
 export type ActiveModel = { model: string; default: string; isDefault: boolean; since?: string; by?: string; lastUsed?: string };
+/** A model hearth can draw with (server/drawing.ts): the first is the configured one; who may draw with it. */
+export type DrawingModelInfo = { id: string; label: string; users: 'admins' | 'everyone' };
+export type DrawingModels = { models: DrawingModelInfo[]; current: string };
 /** An admin's pause on every model call: until when, since when and who (ISO times). */
 export type ModelPause = { until: string; since: string; by: string };
 export type Conversation = { id: number; title: string | null; created_at: string; updated_at: string };
@@ -332,6 +335,9 @@ export const api = {
   /** Admin only: pause every model call for `minutes` (hearth's models are unloaded), or end the pause. */
   pauseModels: (minutes: number) => request<{ pause: ModelPause }>('PUT', '/api/model/pause', { minutes }),
   resumeModels: () => request<{ pause: null }>('DELETE', '/api/model/pause'),
+  /** Admin only: the models that can draw pictures and the one in use (404 with no image server); switch for everyone. */
+  drawingModels: () => request<DrawingModels>('GET', '/api/drawing/models'),
+  setDrawingModel: (id: string) => request<DrawingModels>('PUT', '/api/drawing/model', { id }),
   /** What a tapped word or selected phrase means in its sentence. */
   lookupWord: (text: string, sentence: string) => request<WordMeaning>('POST', '/api/word', { text, sentence }),
   /** The speech model's voices and this user's; fails (503, or 404 when it's off) if nothing can read aloud. */

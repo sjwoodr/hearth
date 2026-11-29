@@ -90,12 +90,16 @@ pocketTts:
 # Drawing pictures (README "Drawing pictures"): stable-diffusion.cpp's sd-server on a machine with a GPU,
 # outside the cluster, e.g. http://192.168.1.20:1234, started with --model-dir. The model offers a picture on
 # a card; nothing is drawn until the user presses Draw, and the picture is never stored. Empty url: off.
-# `users`: who may draw, admins or everyone. Every picture names a recipe and its files, so another client's
-# model left current can't draw hearth's picture: empty `recipe` and `models` use hearth's (Kroma: krea2-turbo
-# with diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf, text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf and
+# Every picture names a recipe and its files, so another client's model left current can't draw hearth's
+# picture: empty `recipe` and `models` use hearth's (Kroma: krea2-turbo with
+# diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf, text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf and
 # vae/wan_2.1_vae.safetensors). For another, set both: `models` maps each slot to a file id, as the server's
-# /sdcpp/v1/model-files lists them (empty here so a values file's map isn't merged with Kroma's). `steps`
-# and `cfgScale`: null uses the recipe's own. `apiKeySecret`: a Secret holding
+# /sdcpp/v1/model-files lists them (empty here so a values file's map isn't merged with Kroma's); hearth's Kroma
+# is then offered beside it, and an admin switches between them in Settings. `users`: who may draw with the
+# configured model, admins or everyone; Kroma beside another is always admins only (its licence asks for a
+# review of what's drawn). For example FLUX.2 klein 4B (Apache 2.0) for everyone: recipe flux2-klein-4b,
+# models {diffusion_model: diffusion_models/flux-2-klein-4b-Q8_0.gguf, llm: text_encoders/Qwen3-4B-Q8_0.gguf,
+# vae: vae/flux2-vae.safetensors}, users everyone. `steps` and `cfgScale`: null uses the recipe's own. `apiKeySecret`: a Secret holding
 # the key sd-server reads with --api-key-file (never put the key in values). The api must be allowed to reach
 # the address (a NetworkPolicy, if you use them).
 drawing:

@@ -14,6 +14,11 @@ function env(name: string, fallback: string): string {
 const isOff = (value: string) => ['0', 'false', 'off', 'no'].includes(value.trim().toLowerCase());
 
 const numCtx = Number(env('HEARTH_NUM_CTX', '65536'));
+/** hearth's own drawing model: Kroma (a Krea 2 turbo fine-tune) and its files, as the server's model-files names them. */
+const KROMA_DRAWING = {
+  recipe: 'krea2-turbo',
+  models: 'diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors',
+};
 
 export const config = {
   root,
@@ -95,21 +100,21 @@ export const config = {
     french: env('HEARTH_POCKET_TTS_FRENCH_URL', ''),
   },
   // Drawing pictures (server/drawing.ts): stable-diffusion.cpp's sd-server, e.g. http://192.168.1.20:1234, on a
-  // machine with a GPU, started with --model-dir. Empty: the model is never offered draw_picture. Who may draw:
-  // admins or everyone. Every picture names its recipe and files (ids from the server's /sdcpp/v1/model-files),
-  // so another client's model can't be left current under it; the default is Kroma (Krea 2 turbo). Steps and
-  // guidance are the recipe's own unless set. The API key: sd-server's --api-key-file, sent as a Bearer token.
+  // machine with a GPU, started with --model-dir. Empty: the model is never offered draw_picture. Every picture
+  // names its recipe and files (ids from the server's /sdcpp/v1/model-files), so another client's model can't
+  // be left current under it. The configured model (default Kroma, Krea 2 turbo) is drawn by HEARTH_DRAWING_USERS
+  // (admins or everyone); any other comes with hearth's Kroma beside it, which an admin can switch to in Settings
+  // and only admins draw with (its licence asks for review). Steps and guidance are the recipe's own unless set.
+  // The API key: sd-server's --api-key-file, sent as a Bearer token.
   drawing: {
     url: env('HEARTH_DRAWING_URL', ''),
     users: env('HEARTH_DRAWING_USERS', 'admins') === 'everyone' ? ('everyone' as const) : ('admins' as const),
-    recipe: env('HEARTH_DRAWING_RECIPE', 'krea2-turbo'),
-    models: env(
-      'HEARTH_DRAWING_MODELS',
-      'diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors',
-    ),
+    recipe: env('HEARTH_DRAWING_RECIPE', KROMA_DRAWING.recipe),
+    models: env('HEARTH_DRAWING_MODELS', KROMA_DRAWING.models),
     steps: Number(env('HEARTH_DRAWING_STEPS', '')) || undefined,
     cfgScale: Number(env('HEARTH_DRAWING_CFG_SCALE', '')) || undefined,
     apiKey: env('HEARTH_DRAWING_API_KEY', '') || undefined,
+    kroma: KROMA_DRAWING,
   },
   memoryIdleMinutes: Number(env('HEARTH_MEMORY_IDLE_MINUTES', '5')),
   systemPromptPath: path.resolve(root, env('HEARTH_SYSTEM_PROMPT', './prompts/system.md')),

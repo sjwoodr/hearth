@@ -6,6 +6,7 @@ import {
   DRAWING_SHOWN,
   drawingFromCall,
   drawingInTurn,
+  drawingModels,
   drawingService,
   getDrawing,
   parseDrawingModels,
@@ -14,7 +15,7 @@ import {
   type DrawingConfig,
   type DrawProgress,
 } from './drawing.ts';
-import type { DB } from './db.ts';
+import { openDb, type DB } from './db.ts';
 import type { ChatMessage } from './ollama.ts';
 import type { SessionUser } from './sessions.ts';
 import { call, ORIGIN, setupApp, signIn, unstamp, type TestApp } from './testing.ts';
@@ -595,5 +596,144 @@ describe('drawing it', () => {
     await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId: other.messageId }));
     await call(ctx.app, ctx.alice, 'POST', '/drawing/decline', { messageId: other.messageId });
     expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), other.messageId)!.state).toBe('drawn');
+  });
+});
+
+// ── the admin's choice of model ──
+
+const KLEIN = { diffusion_model: 'diffusion_models/klein.gguf', llm: 'text_encoders/qwen3.gguf', vae: 'vae/flux2.safetensors' };
+const KLEIN_MODELS = 'diffusion_model=diffusion_models/klein.gguf,llm=text_encoders/qwen3.gguf,vae=vae/flux2.safetensors';
+/** klein configured for everyone, with hearth's Kroma beside it (as config.ts passes it). */
+const WITH_KLEIN: Partial<DrawingConfig> = { recipe: 'flux2-klein-4b', models: KLEIN_MODELS, users: 'everyone', kroma: { recipe: 'krea2-turbo', models: KROMA_MODELS } };
+/** A server that has both models. */
+const withBoth = (server: ReturnType<typeof fakeImageServer>) => {
+  server.recipes.push('flux2-klein-4b');
+  server.files.push(...Object.values(KLEIN));
+  return server;
+};
+const stored = (db: DB) => db.prepare("SELECT value FROM settings WHERE key = 'drawing_model'").get() as { value: string } | undefined;
+const SQUARE = { prompt: 'A cat.', width: 64, height: 64, seed: 1 };
+
+describe("an admin's choice of drawing model", () => {
+  it("offers the configured model first, then hearth's Kroma for admins only; Kroma configured is offered once, as configured", () => {
+    const both = drawingModels({ ...CONFIG, ...WITH_KLEIN });
+    expect(both.map((m) => [m.id, m.label, m.users])).toEqual([
+      ['flux2-klein-4b', 'FLUX.2 klein 4B', 'everyone'],
+      ['krea2-turbo', 'Kroma (Krea 2 turbo)', 'admins'],
+    ]);
+    expect(both.map((m) => m.models)).toEqual([KLEIN, KROMA]);
+    // The configured model keeps its own users, steps and guidance; Kroma beside it takes the recipe's.
+    const tuned = drawingModels({ ...CONFIG, ...WITH_KLEIN, steps: 6, cfgScale: 1.5 });
+    expect(tuned[0]).toMatchObject({ steps: 6, cfgScale: 1.5 });
+    expect(tuned[1]).not.toHaveProperty('steps');
+    expect(drawingModels({ ...CONFIG, users: 'everyone', kroma: WITH_KLEIN.kroma }).map((m) => [m.id, m.users])).toEqual([['krea2-turbo', 'everyone']]);
+    expect(drawingModels(CONFIG)).toHaveLength(1);
+  });
+
+  it('lets everyone draw with klein and only admins with Kroma, following each switch', () => {
+    const service = serviceOn(withBoth(fakeImageServer()), WITH_KLEIN);
+    expect(service.models().current.id).toBe('flux2-klein-4b');
+    expect(service.allowed(user('user'))).toBe(true);
+    expect(service.choose('krea2-turbo', 'alice')).toBe(true);
+    expect(service.allowed(user('user'))).toBe(false);
+    expect(service.allowed(user('admin'))).toBe(true);
+    expect(service.choose('flux2-klein-4b', 'alice')).toBe(true);
+    expect(service.allowed(user('user'))).toBe(true);
+    expect(service.choose('flux1-schnell', 'alice')).toBe(false);
+    expect(service.models().current.id).toBe('flux2-klein-4b');
+  });
+
+  it('names the model in use, and only its own steps, on every picture', async () => {
+    const server = withBoth(fakeImageServer());
+    const service = serviceOn(server, { ...WITH_KLEIN, steps: 6 });
+    await service.draw(SQUARE);
+    service.choose('krea2-turbo', 'alice');
+    await service.draw(SQUARE);
+    expect(server.submits().map((r) => [r.body!.model, r.body!.sample_params])).toEqual([
+      [{ recipe: 'flux2-klein-4b', models: KLEIN }, { sample_steps: 6 }],
+      [{ recipe: 'krea2-turbo', models: KROMA }, undefined],
+    ]);
+  });
+
+  it('asks the server about the model in use, again right after a switch', async () => {
+    const server = fakeImageServer(); // Kroma's recipe and files, not klein's
+    const service = serviceOn(server, WITH_KLEIN);
+    expect(await service.available()).toBe(false);
+    service.choose('krea2-turbo', 'alice');
+    expect(await service.available()).toBe(true);
+    service.choose('flux2-klein-4b', 'alice');
+    expect(await service.available()).toBe(false);
+  });
+
+  it("doesn't let a check that was asked before a switch answer for the new model", async () => {
+    const server = fakeImageServer();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const slow = (async (input: string | URL | globalThis.Request, init?: RequestInit) => {
+      await held;
+      return server.fetcher(input, init);
+    }) as typeof fetch;
+    const service = drawingService({ ...CONFIG, ...WITH_KLEIN }, { fetcher: slow, pollMs: 2 })!;
+    const beforeSwitch = service.available(); // klein: missing on the server
+    service.choose('krea2-turbo', 'alice');
+    const afterSwitch = service.available(); // Kroma: there
+    release();
+    expect(await beforeSwitch).toBe(false);
+    expect(await afterSwitch).toBe(true);
+    expect(await service.available()).toBe(true);
+  });
+
+  it('keeps the choice in settings across a restart; the configured model clears it, and one no longer offered falls back', () => {
+    const db = openDb(':memory:');
+    const server = withBoth(fakeImageServer());
+    const start = () => drawingService({ ...CONFIG, ...WITH_KLEIN }, { fetcher: server.fetcher, db })!;
+    start().choose('krea2-turbo', 'alice');
+    expect(JSON.parse(stored(db)!.value)).toMatchObject({ id: 'krea2-turbo', by: 'alice' });
+    const restarted = start();
+    expect(restarted.models().current.id).toBe('krea2-turbo');
+    restarted.choose('flux2-klein-4b', 'alice');
+    expect(stored(db)).toBeUndefined();
+    db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('drawing_model', ?, datetime('now'))").run(JSON.stringify({ id: 'gone', by: 'x', since: '' }));
+    expect(start().models().current.id).toBe('flux2-klein-4b');
+  });
+
+  it('is seen and switched by admins only, and who may draw follows it for everyone', async () => {
+    const db = openDb(':memory:');
+    const server = withBoth(fakeImageServer());
+    const ctx = setupApp({ db, drawing: drawingService({ ...CONFIG, ...WITH_KLEIN }, { fetcher: server.fetcher, pollMs: 2, db })! });
+    const alice = await signIn(ctx, 'alice');
+    setRole(ctx.db, 'alice', 'admin');
+    const bob = await signIn(ctx, 'bob');
+    const me = async (cookie: string) => (await (await call(ctx.app, cookie, 'GET', '/me')).json()) as { canDraw: boolean };
+    const chat = await newChat(ctx.app, bob);
+
+    // klein: bob may draw, and is offered draw_picture.
+    expect((await me(bob)).canDraw).toBe(true);
+    await say(ctx.app, bob, chat, 'Hello');
+    expect((await events(await call(ctx.app, bob, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square' }))).at(-1)!.type).toBe('done');
+
+    // Only an admin sees or switches the model.
+    expect((await call(ctx.app, bob, 'GET', '/drawing/models')).status).toBe(403);
+    expect((await call(ctx.app, bob, 'PUT', '/drawing/model', { id: 'krea2-turbo' })).status).toBe(403);
+    expect(stored(db)).toBeUndefined();
+    expect(await (await call(ctx.app, alice, 'GET', '/drawing/models')).json()).toEqual({
+      models: [
+        { id: 'flux2-klein-4b', label: 'FLUX.2 klein 4B', users: 'everyone' },
+        { id: 'krea2-turbo', label: 'Kroma (Krea 2 turbo)', users: 'admins' },
+      ],
+      current: 'flux2-klein-4b',
+    });
+    expect((await call(ctx.app, alice, 'PUT', '/drawing/model', { id: 'nope' })).status).toBe(400);
+    expect((await call(ctx.app, alice, 'PUT', '/drawing/model', {})).status).toBe(400);
+    const switched = await call(ctx.app, alice, 'PUT', '/drawing/model', { id: 'krea2-turbo' });
+    expect(((await switched.json()) as { current: string }).current).toBe('krea2-turbo');
+
+    // Kroma: bob can't draw, isn't offered the tool, and his card's Draw is refused; alice still can.
+    expect((await me(bob)).canDraw).toBe(false);
+    await say(ctx.app, bob, chat, 'Hello again');
+    expect(ctx.model.drawingOffered).toEqual([true, false]);
+    expect((await call(ctx.app, bob, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square' })).status).toBe(403);
+    expect((await me(alice)).canDraw).toBe(true);
+    expect(server.submits().map((r) => (r.body!.model as { recipe: string }).recipe)).toEqual(['flux2-klein-4b']);
   });
 });

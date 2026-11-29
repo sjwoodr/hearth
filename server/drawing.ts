@@ -3,8 +3,9 @@
 // then: the reply carries a card with the description, and only the user's Draw sends it to the image
 // server (HEARTH_DRAWING_URL: stable-diffusion.cpp's sd-server, on another machine with a GPU), which takes
 // about half a minute. The picture streams back to the page and is never stored: a reload leaves the card
-// saying it was drawn, with its seed, so Draw again makes the same picture. Who may draw is a setting
-// (HEARTH_DRAWING_USERS: admins, or everyone).
+// saying it was drawn, with its seed, so Draw again makes the same picture. An admin chooses the model in
+// Settings, for everyone (`DrawingModel`): the configured one (HEARTH_DRAWING_RECIPE and _MODELS, drawn by
+// HEARTH_DRAWING_USERS: admins, or everyone) or hearth's own Kroma, which only admins draw with.
 //
 // Like web search, the user decides each time (the card), because a drawing costs another machine half a
 // minute and the description is the model's guess at what they want; unlike search, the model doesn't wait
@@ -12,6 +13,7 @@
 import type { Context, Hono } from 'hono';
 import { stream } from 'hono/streaming';
 import type { DB } from './db.ts';
+import { requireAdmin } from './model-routes.ts';
 import type { ChatMessage, ToolCall } from './ollama.ts';
 import type { SessionUser } from './sessions.ts';
 
@@ -21,6 +23,24 @@ import { isShape, MAX_DRAWING_PROMPT_CHARS, SHAPES, type Drawing, type DrawingSt
 
 export type { Drawing } from '../shared/drawing.ts';
 export type DrawingUsers = 'admins' | 'everyone';
+
+/**
+ * A model hearth can draw with. The configured one comes first and is the default; hearth's own Kroma is
+ * offered beside any other, for admins only: its licence (the Krea 2 Community License) asks whoever deploys it
+ * to review what it makes, and keeping it to admins is that review. An admin switches between them in Settings,
+ * for everyone, and who may draw follows the model in use.
+ */
+export type DrawingModel = {
+  /** The recipe id, which is what an admin's choice stores. */
+  id: string;
+  label: string;
+  recipe: string;
+  /** Slot to file id, as the server's /sdcpp/v1/model-files lists them. */
+  models: Record<string, string>;
+  steps?: number;
+  cfgScale?: number;
+  users: DrawingUsers;
+};
 export type DrawingRequest = { prompt: string; shape: Shape };
 
 export const DRAW_PICTURE_TOOL = {
@@ -170,8 +190,12 @@ export type DrawFn = (
 ) => Promise<string>;
 
 export type DrawingService = {
-  /** Whether this user may draw (HEARTH_DRAWING_USERS). */
+  /** Whether this user may draw with the model in use (its `users`). */
   allowed: (user: SessionUser) => boolean;
+  /** The models an admin can choose between (the configured one first) and the one in use. */
+  models: () => { list: DrawingModel[]; current: DrawingModel };
+  /** An admin's switch, for everyone; false for an id that isn't offered. */
+  choose: (id: string, by: string) => boolean;
   /** Whether the image server answers and has the recipe and every file, checked at most every 30 seconds. */
   available: () => Promise<boolean>;
   /** Draws one picture; the PNG, base64. An abort cancels the job on the server. */
@@ -198,6 +222,8 @@ export type DrawingConfig = {
   cfgScale?: number;
   /** Sent as Authorization: Bearer, when sd-server was started with --api-key-file. */
   apiKey?: string;
+  /** hearth's own Kroma (config.ts), offered beside a configured model that isn't it. Absent: only the configured one. */
+  kroma?: { recipe: string; models: string };
 };
 
 /** "diffusion_model=diffusion_models/x.gguf,llm=text_encoders/y.gguf" as {slot: file id}; throws on anything else. */
@@ -212,6 +238,54 @@ export function parseDrawingModels(text: string): Record<string, string> {
   }
   if (!Object.keys(models).length) throw new Error('HEARTH_DRAWING_MODELS names no files.');
   return models;
+}
+
+const LABELS: Record<string, string> = { 'flux2-klein-4b': 'FLUX.2 klein 4B', 'krea2-turbo': 'Kroma (Krea 2 turbo)' };
+const labelFor = (recipe: string) => LABELS[recipe] ?? recipe;
+
+/** The models on offer: the configured one, then hearth's Kroma unless that's what's configured. Throws on malformed files. */
+export function drawingModels(config: DrawingConfig): DrawingModel[] {
+  const configured: DrawingModel = {
+    id: config.recipe,
+    label: labelFor(config.recipe),
+    recipe: config.recipe,
+    models: parseDrawingModels(config.models),
+    ...(config.steps ? { steps: config.steps } : {}),
+    ...(config.cfgScale ? { cfgScale: config.cfgScale } : {}),
+    users: config.users,
+  };
+  const kroma = config.kroma;
+  if (!kroma || kroma.recipe === config.recipe) return [configured];
+  return [configured, { id: kroma.recipe, label: labelFor(kroma.recipe), recipe: kroma.recipe, models: parseDrawingModels(kroma.models), users: 'admins' }];
+}
+
+// The admin's choice lives in `settings`, like the chat model's (active-model.ts): it survives a restart. Choosing
+// the configured model deletes the row, so the chart's choice applies again.
+const CHOICE_KEY = 'drawing_model';
+type StoredChoice = { id: string; by: string; since: string };
+
+function choiceStore(db: DB | undefined) {
+  let held: StoredChoice | undefined; // without a database (the service on its own, in tests)
+  return {
+    get(): StoredChoice | undefined {
+      if (!db) return held;
+      const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(CHOICE_KEY) as { value: string } | undefined;
+      try {
+        return row ? (JSON.parse(row.value) as StoredChoice) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    set(value: StoredChoice | undefined) {
+      if (!db) return void (held = value);
+      if (value)
+        db.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ).run(CHOICE_KEY, JSON.stringify(value));
+      else db.prepare('DELETE FROM settings WHERE key = ?').run(CHOICE_KEY);
+    },
+  };
 }
 
 /** A job's state as the card shows it, or undefined when there's nothing new to say (unknown stages included). */
@@ -245,19 +319,26 @@ const sleep = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true });
   });
 
-/** The image server at `config.url`, or undefined when there's none. Throws on a malformed HEARTH_DRAWING_MODELS. */
+/**
+ * The image server at `config.url`, or undefined when there's none. Throws on a malformed HEARTH_DRAWING_MODELS.
+ * With `db` the admin's choice of model is kept in `settings`; without, in memory.
+ */
 export function drawingService(
   config: DrawingConfig,
-  { fetcher = fetch, now = Date.now, pollMs = POLL_MS }: { fetcher?: typeof fetch; now?: () => number; pollMs?: number } = {},
+  { fetcher = fetch, now = Date.now, pollMs = POLL_MS, db }: { fetcher?: typeof fetch; now?: () => number; pollMs?: number; db?: DB } = {},
 ): DrawingService | undefined {
   if (!config.url) return undefined;
   const base = config.url.replace(/\/+$/, '');
-  const models = parseDrawingModels(config.models);
+  const offered = drawingModels(config);
+  const store = choiceStore(db);
+  // A stored choice that's no longer offered (the chart changed) falls back to the configured model.
+  const current = (): DrawingModel => offered.find((m) => m.id === store.get()?.id) ?? offered[0]!;
   const headers: Record<string, string> = config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {};
   const call = (path: string, init: RequestInit = {}, timeout = REQUEST_TIMEOUT_MS) =>
     fetcher(`${base}${path}`, { ...init, headers: { ...headers, ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(timeout) });
 
-  let known: { up: boolean; at: number } | undefined;
+  // Per model: a check that finishes after a switch doesn't speak for the new one.
+  let known: { up: boolean; at: number; model: string } | undefined;
   let checking: Promise<boolean> | undefined;
   // Said once each time it changes, so a wrong key or a missing file shows up in the log without repeating.
   let lastProblem: string | undefined;
@@ -265,15 +346,15 @@ export function drawingService(
     if (problem !== lastProblem && problem) console.error(`drawing: the image server can't draw: ${problem}`);
     lastProblem = problem;
   };
-  const check = async (): Promise<boolean> => {
+  const check = async (m: DrawingModel): Promise<boolean> => {
     try {
       const [recipes, files] = await Promise.all([call('/sdcpp/v1/recipes', {}, CHECK_TIMEOUT_MS), call('/sdcpp/v1/model-files', {}, CHECK_TIMEOUT_MS)]);
       if (recipes.status === 401 || files.status === 401) return report("it refused hearth's key (HEARTH_DRAWING_API_KEY)"), false;
       if (!recipes.ok || !files.ok) return report(`it answered ${recipes.ok ? files.status : recipes.status}`), false;
       const listed = ((await recipes.json()) as { recipes?: { id?: string }[] }).recipes ?? [];
       const present = new Set((((await files.json()) as { files?: { id?: string }[] }).files ?? []).map((f) => f.id));
-      if (!listed.some((r) => r.id === config.recipe)) return report(`it has no recipe ${config.recipe}`), false;
-      const missing = Object.values(models).filter((id) => !present.has(id));
+      if (!listed.some((r) => r.id === m.recipe)) return report(`it has no recipe ${m.recipe}`), false;
+      const missing = Object.values(m.models).filter((id) => !present.has(id));
       if (missing.length) return report(`it has no file ${missing.join(', ')}`), false;
       report(undefined);
       return true;
@@ -284,25 +365,38 @@ export function drawingService(
   };
   const cancel = (id: string) => void call(`/sdcpp/v1/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => undefined);
   const gone = () => {
-    known = { up: false, at: now() };
+    known = { up: false, at: now(), model: current().id };
     return new Error("The computer that draws pictures isn't answering. It may be switched off.");
   };
 
   return {
-    allowed: (user) => config.users === 'everyone' || user.role === 'admin',
+    allowed: (user) => current().users === 'everyone' || user.role === 'admin',
+    models: () => ({ list: offered, current: current() }),
+    choose(id, by) {
+      if (!offered.some((m) => m.id === id)) return false;
+      store.set(id === offered[0]!.id ? undefined : { id, by, since: new Date(now()).toISOString() });
+      known = undefined;
+      checking = undefined;
+      return true;
+    },
     async available() {
-      if (known && now() - known.at < CHECK_EVERY_MS) return known.up;
-      checking ??= check().then((up) => {
-        known = { up, at: now() };
-        checking = undefined;
-        return up;
-      });
+      const m = current();
+      if (known && known.model === m.id && now() - known.at < CHECK_EVERY_MS) return known.up;
+      if (!checking) {
+        const run: Promise<boolean> = check(m).then((up) => {
+          known = { up, at: now(), model: m.id };
+          if (checking === run) checking = undefined;
+          return up;
+        });
+        checking = run;
+      }
       return checking;
     },
     async draw(job, events = {}) {
+      const m = current();
       const sample = {
-        ...(config.steps ? { sample_steps: config.steps } : {}),
-        ...(config.cfgScale ? { guidance: { txt_cfg: config.cfgScale } } : {}),
+        ...(m.steps ? { sample_steps: m.steps } : {}),
+        ...(m.cfgScale ? { guidance: { txt_cfg: m.cfgScale } } : {}),
       };
       let submitted: Response;
       try {
@@ -317,7 +411,7 @@ export function drawingService(
             batch_count: 1,
             output_format: 'png',
             ...(Object.keys(sample).length ? { sample_params: sample } : {}),
-            model: { recipe: config.recipe, models },
+            model: { recipe: m.recipe, models: m.models },
           }),
         });
       } catch {
@@ -327,12 +421,12 @@ export function drawingService(
         const why = (await submitted.json().catch(() => ({}))) as { code?: string; error?: string };
         if (submitted.status === 401) throw new Error("The image server refused hearth's key.");
         if (submitted.status === 429) throw new Error('The image server has too many pictures waiting. Try again in a minute.');
-        if (why.code === 'invalid_model_config') throw new Error(`The image server doesn't have the model hearth asks for (${why.error ?? config.recipe}).`);
+        if (why.code === 'invalid_model_config') throw new Error(`The image server doesn't have the model hearth asks for (${why.error ?? m.recipe}).`);
         throw new Error(`The image server refused the picture (${submitted.status}${why.error ? `: ${why.error}` : ''}).`);
       }
       const { id } = (await submitted.json()) as { id?: string };
       if (!id) throw new Error('The image server gave no job for the picture.');
-      known = { up: true, at: now() };
+      known = { up: true, at: now(), model: m.id };
       const deadline = now() + DRAW_TIMEOUT_MS;
       let said = '';
       let failures = 0;
@@ -386,6 +480,19 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
   if (!service) return;
   const refuse = (c: Context<Env>) =>
     service.allowed(c.get('user')) ? undefined : c.json({ error: 'Drawing pictures is only for admins here.' }, 403);
+
+  // The admin's choice of model, for everyone (Settings, "For everyone"); who may draw follows it.
+  const modelsView = () => {
+    const { list, current } = service.models();
+    return { models: list.map(({ id, label, users }) => ({ id, label, users })), current: current.id };
+  };
+  api.get('/drawing/models', requireAdmin, (c) => c.json(modelsView()));
+  api.put('/drawing/model', requireAdmin, async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { id?: unknown } | null;
+    if (typeof body?.id !== 'string' || !service.choose(body.id, c.get('user').username))
+      return c.json({ error: 'Choose one of the drawing models on offer.' }, 400);
+    return c.json(modelsView());
+  });
 
   // Draws one picture, as NDJSON: start (the seed and size), progress (queued, loading, preparing, drawing step n
   // of m, finishing), then done (the PNG, base64) or error. With a messageId the card's outcome and seed are
