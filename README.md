@@ -143,10 +143,11 @@ GHCR as `ghcr.io/sjwoodr/hearth` and `ghcr.io/sjwoodr/hearth-web`, tagged `sha-<
 (what a deployment pins) and `main`. It logs in with the built-in `GITHUB_TOKEN`. **A new GHCR package starts private** even though the repo is public: after the first push
 of each, set it to public under the package's settings, or pulls without credentials fail with 401.
 
-**Releases.** When a push to `main` carries a new version in `package.json` (bumped with its notes in
-[CHANGELOG.md](CHANGELOG.md)), the `release` job tags that commit `vX.Y.Z` and publishes a GitHub Release whose
-text is the version's section, with the build's sha. A push that doesn't change the version releases nothing.
-It uses the built-in `GITHUB_TOKEN` (`contents: write`).
+**Releases.** Every commit on `main` that changed the version in `package.json` (bumped with its notes in
+[CHANGELOG.md](CHANGELOG.md)) gets the tag `vX.Y.Z` and a GitHub Release whose text is that version's section,
+from the `release` job: oldest first, so a push carrying several versions releases each on its own commit, naming
+the build it shipped in. A version already tagged, or with no section, is skipped; a push that doesn't change the
+version releases nothing. It uses the built-in `GITHUB_TOKEN` (`contents: write`) and the full history.
 
 After the images are pushed, the `deploy` job commits `image.tag: sha-<short commit>` to a
 GitOps repo (Argo CD or similar rolls it out from there; CI never talks to a cluster). It needs a

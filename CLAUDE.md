@@ -39,8 +39,9 @@ deploy apart). Unsure: a note is cheap, noise isn't.
   parsed by `shared/release-notes.ts`), and the sidebar reads `hearth v0.10.0 · ec05900` (the version is
   baked in at build time, `__HEARTH_RELEASE__` from `package.json` in `vite.config.ts`; the sha stays the deploy's
   identity: `X-Hearth-Version`, the reload prompt and the image tags are unchanged). On the push to main, CI's
-  `release` job tags the commit `vX.Y.Z` and publishes a GitHub Release with that section as its text, once,
-  when the version is new.
+  `release` job tags every commit that brought a new version `vX.Y.Z` and publishes a GitHub Release with its
+  section as the text, oldest first (so several versions in one push each get theirs; until 2026-11-29 only the
+  version at the pushed commit was released).
 - **Public and shown to every user:** no machine names, real chats, prompts or anything private (the same rules
   as the rest of the repo). Everything above the first version is notes for us and isn't shown.
 - **`server/release-notes.test.ts` checks the file:** a version and a real date on every heading, the top one

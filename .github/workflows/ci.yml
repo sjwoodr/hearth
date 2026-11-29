@@ -86,37 +86,42 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.target || matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target || matrix.image }}
 
-  # A release per version: when main's package.json has a version with no tag yet (a commit that bumped it, with
-  # its notes in CHANGELOG.md; CLAUDE.md "Release notes"), tag that commit vX.Y.Z and publish a GitHub Release
-  # whose text is the version's section. A push that doesn't bump the version (a tiny fix) does nothing, so a
-  # tag always names the commit that brought its version. After the images, so a version is only released
-  # once its build is on GHCR. server/release-notes.test.ts keeps package.json and CHANGELOG.md in step.
+  # A release per version: every commit on main that changed package.json's version (with its notes in CHANGELOG.md;
+  # CLAUDE.md "Release notes") gets the tag vX.Y.Z and a GitHub Release whose text is that version's section, once.
+  # Oldest first, so a push carrying several versions releases each on the commit that brought it, and the newest
+  # ends up the latest. A version with no section (0.1.0, before the notes began) is skipped, and one already tagged
+  # is left alone. After the images, so a version is only released once its build is on GHCR: only the pushed commit
+  # gets images, so each release names the build it shipped in. server/release-notes.test.ts keeps package.json and
+  # CHANGELOG.md in step.
   release:
     needs: images
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: write # the tag and the release, with the built-in GITHUB_TOKEN
+      contents: write # the tags and the releases, with the built-in GITHUB_TOKEN
     concurrency:
       group: release # one at a time, in merge order
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
-      - name: Tag and release the version, if it's new
+        with:
+          fetch-depth: 0 # the history and its tags, to find the commit that brought each version
+      - name: Tag and release every new version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(node -p "require('./package.json').version")
-          tag="v${version}"
-          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null; then
-            echo "${tag} is already tagged: nothing to release"
-            exit 0
-          fi
-          # The version's section: the lines after its heading, up to the next heading.
-          awk -v h="## [${version}]" 'index($0, h) == 1 { found = 1; next } /^## / { if (found) exit } found { print }' CHANGELOG.md > notes.md
-          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no section for ${version}"; exit 1; }
-          printf '\nBuild %s.\n' "\`sha-${GITHUB_SHA::7}\`" >> notes.md
-          gh release create "$tag" --target "$GITHUB_SHA" --title "hearth ${tag}" --notes-file notes.md
+          build="sha-${GITHUB_SHA::7}"
+          git log --reverse --format=%H -G'"version":' -- package.json | while read -r sha; do
+            version=$(git show "${sha}:package.json" | node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(0, 'utf8')).version)")
+            tag="v${version}"
+            if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then continue; fi
+            # The version's section: the lines after its heading, up to the next heading.
+            awk -v h="## [${version}]" 'index($0, h) == 1 { found = 1; next } /^## / { if (found) exit } found { print }' CHANGELOG.md > notes.md
+            if ! grep -q '[^[:space:]]' notes.md; then echo "no section for ${version} in CHANGELOG.md: not released"; continue; fi
+            printf '\nShipped in build %s.\n' "\`${build}\`" >> notes.md
+            gh release create "$tag" --target "$sha" --title "hearth ${tag}" --notes-file notes.md
+            echo "released ${tag} at ${sha::7}"
+          done
 
   # Deploy = commit the new tag to the GitOps repo's values file. Only from main, only once all the
   # images are on GHCR. The key and the repo's name are secrets of the `gitops` environment, which
