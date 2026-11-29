@@ -342,6 +342,20 @@ it by hand: `uvx --index https://download.pytorch.org/whl/cpu pocket-tts serve -
 cluster it's `pocketTts.enabled` in the chart: CI builds `hearth-pocket-tts` (`deploy/pocket-tts/`) with
 the weights and voices inside, ~0.8 GiB per pod, no internet needed.
 
+**Pocket TTS credits.** The code is Kyutai's, MIT. The model weights
+([kyutai/pocket-tts-without-voice-cloning](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning))
+are Kyutai's under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), used unchanged (quantized to
+int8 in memory), with Kyutai's terms of use (no voice impersonation or cloning without consent, no passing
+generated speech off as real recordings). The voices are Kyutai's embeddings of recorded speech, licensed as
+[listed per voice](https://huggingface.co/kyutai/tts-voices): Eve, Jane, Fantine, Mary, Anna, Vera, Azelma,
+Eponine, Charles, Paul, George and Michael from the [CSTR VCTK Corpus](https://datashare.ed.ac.uk/handle/10283/3443)
+(University of Edinburgh, CC BY 4.0); Alba voice-acted by Alba MacKenna (CC BY 4.0); Cosette from
+[Expresso](https://speechbot.github.io/expresso/) and Jean from [EARS](https://sp-uhh.github.io/ears_dataset/)
+(both CC BY-NC 4.0, **non-commercial use only**); Marius and Javert from the Unmute Voice Donation Project,
+Bill Boerst, Caro Davy, Peter Yearsley and Stuart Bell from Voice-Zero (LibriVox), and Estelle, Kyutai's own
+recording (all CC0). The image carries the same credits in `/opt/NOTICE` (`deploy/pocket-tts/NOTICE`), and
+Settings names them under the voice lists.
+
 ## Memory
 
 Two kinds of memory, both per user and both editable on the Memories page or

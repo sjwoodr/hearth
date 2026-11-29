@@ -764,7 +764,14 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   Measured in Docker with no network, 4 CPUs, `OMP_NUM_THREADS=4`, 1.5 GiB: ready in ~5 s, 6.7-7× real time
   (English Eve, French Estelle and Jane), ~0.8 GiB each; through a scratch hearth, first byte 114-146 ms.
   int8 works without torchao (pocket-tts falls back). Chart: `pocketTts.enabled` (off by default), a
-  Deployment + Service per language, the api's URLs set from it. **Speed** (`shared/stretch.ts`): WSOLA in
+  Deployment + Service per language, the api's URLs set from it. **Credits are owed** because the public
+  image redistributes the weights (CC BY 4.0) and the voice embeddings (most from VCTK, CC BY 4.0): they're
+  in `deploy/pocket-tts/NOTICE` (copied to `/opt/NOTICE`, last in the Dockerfile so the slow layers keep
+  their cache), the README's "Pocket TTS credits", and a line under the voice lists in Settings; the code's
+  MIT text ships in the package. Cosette (Expresso) and Jean (EARS) are **CC BY-NC: non-commercial only**.
+  Keep the NOTICE in step with the catalog in `pocket-tts.ts` and `prefetch.py`. The owner's instance
+  defaults to Eve and Fantine (`HEARTH_SPEECH_VOICE_ENGLISH=pocket:eve`, `_FRENCH=pocket:fantine`, set in
+  the GitOps values; the code's defaults stay LFM3-Omni's, which every install has). **Speed** (`shared/stretch.ts`): WSOLA in
   the page, on the stream (30 ms Hann frames at 50% overlap, ±8 ms alignment search), because
   `playbackRate` shifts pitch and neither engine has a speed; ~0.25-0.4 s of CPU for 5-7 s of audio in Node.
   Tested on tones and a harmonic "voice" (length, pitch within 3%, loudness within 10%, same output however

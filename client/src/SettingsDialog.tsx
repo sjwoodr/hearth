@@ -177,6 +177,20 @@ function ReadingAloud({ assistant, onError }: { assistant: string; onError: (mes
           <option key={mark} value={mark} />
         ))}
       </datalist>
+      {(speech.voices.english.some((v) => v.startsWith(POCKET)) || speech.voices.french.some((v) => v.startsWith(POCKET))) && (
+        <p className="muted small credit">
+          Pocket TTS voices:{' '}
+          <a href="https://github.com/kyutai-labs/pocket-tts" target="_blank" rel="noreferrer">
+            Pocket TTS
+          </a>{' '}
+          by Kyutai (model CC BY 4.0), speaking with voices made from recorded speech, most from the CSTR VCTK Corpus
+          (University of Edinburgh, CC BY 4.0); each voice's source and licence are{' '}
+          <a href="https://huggingface.co/kyutai/tts-voices" target="_blank" rel="noreferrer">
+            listed by Kyutai
+          </a>
+          .
+        </p>
+      )}
       <p className="muted small">
         Each language has its own speed, so French can be slower than English. The voice keeps its pitch at any speed, and
         a change is heard straight away, even in the middle of something being read.

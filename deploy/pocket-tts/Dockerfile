@@ -19,6 +19,11 @@ RUN python /opt/prefetch.py && chmod -R a+rX /opt/hf
 # Everything is on disk now; never reach Hugging Face at run time.
 ENV HF_HUB_OFFLINE=1
 
+# Who made what's inside, and under which licence (the weights and voices need credit: CC BY 4.0). Last,
+# so the slow layers above keep their cache.
+COPY deploy/pocket-tts/NOTICE /opt/NOTICE
+LABEL org.opencontainers.image.description="Kyutai's Pocket TTS for hearth's reading aloud. Credits and licences: /opt/NOTICE (MIT code; CC BY 4.0 weights; voices CC BY 4.0, CC BY-NC 4.0 and CC0)"
+
 USER 1000
 EXPOSE 8000
 # int8 (--quantize): measured on the mini PC's CPU, French went from 3.1x to 6.8x faster than real time.

@@ -1,3 +1,5 @@
-# Only the prefetch script goes into the Pocket TTS image (BuildKit reads this file for deploy/pocket-tts/Dockerfile).
+# Only the prefetch script and the NOTICE go into the Pocket TTS image (BuildKit reads this file for
+# deploy/pocket-tts/Dockerfile).
 *
 !deploy/pocket-tts/prefetch.py
+!deploy/pocket-tts/NOTICE

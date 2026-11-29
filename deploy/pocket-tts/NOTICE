@@ -1,0 +1,31 @@
+hearth-pocket-tts: Kyutai's Pocket TTS, packaged for hearth's reading aloud (github.com/sjwoodr/hearth,
+deploy/pocket-tts). This image contains, unchanged, software and model files by others:
+
+Pocket TTS (the code)
+  Copyright (c) Kyutai. MIT licence; its full text ships with the package
+  (site-packages/pocket_tts-*.dist-info). https://github.com/kyutai-labs/pocket-tts
+
+Pocket TTS (the model weights)
+  kyutai/pocket-tts-without-voice-cloning, by Kyutai. CC BY 4.0:
+  https://creativecommons.org/licenses/by/4.0/
+  https://huggingface.co/kyutai/pocket-tts-without-voice-cloning
+  Included unchanged; hearth's servers quantize them to int8 in memory when they load (--quantize).
+  Kyutai's terms of use apply: no voice impersonation or cloning without consent, no deception or
+  passing generated speech off as real recordings, nothing unlawful or harmful (see the model card).
+
+The built-in voices (embeddings Kyutai made from these recordings, one copy per language model).
+Licences as listed at https://huggingface.co/kyutai/tts-voices:
+  eve, jane, fantine, mary, anna, vera, azelma, eponine, charles, paul, george, michael:
+    the CSTR VCTK Corpus, Centre for Speech Technology Research, University of Edinburgh. CC BY 4.0.
+    https://datashare.ed.ac.uk/handle/10283/3443
+  alba: voice-acted by Alba MacKenna. CC BY 4.0.
+  cosette: the Expresso dataset (https://speechbot.github.io/expresso/). CC BY-NC 4.0:
+    non-commercial use only.
+  jean: the EARS dataset (https://sp-uhh.github.io/ears_dataset/). CC BY-NC 4.0:
+    non-commercial use only.
+  marius, javert: the Unmute Voice Donation Project (https://unmute.sh/voice-donation). CC0.
+  bill_boerst, caro_davy, peter_yearsley, stuart_bell: Voice-Zero, from LibriVox
+    (https://github.com/OwenTyme/voice-zero). CC0.
+  estelle: Kyutai's own recording (unmute.sh). CC0.
+
+PyTorch (CPU build): BSD-3-Clause; its notices ship inside the image's site-packages.
