@@ -321,6 +321,12 @@ ahead of it). When the page is hidden (another tab, a locked phone) it queues ev
 arrived at once, so the reading carries on even if the page stops running. The slider saves once it
 has been still for 0.4 s.
 
+On an iPhone, Safari interrupts the page's audio output when you switch away, and afterwards it can stay
+stuck: its clock stops, so nothing queued on it plays. So each tap starts a new output if the old one
+isn't running. If audio is queued but the clock still hasn't moved after 3 seconds while the page is
+showing, the player stops and says "The audio didn't start. Tap the speaker again.", and the next tap
+starts afresh.
+
 It runs on `HEARTH_SPEECH_MODEL` (default `lfm3-omni:latest`, Liquid AI's LFM3-Omni: 1.7B, about 3 GB
 loaded beside the chat model; needs Ollama 0.40.13 or later and `ollama pull lfm3-omni`). Set it to `off`
 to hide the buttons; they also hide themselves when Ollama doesn't have the model. The audio streams to

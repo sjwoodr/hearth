@@ -739,8 +739,24 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   `french_voice` (migration 017; 016's `users.voice` moved to the language it names and is left unread); the text never goes in a log (a test spies on `console.error`). Hidden when the model
   can't speak (`/api/show` lists no voices; asked once per 10 min, a failure retried after 30 s). iOS:
   Web Audio starts inside the tap with a silent buffer, and `navigator.audioSession.type = 'playback'` so
-  the ringer switch doesn't mute it (untested on a real iPhone). Every guard was mutation-checked (32
+  the ringer switch doesn't mute it. Every guard was mutation-checked (32
   sabotages, then 24 for the voice per language, all caught).
+  **An output that isn't running is replaced, not resumed** (2026-11-28; owner, on an iPhone: one reply
+  played, then after leaving Safari and coming back the next tap showed Stop and never made a sound).
+  The api had served every piece (Pocket TTS 200s), so the audio reached the page, and the page had kept
+  one `AudioContext` for its whole life. Safari interrupts it in the background, and `resume()`
+  afterwards can leave it stuck with its clock stopped. Blocks are scheduled on that clock and the end is
+  its `onended`, so the button stays on Stop forever. Now `audioOut` closes one that isn't `running` and
+  starts a new one inside the tap, which iOS allows. `watchClock` covers an output that says it's running
+  but has a frozen clock: audio queued, page showing, clock still for `STALLED_MS` (3 s), then it stops,
+  drops the output and says "The audio didn't start. Tap the speaker again." A hidden page never trips it
+  (iOS may hold the clock while locked), and neither does audio still arriving.
+  - **Tests:** `server/speech-player.test.ts` drives the real player against a fake Web Audio (fake
+    timers; 10 sabotages, all caught).
+  - **Browser check:** in WebKit and Chromium (muted, silent stubbed audio), a suspended output whose
+    `resume()` does nothing played nothing on main (Stop after 15 s), and the fix played the full 4 s on
+    a fresh output. Normal reads were unchanged at 3.95-4.06 s.
+  - **Not tested on a real iPhone:** the owner's phone is the real check.
 - **Settings, Pocket TTS and a speed for reading aloud** (2026-11-28; owner: the LFM3-Omni American voice is
   "too much like reading a book", so try Pocket TTS on live messages; a settings page for everyone with admin
   controls inside; a speed knob 0.5×-1.5×, then one per language, as he wants English at 1-1.25× and French

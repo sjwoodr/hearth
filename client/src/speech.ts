@@ -109,7 +109,21 @@ let context: AudioContext | undefined;
 type Run = { key: string; abort: AbortController; sources: Set<AudioBufferSourceNode> };
 let run: Run | undefined;
 
-/** The audio output, started inside the tap: iOS only lets Web Audio make sound that a tap began. */
+/** Drops the audio output, so the next tap starts a new one. */
+function dropAudioOut(): void {
+  const old = context;
+  context = undefined;
+  old?.close().catch(() => {
+    // already closed
+  });
+}
+
+/**
+ * The audio output, started inside the tap: iOS only lets Web Audio make sound that a tap began. One that
+ * isn't running is replaced, not resumed: iOS interrupts it when Safari goes to the background, and resuming
+ * it after that can leave it stuck, its clock stopped, so what's scheduled on it never plays. A tap is
+ * allowed to start a new one.
+ */
 function audioOut(): AudioContext {
   // Safari: play like a video would, even with the ringer switched off.
   try {
@@ -118,6 +132,7 @@ function audioOut(): AudioContext {
   } catch {
     // older browsers: nothing to set
   }
+  if (context && context.state !== 'running') dropAudioOut();
   context ??= new AudioContext();
   if (context.state !== 'running') void context.resume();
   // A moment of silence, so the tap that started this counts as having made a sound.
@@ -159,11 +174,40 @@ export function toggleSpeaking(key: string, text: string, opts: { language?: Spe
   const mine: Run = { key, abort: new AbortController(), sources: new Set() };
   run = mine;
   set({ playing: key, waiting: true, failed: null });
+  watchClock(out, mine);
   play(out, mine, parts, voices).catch((err) => {
     if (run !== mine) return; // stopped: the abort is what failed
     stopSpeaking();
     set({ failed: { key, message: err instanceof ApiError ? err.message : "Couldn't read that aloud." } });
   });
+}
+
+/** How long audio may sit scheduled on a clock that doesn't move before the player gives up on it. */
+export const STALLED_MS = 3000;
+const WATCH_MS = 250;
+
+/**
+ * Gives up on an output whose clock stopped (see `audioOut`) while it has audio to play and the page is
+ * shown: otherwise the button would stay on Stop forever. The output is dropped, so another tap starts afresh.
+ */
+function watchClock(out: AudioContext, mine: Run): void {
+  let clock = out.currentTime;
+  let since = performance.now();
+  const timer = setInterval(() => {
+    if (run !== mine) return clearInterval(timer);
+    const now = performance.now();
+    // Nothing to play yet (still arriving), hidden (iOS may pause it then), or moving: all fine.
+    if (mine.sources.size === 0 || pageHidden() || out.currentTime !== clock) {
+      clock = out.currentTime;
+      since = now;
+      return;
+    }
+    if (now - since < STALLED_MS) return;
+    clearInterval(timer);
+    stopSpeaking();
+    if (context === out) dropAudioOut();
+    set({ failed: { key: mine.key, message: "The audio didn't start. Tap the speaker again." } });
+  }, WATCH_MS);
 }
 
 // The player keeps about AHEAD_S of audio scheduled while the page is visible, stretching the next STEP_S
