@@ -3,7 +3,8 @@
 A private, local chat companion with long-term memory. It runs on a local
 model through Ollama, keeps full chat history, and remembers your likes and
 the topics you discuss across sessions (except in a private chat, which is never saved). Nothing leaves the machine, except a web search you
-approve (see **Web search** below).
+approve (see **Web search** below), and a picture you choose to draw, whose description goes to your own image
+server (see **Drawing pictures**).
 
 ## Plan
 
@@ -360,6 +361,38 @@ Bill Boerst, Caro Davy, Peter Yearsley and Stuart Bell from Voice-Zero (LibriVox
 recording (all CC0). The catalog's Cosette and Jean are left out (their recordings, from Expresso and EARS,
 are CC BY-NC: non-commercial only), so hearth carries nothing non-commercial. The image carries the same credits in `/opt/NOTICE` (`deploy/pocket-tts/NOTICE`), and
 Settings names them under the voice lists.
+
+## Drawing pictures
+
+Ask for a picture ("can you draw me a lighthouse at sunset?") and the model offers one: a card under its
+reply shows the description it wrote for the image model. Edit it if you like, pick Square, Wide or Tall,
+and press **Draw**; or **No thanks**. Nothing is drawn until you press Draw. The picture appears in the card
+in about half a minute, with **Download**.
+
+**Pictures are never stored.** The picture lives in the page while it's open; reload and the card says it was
+drawn, with **Draw it again**, which makes the same picture from the description and seed it keeps. Download
+the ones you want. The model never sees the picture, only its own description and whether you drew it (in
+later turns, so "make it bluer" works).
+
+It runs on [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server`, on another
+machine with a GPU: a CPU or an integrated GPU takes minutes a picture (~3 on the mini PC's 780M), while an
+8 GB RTX 4060 laptop takes ~30 s once the model is loaded (the first picture ~60-70 s). Set:
+
+| Setting | |
+|---|---|
+| `HEARTH_DRAWING_URL` | `sd-server`'s address, e.g. `http://192.168.1.20:1234` (start it with `-l 0.0.0.0`, and allow the port through that machine's firewall). Empty: off. |
+| `HEARTH_DRAWING_USERS` | Who may draw: `admins` (default) or `everyone`. Others see the card without its buttons. |
+| `HEARTH_DRAWING_STEPS`, `HEARTH_DRAWING_CFG_SCALE` | Sampling steps and guidance for the model `sd-server` serves: 8 and 1 for a few-step turbo model (the defaults), ~20-30 and ~4 for a full one. |
+
+The chart's `drawing` values set these. hearth checks the server (at most every 30 s) when the model offers a
+picture: when it's off, or started without a model, no card is shown and the model says it can't draw right
+now. One picture at a time; a second waits for the first. Not in private chats yet.
+
+The owner's setup: Kroma (a Krea 2 fine-tune, `kroma-v0.3.1-turbo-opd-Q6_K.gguf`) with Qwen3-VL-4B as its
+text encoder (`--llm`) and the Wan 2.1 VAE, flags `--flash-attn off,diffusion=on --vae-tiling`. Check your
+model's licence before you share an install: Krea 2's community licence allows commercial use under a revenue
+cap and asks whoever deploys it to filter or review what's drawn. The card, approved by the person asking,
+is hearth's review step.
 
 ## Memory
 

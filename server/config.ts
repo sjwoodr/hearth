@@ -94,6 +94,15 @@ export const config = {
     english: env('HEARTH_POCKET_TTS_ENGLISH_URL', ''),
     french: env('HEARTH_POCKET_TTS_FRENCH_URL', ''),
   },
+  // Drawing pictures (server/drawing.ts): stable-diffusion.cpp's sd-server, e.g. http://192.168.1.20:1234, on a
+  // machine with a GPU. Empty: the model is never offered draw_picture. Who may draw: admins or everyone. Steps
+  // and guidance suit a few-step "turbo" model (Kroma turbo: 8 steps, CFG 1); a full model wants ~20-30 and ~4.
+  drawing: {
+    url: env('HEARTH_DRAWING_URL', ''),
+    users: env('HEARTH_DRAWING_USERS', 'admins') === 'everyone' ? ('everyone' as const) : ('admins' as const),
+    steps: Number(env('HEARTH_DRAWING_STEPS', '8')),
+    cfgScale: Number(env('HEARTH_DRAWING_CFG_SCALE', '1')),
+  },
   memoryIdleMinutes: Number(env('HEARTH_MEMORY_IDLE_MINUTES', '5')),
   systemPromptPath: path.resolve(root, env('HEARTH_SYSTEM_PROMPT', './prompts/system.md')),
   // The name the assistant answers to ({{name}} in the prompt; summaries and memory extraction use

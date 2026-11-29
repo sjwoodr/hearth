@@ -1,6 +1,7 @@
 // Conversation and message queries for the web app. Every function takes the signed-in
 // user's id and matches on it, so one user can never read or change another's chats.
 import type { DB } from './db.ts';
+import { parseDrawing, type Drawing } from './drawing.ts';
 import type { Recalled } from './lookback.ts';
 import type { DrewOn, Source } from './web-search.ts';
 
@@ -26,6 +27,8 @@ export type Message = {
   remembered: DrewOn['remembered'];
   /** The "For now" line on a chat's first reply: the for-now memories that rode on it, as they read now. */
   for_now: DrewOn['remembered'];
+  /** A reply that offered to draw a picture: the description and what became of the card (drawing.ts). */
+  drawing: Drawing | null;
   created_at: string;
 };
 
@@ -90,17 +93,18 @@ export function listMessages(db: DB, userId: number, conversationId: number): Me
   const rows = db
     .prepare(
       `SELECT m.id, m.role, m.content, m.image_count, m.image_note, m.sources, m.notes_saved, m.no_extraction,
-         m.recalled, m.remembered, m.for_now, m.created_at FROM messages m
+         m.recalled, m.remembered, m.for_now, m.drawing, m.created_at FROM messages m
        JOIN conversations c ON c.id = m.conversation_id
        WHERE m.conversation_id = ? AND c.user_id = ? ORDER BY m.id`,
     )
-    .all(conversationId, userId) as (Omit<Message, 'sources' | 'notes_saved' | 'no_extraction' | 'recalled' | 'remembered' | 'for_now'> & {
+    .all(conversationId, userId) as (Omit<Message, 'sources' | 'notes_saved' | 'no_extraction' | 'recalled' | 'remembered' | 'for_now' | 'drawing'> & {
     sources: string | null;
     notes_saved: number;
     no_extraction: number;
     recalled: string | null;
     remembered: string | null;
     for_now: string | null;
+    drawing: string | null;
   })[];
   const ids = (json: string | null) => (json ? (JSON.parse(json) as number[]) : []);
   // Replies from before the excerpts were kept (2026-11-24) hold bare ids: a jump, and nothing to show.
@@ -125,6 +129,7 @@ export function listMessages(db: DB, userId: number, conversationId: number): Me
     recalled: recalledOf(m.recalled),
     remembered: ids(m.remembered).flatMap((id) => (memories.has(id) ? [{ id, content: memories.get(id)! }] : [])),
     for_now: ids(m.for_now).flatMap((id) => (memories.has(id) ? [{ id, content: memories.get(id)! }] : [])),
+    drawing: parseDrawing(m.drawing),
   }));
 }
 
@@ -134,7 +139,7 @@ export function addMessage(
   conversationId: number,
   role: Message['role'],
   content: string,
-  extra: { imageCount?: number; sources?: Source[]; notesSaved?: boolean; noExtraction?: boolean; drewOn?: DrewOn } = {},
+  extra: { imageCount?: number; sources?: Source[]; notesSaved?: boolean; noExtraction?: boolean; drewOn?: DrewOn; drawing?: Drawing } = {},
 ): number {
   const sources = extra.sources?.length ? JSON.stringify(extra.sources) : null;
   // What the model was shown of each exchange, so the line can show it: copies of this chat's own text.
@@ -144,8 +149,8 @@ export function addMessage(
   return db.transaction(() => {
     const id = db
       .prepare(
-        `INSERT INTO messages (conversation_id, role, content, image_count, sources, notes_saved, no_extraction, recalled, remembered, for_now)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (conversation_id, role, content, image_count, sources, notes_saved, no_extraction, recalled, remembered, for_now, drawing)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         conversationId,
@@ -158,6 +163,7 @@ export function addMessage(
         recalled,
         remembered,
         forNow,
+        extra.drawing ? JSON.stringify(extra.drawing) : null,
       ).lastInsertRowid;
     db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
     return Number(id);

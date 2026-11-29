@@ -85,6 +85,25 @@ capabilities:
 {{- end }}
 {{- end -}}
 
+{{/* The image server for drawing pictures (drawing.ts), when one is set; who may draw is checked here. */}}
+{{- define "hearth.drawingEnv" -}}
+{{- with .Values.drawing }}
+{{- if not (has .users (list "admins" "everyone")) }}
+{{- fail (printf "drawing.users must be admins or everyone, not %q" (toString .users)) }}
+{{- end }}
+{{- if .url }}
+- name: HEARTH_DRAWING_URL
+  value: {{ .url | quote }}
+- name: HEARTH_DRAWING_USERS
+  value: {{ .users | quote }}
+- name: HEARTH_DRAWING_STEPS
+  value: {{ .steps | quote }}
+- name: HEARTH_DRAWING_CFG_SCALE
+  value: {{ .cfgScale | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* TZ for every hearth container, when a time zone is set. */}}
 {{- define "hearth.tzEnv" -}}
 {{- with .Values.timezone }}

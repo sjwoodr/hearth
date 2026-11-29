@@ -1,0 +1,52 @@
+suite: drawing
+values: [../ci/test-values.yaml]
+release: {name: hearth, namespace: hearth}
+templates: [api.yaml, configmap-env.yaml]
+tests:
+  - it: tells the api nothing while there's no image server
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_URL}
+          any: true
+        template: api.yaml
+  - it: points the api at the image server, for admins by default, with a turbo model's steps
+    documentSelector: {path: kind, value: Deployment}
+    set: {drawing.url: "http://192.0.2.20:1234"}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_URL, value: "http://192.0.2.20:1234"}
+        template: api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_USERS, value: admins}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_STEPS, value: "8"}
+        template: api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_CFG_SCALE, value: "1"}
+  - it: lets everyone draw when set
+    documentSelector: {path: kind, value: Deployment}
+    set: {drawing.url: "http://192.0.2.20:1234", drawing.users: everyone, drawing.steps: 28, drawing.cfgScale: 4.5}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_USERS, value: everyone}
+        template: api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_STEPS, value: "28"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_CFG_SCALE, value: "4.5"}
+        template: api.yaml
+  - it: refuses anything but admins or everyone
+    set: {drawing.url: "http://192.0.2.20:1234", drawing.users: admin}
+    asserts:
+      - failedTemplate:
+          errorMessage: 'drawing.users must be admins or everyone, not "admin"'
+        template: api.yaml

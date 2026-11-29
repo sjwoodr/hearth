@@ -22,6 +22,7 @@ import { LoginThrottle } from './throttle.ts';
 import { findUser, nameOf } from './users.ts';
 import { VERSION } from './version.ts';
 import { registerSpeechRoutes, type SpeechDeps } from './speech.ts';
+import { registerDrawingRoutes } from './drawing.ts';
 import { registerWordRoutes, type LookupWord } from './word-lookup.ts';
 
 const MINUTE = 60_000;
@@ -58,6 +59,8 @@ export function createApp(opts: AppOptions) {
     assistantName: assistantNameFor(db, id, opts.assistantName ?? 'hearth'),
     // Their own settings (user-settings.ts), so the page has them before it draws a message.
     settings: userSettings(db, id),
+    // Whether their Draw button works (drawing.ts): an image server is set up and they're allowed.
+    canDraw: !!opts.drawing?.allowed({ id, username, name, role: role as SessionUser['role'] }),
   });
 
   const app = new Hono<Env>();
@@ -145,6 +148,7 @@ export function createApp(opts: AppOptions) {
   registerWordRoutes(authed, opts.lookupWord);
   registerSpeechRoutes(authed, db, opts.speech);
   registerSettingsRoutes(authed, db);
+  registerDrawingRoutes(authed, db, opts.drawing);
 
   app.route('/api', authed);
   return app;

@@ -87,6 +87,17 @@ pocketTts:
   nodeSelector: {}
   tolerations: []
 
+# Drawing pictures (README "Drawing pictures"): stable-diffusion.cpp's sd-server on a machine with a GPU,
+# outside the cluster, e.g. http://192.168.1.20:1234. The model offers a picture on a card; nothing is drawn
+# until the user presses Draw, and the picture is never stored. Empty url: off. `users`: who may draw,
+# admins or everyone. Steps and cfgScale suit a few-step turbo model (8 and 1); a full model wants
+# ~20-30 and ~4. The api must be allowed to reach the address (a NetworkPolicy, if you use them).
+drawing:
+  url: ""
+  users: admins
+  steps: 8
+  cfgScale: 1
+
 # Web search through SearXNG, e.g. http://searxng.searxng.svc:8080; "off" disables the tool.
 searxngUrl: "off"
 

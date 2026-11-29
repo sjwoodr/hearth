@@ -11,6 +11,7 @@ import type { ChatFn, ChatMessage, ChatOptions, ModelInfo } from './ollama.ts';
 import { createUser } from './users.ts';
 import type { SearchResult } from './web-search.ts';
 import type { SpeechDeps } from './speech.ts';
+import type { DrawingService } from './drawing.ts';
 import type { LookupWord } from './word-lookup.ts';
 import type { LookedBack } from './lookback.ts';
 import type { Effort } from '../shared/think-effort.ts';
@@ -61,6 +62,10 @@ export type FakeModel = {
   saves: string[];
   /** Whether each model call was offered save_notes. */
   notesOffered: boolean[];
+  /** Pictures the model offers to draw (draw_picture), one per reply, taken in order, before it writes anything. */
+  draws: Record<string, unknown>[];
+  /** Whether each model call was offered draw_picture. */
+  drawingOffered: boolean[];
   /** The model-loaded checks the app made, by `think`. */
   loadedChecks: boolean[];
   /** A pause between reply chunks, for a reply that streams over time (default none). */
@@ -131,6 +136,8 @@ export function setupApp(
     models?: ModelInfo[];
     /** An admin's pause to test (model-pause.ts). */
     modelPause?: ModelPause;
+    /** An image server for draw_picture (drawing.ts). */
+    drawing?: DrawingService;
   } = {},
 ) {
   const db = opts.db ?? openDb(':memory:');
@@ -158,6 +165,8 @@ export function setupApp(
     toolsOffered: [],
     saves: [],
     notesOffered: [],
+    draws: [],
+    drawingOffered: [],
     loadedChecks: [],
     searched: [],
     results: [{ title: 'Fishbach tour', url: 'https://example.com/tour', snippet: 'Le Havre, 16 October.' }],
@@ -180,12 +189,21 @@ export function setupApp(
     if (notes !== undefined) o?.onToolCall?.({ function: { name: 'save_notes', arguments: { notes } } });
     return notes !== undefined;
   };
+  // An offer to draw ends that call too, as a save does; the app answers the tool and calls again.
+  const offeredDrawing = (o?: ChatOptions) => {
+    const offered = offers(o, 'draw_picture');
+    model.drawingOffered.push(offered);
+    const args = offered ? model.draws.shift() : undefined;
+    if (args) o?.onToolCall?.({ function: { name: 'draw_picture', arguments: args } });
+    return !!args;
+  };
   // The real scheduler wraps the fake model, so route tests exercise real queueing and preemption.
   const scheduler = createModelScheduler({ slots: opts.slots ?? 1 });
   const chat: ChatFn = async function* (messages, signal, o) {
     model.calls.push(messages);
     await model.gate;
     if (savedNotes(o)) return;
+    if (offeredDrawing(o)) return;
     if (askedToSearch(o)) return;
     for (const chunk of model.reply) {
       await pauseFor(model.chunkDelayMs);
@@ -241,6 +259,7 @@ export function setupApp(
     speech: opts.speech,
     modelChoice: opts.modelChoice,
     modelPause: opts.modelPause,
+    drawing: opts.drawing,
     ...(opts.models
       ? {
           modelCatalog: {

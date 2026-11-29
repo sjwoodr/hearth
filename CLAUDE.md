@@ -812,6 +812,35 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   s (the change had nothing left to reach). Mutation-checked (11 sabotages, all caught after an exact test of
   where the output ends after a change). **Mute those checks**: headless browsers play through the
   machine's real speakers (`--mute-audio` for Chromium, a null PulseAudio sink for WebKit).
+- **Drawing pictures: the model offers, the user draws** (`server/drawing.ts`, `shared/drawing.ts`,
+  `client/src/DrawingCard.tsx`, `messages.drawing`, migration 026; 2026-11-28, owner's request). The image server
+  is stable-diffusion.cpp's `sd-server` on another machine (`HEARTH_DRAWING_URL`): the owner's is legion, an 8 GB
+  RTX 4060 laptop, running Kroma turbo Q6_K (Krea 2 fine-tune) with Qwen3-VL-4B Q8_0 and the Wan 2.1 VAE.
+  - **Measured** at 1024x768, 8 steps: paris's 780M ~22 s a step, ~3 min a picture; legion via `sd-cli` ~57 s (the
+    first step ~21 s every run: auto-fit placing the 10.5 GB model around 8 GB of VRAM); via `sd-server`, model
+    kept loaded, 60 s, then 29.6 s and 30.4 s.
+  - **Owner's calls:** an approval card (like search); pictures never stored, with a Download button (gone on
+    reload); admins only for now, behind a chart value (`drawing.users`, `HEARTH_DRAWING_USERS`: admins or everyone).
+  - **The flow:** `draw_picture` is handled in the reply like `save_notes`. The call shows a card (`drawing` event),
+    the model gets `DRAWING_SHOWN` and carries on, and the reply is saved with the offer. Only
+    `POST /drawing` (the card's Draw) reaches the image server. It records `drawn`, the description actually used
+    (the user can edit it) and the seed, so Draw it again after a reload makes the same picture; `POST
+    /drawing/decline` records No thanks. In later turns the reply reads as the call, the card's outcome as the
+    tool's answer, then its text (`withDrawing`), so the model knows what it offered and what became of it.
+    `fitHistory` drops a tool answer cut off from its call.
+  - **Offered whether or not the server is up** (to users allowed to draw, on a model with tools, stored chats only),
+    so the system prompt doesn't change when legion comes and goes (a reread). Availability is checked when the
+    model calls it (`/v1/models`, at most every 30 s; `{"data":[]}` means started without a model, so off), and
+    when off the model gets `DRAWING_OFF` and says so.
+  - **sd-server facts** (master-1154): `/sdapi/v1/txt2img` takes prompt, width, height, steps, cfg_scale, seed and
+    returns base64 PNG in `images[0]`. `/sdapi/v1/progress` never reports the step (`sampling_step` stays 0), so the
+    card shows seconds waited. It has no authentication and no idle unload. One picture at a time (a lock; the
+    second gets `queued`); a picture can't be stopped, so the request isn't tied to the page's.
+  - **Checked:** in WebKit and Chromium at phone width, light and dark, against legion. Edit, Tall, Draw: 69 s cold,
+    768x1024, Download saved the PNG, and the edited description and seed were stored. After a reload the card says
+    it was drawn, and Draw it again took 29.5 s. A non-admin sees the card without buttons.
+  - Mutation-checked (31 sabotages, all caught).
+  - **Not measured:** how reliably the real model calls it when asked, and stays quiet otherwise ("picture this").
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so
   `shared/plain-symbols.ts` converts known symbol commands on save and on render. It only touches short
@@ -824,7 +853,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 |---|---|
 | `server/index.ts` | wiring: config, scheduler, Ollama functions, sweeper, static files |
 | `server/app.ts` | Hono app, CSRF, login + throttle, session auth for `/api` |
-| `server/chat.ts` | chat routes (stored and `/private`), `buildPrompt` + `assemble`, `ReplyTarget` (where a reply is saved, or not), NDJSON stream (`start`/`searching`/`queued`/`loading`/`thinking`/`notes`/`recall`/`delta`/`done`/`stopped`/`search`/`error`/`title`), search approval route, `POST /stop` |
+| `server/chat.ts` | chat routes (stored and `/private`), `buildPrompt` + `assemble`, `ReplyTarget` (where a reply is saved, or not), NDJSON stream (`start`/`searching`/`queued`/`loading`/`thinking`/`notes`/`recall`/`drawing`/`delta`/`done`/`stopped`/`search`/`error`/`title`), search approval route, `POST /stop` |
 | `server/active-replies.ts` | replies being written, per chat (in memory): a reply outlives its connection, so Stop, the 409 busy check and `replying` (catch-up after a dropped stream) go through it |
 | `server/ollama.ts` | `ollamaChat`, `ollamaThinkingChat`, `ollamaJson`, `ollamaEmbed`, `ollamaModelLoaded` (its `/api/ps`, for the loading notice); each takes an `Endpoint` (Ollama's URL, or the gateway's URL + token) and turns gateway queue lines into `onQueued`, its 409 into `PreemptedError` |
 | `server/think-router.ts` | Think: Auto rules and `SELF_CORRECTION` |
@@ -846,6 +875,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/word-lookup.ts`, `client/src/WordLookup.tsx`, `shared/tapped-word.ts` | word lookup popup: `POST /api/word` on its own small model (`HEARTH_WORD_MODEL`). The client finds the word from the tap's position, so messages aren't split into spans; taps are pointer events because phones don't reliably send `click` for plain text |
 | `server/web-search.ts` | `web_search` tool, search instructions, SearXNG client, `PendingSearches` |
 | `server/speech.ts`, `shared/speech.ts`, `client/src/speech.ts`, `client/src/SpeakButton.tsx` | reading aloud: `GET /voices`, `PUT /voice` (`users.english_voice`, `french_voice`), `POST /speech` (WAV streamed through), `cachedVoices`; `speechText` (Markdown → words to say), `speechLanguage` and `speechParts` (each sentence, colon side and quoted French phrase to its language's voice; `fallback` for the popup), `readWavHeader`/`pcm16Decoder` (shared, tested in `server/speech-text.test.ts`); the Web Audio player and the button under replies, after each paragraph, in the word popup and the voice picker (Settings) |
+| `server/drawing.ts`, `shared/drawing.ts`, `client/src/DrawingCard.tsx` | drawing pictures: the `draw_picture` tool and its instructions, `drawingService` (sd-server client: availability, one at a time), `withDrawing` (an offer as the model reads it later), `POST /drawing` (NDJSON: start/queued/working/done/error) and `/drawing/decline`; shapes and the stored `Drawing`; the card under a reply |
 | `server/pocket-tts.ts`, `deploy/pocket-tts/` | Pocket TTS, reading aloud's second engine: `pocketTts` (a client per language server, one request at a time), `pocketVoices`; the image (CPU PyTorch, weights and voices baked in) and the chart's `pocketTts` |
 | `shared/stretch.ts` | the reading-aloud speed: the slider's range and step (`isSpeechRate`, `toSpeechRate`, `SPEECH_RATE_MARKS`), `stretcher` (WSOLA on the stream, pitch kept, the pace asked per frame), `stretchAll` |
 | `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.english_speech_rate`, `french_speech_rate`, `show_times`, migrations 024-025; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |

@@ -22,6 +22,12 @@ gives the model today's date, and in UTC pods the evening is already tomorrow. `
 `systemPrompt` replaces the built-in prompt with a mounted file. To rename the assistant only, set
 `env: {HEARTH_ASSISTANT_NAME: Gemma}` and keep the built-in prompt.
 
+`drawing.url` turns on drawing pictures. It points at stable-diffusion.cpp's `sd-server` on a machine with a
+GPU, outside the cluster (the README's "Drawing pictures"). `drawing.users` says who may draw: `admins`
+(the default) or `everyone`. `drawing.steps` and `drawing.cfgScale` suit the model it serves: 8 and 1 for a
+turbo model like Kroma turbo, ~20-30 and ~4 for a full one. With NetworkPolicies, let the api reach that
+address.
+
 ## Install
 
 ```sh

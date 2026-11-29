@@ -3,6 +3,17 @@ import type { Context, Hono } from 'hono';
 import { stream } from 'hono/streaming';
 import { ActiveReplies } from './active-replies.ts';
 import { getNotes, notesForPrompt, notesFromCall, NOTES_INSTRUCTIONS, PrivateNotes, SAVE_NOTES_TOOL, savedInTurn, saveNotes } from './chat-notes.ts';
+import {
+  DRAW_PICTURE_TOOL,
+  DRAWING_INSTRUCTIONS,
+  DRAWING_OFF,
+  DRAWING_SHOWN,
+  drawingFromCall,
+  drawingInTurn,
+  withDrawing,
+  type DrawingRequest,
+  type DrawingService,
+} from './drawing.ts';
 import { fitHistory } from './context.ts';
 import { pauseNote, sentAt, timeNote } from './pause.ts';
 import { comingUpNote } from './coming-up.ts';
@@ -95,6 +106,8 @@ export type ChatDeps = {
   modelCatalog?: { list(): Promise<ModelInfo[]>; capabilities(name: string): Promise<string[] | undefined> };
   /** An admin's pause on every model call (model-pause.ts): routes that call a model refuse while it lasts. */
   modelPause?: ModelPause;
+  /** The image server behind draw_picture (drawing.ts); without it the model is never offered the tool. */
+  drawing?: DrawingService;
 };
 
 /**
@@ -140,6 +153,8 @@ type ReplyOpts = {
   search?: boolean;
   /** True when the model can call tools, so it gets save_notes for its private notes (chat-notes.ts). */
   notes?: boolean;
+  /** True when this user may draw and the model can call tools, so it gets draw_picture (drawing.ts). */
+  drawing?: boolean;
   /** The model answering, for the client's notice when it changed. */
   model?: string;
 };
@@ -304,6 +319,9 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
   const searchFor = (m: ModelNow) => !!deps.webSearch && can(m, 'tools');
   // Notes never leave the machine, so unlike search they need no setting, only a model that calls tools.
   const notesFor = (m: ModelNow) => can(m, 'tools');
+  // Offered whether or not the image server is on, so the prompt's start doesn't change when it comes and
+  // goes: a call while it's off gets DRAWING_OFF, and the model says so. Stored chats only, for now.
+  const drawingFor = (m: ModelNow, user: SessionUser) => !!deps.drawing?.allowed(user) && can(m, 'tools');
   const thinkingFor = (m: ModelNow, decision: ReplyDecision): ReplyDecision => (can(m, 'thinking') ? decision : { think: false, auto: false });
 
   async function buildPrompt(
@@ -313,6 +331,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     decision?: ReplyDecision,
     search = !!deps.webSearch,
     notesOn = false,
+    drawingOn = false,
   ): Promise<Turn> {
     const state = getContextState(db, conversationId);
     const all = listMessages(db, user.id, conversationId);
@@ -320,15 +339,16 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     // Their messages start with when they were sent (`sentAt`), worked out from the whole chat so a
     // stamp never changes once written; the replies don't, so the model has no stamps of its own to copy.
     const stamps = new Map(all.map((m, i) => [m.id, m.role === 'user' ? `${sentAt(m.created_at, all[i - 1]?.created_at)} ` : '']));
-    const history: ChatMessage[] = messages.map((m) => {
+    const history: ChatMessage[] = messages.flatMap((m) => {
       const stamp = stamps.get(m.id) ?? '';
       const pending = m.image_count > 0 ? pendingImages.get(m.id) : undefined;
       if (pending) {
         const message: ChatMessage = { role: m.role, content: stamp + m.content, images: pending.images };
         imageSource.set(message, m.id);
-        return message;
+        return [message];
       }
-      return { role: m.role, content: stamp + withSources(withImageText(m.content, m.image_count, m.image_note), m.sources) };
+      // A reply that offered a picture reads as the call, the card's outcome, then what it wrote.
+      return withDrawing({ role: m.role, content: stamp + withSources(withImageText(m.content, m.image_count, m.image_note), m.sources) }, m.drawing);
     });
     // Measured from the message before it even when that one is folded into the summary.
     const [before, newest] = all.slice(-2);
@@ -336,7 +356,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const notes = notesOn ? getNotes(db, user.id, conversationId) : '';
     // Only a chat with a summary has folded messages to look back on.
     const lookBack = state.summary && deps.lookBack ? deps.lookBack(user, conversationId, latest) : undefined;
-    return assemble(user, history, latest, decision, search, { summary: state.summary, pause, notesOn, notes, lookBack });
+    return assemble(user, history, latest, decision, search, { summary: state.summary, pause, notesOn, notes, lookBack, drawingOn });
   }
 
   // The rest of a prompt, for stored and private chats alike: memory, recall on the newest message,
@@ -347,7 +367,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     latest: string,
     decision: ReplyDecision | undefined,
     search: boolean,
-    extra: { summary?: string | null; pause?: string; notesOn?: boolean; notes?: string; lookBack?: Promise<LookedBack> } = {},
+    extra: { summary?: string | null; pause?: string; notesOn?: boolean; notes?: string; lookBack?: Promise<LookedBack>; drawingOn?: boolean } = {},
   ): Promise<Turn> {
     const [{ stable, recalled, remembered, forNow }, lookedBack] = await Promise.all([
       memoryContext(user, latest),
@@ -368,9 +388,10 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     }
     const earlier = extra.summary ? `## Earlier in this conversation\n\n${extra.summary}` : '';
     const tool = search ? searchInstructions(deps.now?.() ?? new Date()) : '';
-    // The notes' instructions go wherever the tool is offered, so they don't change between turns.
+    // The notes' and drawing's instructions go wherever their tool is offered, so they don't change between turns.
     const name = assistantNameFor(db, user.id, deps.assistantName ?? 'hearth');
-    const system = [systemPrompt(name), tool, extra.notesOn ? NOTES_INSTRUCTIONS : '', stable, earlier].filter(Boolean).join('\n\n');
+    const tools = [tool, extra.notesOn ? NOTES_INSTRUCTIONS : '', extra.drawingOn ? DRAWING_INSTRUCTIONS : ''];
+    const system = [systemPrompt(name), ...tools, stable, earlier].filter(Boolean).join('\n\n');
     const budget = decision?.think ? budgetFor(decision) : undefined;
     const reserve = REPLY_RESERVE + (budget ? thinkingReserve(budget) : 0) + (search ? SEARCH_RESERVE : 0);
     // What it drew on goes with the prompt, for the lines under the reply. The "for now" memories ride on
@@ -387,7 +408,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     /** How log lines name the chat: never its content. */
     label: string;
     /** Saves a finished reply, or what was written before a stop or failure; its id, if it was saved. */
-    save: (reply: string, sources: Source[], partial: boolean, notesSaved: boolean, drewOn: DrewOn) => number | undefined;
+    save: (reply: string, sources: Source[], partial: boolean, notesSaved: boolean, drewOn: DrewOn, drawing?: DrawingRequest) => number | undefined;
     /** Holds the model's search request until the user answers the card. */
     holdSearch: (search: Omit<PendingSearch, 'askedAt'>) => void;
     /** Keeps the model's notes for this chat: the database for a stored chat, server memory for a private one. */
@@ -404,7 +425,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     return {
       key: conversationId,
       label: `chat ${conversationId}`,
-      save: (reply, sources, partial, notesSaved, drewOn) => {
+      save: (reply, sources, partial, notesSaved, drewOn, drawing) => {
         // Not into a chat deleted mid-reply, which is what stopped it.
         if (partial && !getConversation(db, user.id, conversationId)) return undefined;
         // The reply to a "[no extraction]" message is kept out too: it usually repeats what was said.
@@ -413,6 +434,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
           notesSaved,
           noExtraction: isNoExtraction(db, opts.userMessageId),
           drewOn,
+          ...(drawing ? { drawing: { ...drawing, state: 'offered' as const } } : {}),
         });
       },
       holdSearch: (search) => {
@@ -457,6 +479,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const offered = [
       ...(deps.webSearch && opts.search !== false && searches < MAX_SEARCHES_PER_TURN ? [WEB_SEARCH_TOOL] : []),
       ...(opts.notes ? [SAVE_NOTES_TOOL] : []),
+      ...(opts.drawing && deps.drawing ? [DRAW_PICTURE_TOOL] : []),
     ];
     const tools = offered.length ? offered : undefined;
     c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -517,14 +540,20 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
         // That notes were saved, never what they say: the chat shows "Updated its private notes".
         let notesSaved = savedInTurn(prompt);
         if (notesSaved) await send({ type: 'notes' });
+        // A card this reply already showed (before a search card paused it) comes back with it.
+        let drawing = drawingInTurn(prompt);
+        if (drawing) await send({ type: 'drawing', ...drawing });
         noticeLoading(deps.modelLoaded?.(think), () => !heard, send);
         let reply = '';
         let call: { raw: ToolCall; query: string } | undefined;
         let noted: { raw: ToolCall; notes: string }[] = [];
+        let drawn: { raw: ToolCall; request: DrawingRequest }[] = [];
         const unusable: ToolCall[] = [];
         const onToolCall = (raw: ToolCall) => {
           const notes = notesFromCall(raw);
           if (notes !== undefined) return void noted.push({ raw, notes });
+          const request = opts.drawing ? drawingFromCall(raw) : undefined;
+          if (request) return void drawn.push({ raw, request });
           const query = searchQuery(raw);
           if (query && !call) call = { raw, query };
           else if (!query) unusable.push(raw);
@@ -537,7 +566,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
           const labels = { think: String(think), effort: effort ?? 'none' };
           const sinceStart = () => (performance.now() - startedAt) / 1000;
           // Saving notes doesn't end the reply: they're kept at once (no card: they never leave the
-          // machine), the model gets "Saved." as the tool's answer and carries on from there.
+          // machine), the model gets "Saved." as the tool's answer and carries on from there. Nor does
+          // offering a picture: the card goes under the reply, and the model is told so and carries on.
           let turnPrompt = prompt;
           let heldPrompt: ChatMessage[] = prompt;
           for (let round = 0; ; round++) {
@@ -554,20 +584,30 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
               // instead; awaiting `done` below flushes it.
               void send({ type: 'delta', text: piece });
             }
-            if (!noted.length) {
+            if (!noted.length && !drawn.length) {
               if (call) heldPrompt = [...turnPrompt, { role: 'assistant', content: said, tool_calls: [call.raw] }];
               break;
             }
-            target.saveNotes(noted.at(-1)!.notes);
-            if (!notesSaved) void send({ type: 'notes' });
-            notesSaved = true;
+            if (noted.length) {
+              target.saveNotes(noted.at(-1)!.notes);
+              if (!notesSaved) void send({ type: 'notes' });
+              notesSaved = true;
+            }
+            // One card per reply: a second call replaces the first. Off, nothing is shown and the model says so.
+            const shown = drawn.length ? await deps.drawing!.available() : false;
+            if (drawn.length && shown) {
+              drawing = drawn.at(-1)!.request;
+              void send({ type: 'drawing', ...drawing });
+            }
             // A search asked for in the same breath rides on the same assistant turn, answered later by the card.
             turnPrompt = [
               ...turnPrompt,
-              { role: 'assistant', content: said, tool_calls: [...noted.map((n) => n.raw), ...(call ? [call.raw] : [])] },
+              { role: 'assistant', content: said, tool_calls: [...noted.map((n) => n.raw), ...drawn.map((d) => d.raw), ...(call ? [call.raw] : [])] },
               ...noted.map((): ChatMessage => ({ role: 'tool', tool_name: 'save_notes', content: 'Saved.' })),
+              ...drawn.map((): ChatMessage => ({ role: 'tool', tool_name: 'draw_picture', content: shown ? DRAWING_SHOWN : DRAWING_OFF })),
             ];
             noted = [];
+            drawn = [];
             if (call) heldPrompt = turnPrompt;
             if (call || round >= MAX_NOTE_ROUNDS) break;
           }
@@ -603,7 +643,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
             throw new Error('The model returned an empty reply. Retry usually works.');
           }
           reply = plainSymbols(reply);
-          const messageId = target.save(reply, sources, false, notesSaved, drewOn);
+          const messageId = target.save(reply, sources, false, notesSaved, drewOn, drawing);
           release(); // saved: before `done`, whose write can wait on a client that's gone quiet
           replies.inc({ ...labels, outcome: 'done' });
           replySeconds.observe(labels, sinceStart());
@@ -619,7 +659,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
           heard = true;
           replies.inc({ think: String(think), effort: effort ?? 'none', outcome: controller.signal.aborted ? 'stopped' : 'error' });
           // Stopped or failed mid-reply: keep what was generated so the chat reads as it happened.
-          const messageId = reply.trim() ? target.save(plainSymbols(reply), sources, true, notesSaved, drewOn) : undefined;
+          const messageId = reply.trim() ? target.save(plainSymbols(reply), sources, true, notesSaved, drewOn, drawing) : undefined;
           release();
           if (controller.signal.aborted) await send({ type: 'stopped', ...(messageId ? { messageId } : {}) });
           else await send({ type: 'error', error: err instanceof Error ? err.message : 'Generation failed.' });
@@ -673,7 +713,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const firstMessage = content || (images.length === 1 ? '(image)' : `(${images.length} images)`);
     if (!conversation.title && !noExtraction) setAutoTitle(db, conversation.id, titleFrom(firstMessage));
     const notes = notesFor(model);
-    const turn = await buildPrompt(user, conversation.id, content, decision, search, notes);
+    const drawing = drawingFor(model, user);
+    const turn = await buildPrompt(user, conversation.id, content, decision, search, notes, drawing);
     const target = storedTarget(user, conversation.id, { userMessageId, firstMessage: titleFromThis ? firstMessage : undefined });
     return streamReply(c, target, turn, {
       userMessageId,
@@ -682,6 +723,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       decision,
       search,
       notes,
+      drawing,
       model: model.name,
     });
   });
@@ -717,7 +759,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     );
     const search = searchFor(model);
     const notes = notesFor(model);
-    const turn = await buildPrompt(user, conversation.id, question.content, decision, search, notes);
+    const drawing = drawingFor(model, user);
+    const turn = await buildPrompt(user, conversation.id, question.content, decision, search, notes, drawing);
     const titleFromThis = !question.no_extraction && !before.some((m) => m.role === 'user' && !m.no_extraction);
     const firstMessage = titleFromThis ? question.content : undefined;
     return streamReply(c, storedTarget(user, conversation.id, { userMessageId: question.id, firstMessage }), turn, {
@@ -727,6 +770,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       decision,
       search,
       notes,
+      drawing,
       model: model.name,
     });
   });
@@ -772,6 +816,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       searches: pending.searches,
       search: searchFor(model),
       notes: notesFor(model),
+      drawing: drawingFor(model, user),
       model: model.name,
       ...(approved ? { searching: pending.query } : {}),
     });

@@ -23,6 +23,7 @@ import { readSystemPrompt } from './system-prompt.ts';
 import { makeTitler } from './titles.ts';
 import { cachedVoices } from './speech.ts';
 import { pocketTts } from './pocket-tts.ts';
+import { drawingService } from './drawing.ts';
 import { makeWordLookup } from './word-lookup.ts';
 import { startRetitleSweeper, writeTitle } from './retitle.ts';
 import { closeGracefully } from './shutdown.ts';
@@ -61,6 +62,8 @@ const models = connectModels(config, db);
 const { embed, json } = models;
 // Reading aloud's second engine, on the CPU: no Ollama slot, so it doesn't go through the gateway.
 const pocket = pocketTts(config.pocketTts);
+// Drawing pictures, on another machine's GPU (drawing.ts): no Ollama slot either.
+const drawing = drawingService(config.drawing);
 
 const app = createApp({
   db,
@@ -95,6 +98,7 @@ const app = createApp({
   // With HEARTH_ROLE=api the worker finds long chats itself (createSummarySweep).
   afterReply: jobs.summariesAfterReply ? createSummarizer(db, json, config.contextBudget, config.assistantName) : undefined,
   webSearch,
+  drawing,
   checkModels: probeModels(config.gatewayUrl || config.ollamaUrl, !!config.gatewayUrl),
   // Says "loading the model" when Ollama has unloaded it (asked alongside each reply).
   modelLoaded: (think) => models.loaded(think ? models.thinkingModel() : models.model()),
@@ -136,6 +140,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
       `web search ${webSearch ? `${config.searxngUrl}, each search approved by the user` : 'off'}, ` +
       `reading aloud ${config.speechModel ? `${config.speechModel} (default voices ${config.speechVoices.english}, ${config.speechVoices.french})` : 'off'}` +
       `${pocket ? ` + Pocket TTS for ${pocket.languages.join(' and ')}` : ''}, ` +
+      `drawing ${drawing ? `${config.drawing.url} for ${config.drawing.users}, each picture approved by the user` : 'off'}, ` +
       `${models.describe()}${jobs.memories ? '' : ', api only: the worker extracts memories and summarizes'})`,
   );
 });

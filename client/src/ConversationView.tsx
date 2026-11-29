@@ -15,6 +15,8 @@ import { imageFiles, MAX_ATTACHMENTS, shrinkImage } from './images.ts';
 import { MessageMarkdown } from './Markdown.tsx';
 import { WordLookup } from './WordLookup.tsx';
 import { SpeakButton } from './SpeakButton.tsx';
+import { DrawingCard } from './DrawingCard.tsx';
+import type { Drawing } from '../../shared/drawing.ts';
 import { speechText } from '../../shared/speech.ts';
 import { plainSymbols } from '../../shared/plain-symbols.ts';
 import { NO_EXTRACTION_HELP, NO_EXTRACTION_LABEL, parseNoExtraction } from '../../shared/no-extraction.ts';
@@ -46,6 +48,8 @@ type Props = {
   onSpan?: (span: { first: string; last: string } | null) => void;
   /** Show when each message was sent (Settings, Debug). */
   showTimes?: boolean;
+  /** Whether this user's Draw button works, on a reply that offered a picture. */
+  canDraw?: boolean;
 };
 
 /**
@@ -151,7 +155,7 @@ const thinkHelp = (setting: ThinkSetting, assistant: string): string =>
     off: 'Think: Off. Every reply is fast, with no reasoning first.',
   })[setting];
 
-export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan, showTimes = false }: Props) {
+export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan, showTimes = false, canDraw = false }: Props) {
   const id = privateChat ? undefined : storedId;
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   // A private chat's id for the server (its reply, stop and search card), for the life of this view.
@@ -400,6 +404,8 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     let noted = false;
     let drew: { recalled: Recalled[]; remembered: Remembered[]; for_now?: Remembered[] } | undefined;
     let kept = false;
+    // A picture the model offered to draw: its card goes under the reply once it's saved.
+    let offered: Drawing | null = null;
     const keepReply = (messageId?: number, note?: string, selfCorrected?: boolean, sources?: Source[]) => {
       const content = reply;
       reply = '';
@@ -416,6 +422,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
         selfCorrected,
         effort: thoughtEffort,
         sources: sources ?? null,
+        drawing: offered,
       };
       setMessages((m) => [...m, messageId === undefined ? message : { ...message, id: messageId }]);
     };
@@ -439,6 +446,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
           drew = { recalled: event.recalled, remembered: event.remembered, for_now: event.for_now };
           setDrewOn(drew);
         }
+        else if (event.type === 'drawing') offered = { prompt: event.prompt, shape: event.shape, state: 'offered' };
         else if (event.type === 'search') {
           // The model wants to search: the reply waits for the user's answer on the card.
           reply = '';
@@ -681,6 +689,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
                 message={m}
                 highlight={!!highlight?.ids.includes(m.id)}
                 showTime={showTimes}
+                canDraw={canDraw}
                 {...(m.recalled?.length ? { timeOf, onJump: jumpTo, assistant } : {})}
               />
               {foldsHere.map(foldNote)}
@@ -910,6 +919,8 @@ type BubbleProps = {
   assistant?: string;
   /** Show when it was sent (Settings, Debug). */
   showTime?: boolean;
+  /** Whether the Draw button on a reply's picture card works for this user. */
+  canDraw?: boolean;
 };
 
 /** When a message was sent, in this browser's time zone: "5:15 PM", with the day when it isn't today. */
@@ -932,7 +943,7 @@ function sentLabel(sqliteUtc: string): { short: string; full: string } {
 /** A fenced code block (``` or ~~~) anywhere in the text: the only replies that get Show raw. */
 const hasCodeFence = (text: string) => /^ {0,3}(`{3,}|~{3,})/m.test(text);
 
-const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false }: BubbleProps) {
+const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, canDraw = false }: BubbleProps) {
   const { id, role, content } = message;
   // Raw: a reply's text exactly as stored, Markdown and all, to read or copy as sent.
   const [raw, setRaw] = useState(false);
@@ -970,6 +981,9 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
         )}
         {body}
         {role === 'assistant' && message.sources?.length ? <Sources sources={message.sources} /> : null}
+        {role === 'assistant' && !streaming && message.drawing ? (
+          <DrawingCard messageId={id !== undefined && id > 0 ? id : undefined} drawing={message.drawing} canDraw={canDraw} />
+        ) : null}
       </div>
       {(sent || canShowRaw || canSpeak || (role === 'assistant' && message.note)) && (
         <div className="message-meta">

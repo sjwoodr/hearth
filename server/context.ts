@@ -23,5 +23,7 @@ export function fitHistory(system: string, history: ChatMessage[], budget: numbe
     used += cost;
     kept.unshift(message);
   }
+  // A tool's answer cut off from the call before it (a reply that offered a picture, drawing.ts) goes too.
+  while (kept.length > 1 && kept[0]!.role === 'tool') kept.shift();
   return [{ role: 'system', content: system }, ...kept];
 }

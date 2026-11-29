@@ -1,4 +1,5 @@
 import type { SpeechLanguage } from '../../shared/speech.ts';
+import type { Drawing, Shape } from '../../shared/drawing.ts';
 import type { Effort } from '../../shared/think-effort.ts';
 
 export class ApiError extends Error {
@@ -88,6 +89,8 @@ export type Me = {
   /** What this user calls their assistant (their persona's name, else the server's default). */
   assistantName?: string;
   settings?: UserSettings;
+  /** Whether their Draw button works: a server draws pictures and they're allowed to use it. */
+  canDraw?: boolean;
 };
 /** A chat model Ollama has; `capabilities` from Ollama (vision, thinking, tools). */
 /** `aliases`: other tags of the same weights, shown once. */
@@ -122,6 +125,8 @@ export type Message = {
   remembered?: Remembered[];
   /** A chat's first reply: the "for now" memories that rode on it (they ride on every reply), as they read now. */
   for_now?: Remembered[];
+  /** A reply that offered to draw a picture: the description, and what became of the card. The picture is never stored. */
+  drawing?: Drawing | null;
   created_at: string;
 };
 
@@ -199,13 +204,23 @@ export type StreamEvent =
   | { type: 'recall'; recalled: Recalled[]; remembered: Remembered[]; for_now?: Remembered[] }
   /** The model asked to search for `query`; the reply waits for answerSearch. */
   | { type: 'search'; query: string }
+  /** The model offered to draw a picture: the reply carries a card with its description. */
+  | { type: 'drawing'; prompt: string; shape: Shape }
   /** No `messageId` in a private chat: nothing was saved. */
   | { type: 'done'; messageId?: number; selfCorrected?: boolean; sources?: Source[]; context?: ContextUse; folds?: SummaryFold[] }
   | { type: 'stopped'; messageId?: number }
   | { type: 'error'; error: string };
 
+/** One picture being drawn (api.draw): its seed and size, waiting behind another, still working, then the PNG (base64) or why not. */
+export type DrawEvent =
+  | { type: 'start'; seed: number; width: number; height: number }
+  | { type: 'queued' }
+  | { type: 'working' }
+  | { type: 'done'; image: string; seed: number; width: number; height: number }
+  | { type: 'error'; error: string };
+
 /** Yields a reply's stream events as they arrive. */
-async function* readEvents(res: Response): AsyncGenerator<StreamEvent> {
+async function* readEvents<T = StreamEvent>(res: Response): AsyncGenerator<T> {
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
   for (;;) {
@@ -216,7 +231,7 @@ async function* readEvents(res: Response): AsyncGenerator<StreamEvent> {
     while ((newline = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
-      if (line.trim()) yield JSON.parse(line) as StreamEvent;
+      if (line.trim()) yield JSON.parse(line) as T;
     }
   }
 }
@@ -310,4 +325,10 @@ export const api = {
   /** `text` read aloud: a 16-bit PCM WAV, streamed as the model makes it (its length fields are placeholders). */
   speech: (text: string, voice: string, language: SpeechLanguage, signal: AbortSignal) => send('POST', '/api/speech', { text, voice, language }, signal),
   saveSettings: (patch: SettingsChange) => request<UserSettings>('PUT', '/api/settings', patch),
+  /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
+  async *draw(body: { prompt: string; shape: Shape; messageId?: number; seed?: number }, signal?: AbortSignal) {
+    yield* readEvents<DrawEvent>(await send('POST', '/api/drawing', body, signal));
+  },
+  /** "No thanks" on a reply's card. */
+  declineDrawing: (messageId: number) => request<{ ok: true }>('POST', '/api/drawing/decline', { messageId }),
 };
