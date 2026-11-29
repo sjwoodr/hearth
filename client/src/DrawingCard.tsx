@@ -11,8 +11,8 @@ import { api, ApiError, type DrawProgress } from './api.ts';
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
 // A private chat's replies have their own (negative) ids here, so they're kept the same way, until a reload.
 // With its seed and tier, so a card rebuilt from a record that never heard of the picture (a private chat stores none)
-// still knows it was drawn, and with what.
-const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier }>();
+// still knows it was drawn, and with what; and how long it took, for the caption.
+const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier; took?: number }>();
 // Pictures folded away on this page (the ▸ on their bar), by reply, so a folded one stays folded when you come back.
 const folded = new Set<number>();
 
@@ -41,6 +41,16 @@ function tierFor(tiers: DrawTier[], wanted?: Tier): Tier | undefined {
 function seedOf(text: string): number | undefined {
   const t = text.trim();
   return /^\d{1,10}$/.test(t) && isSeed(Number(t)) ? Number(t) : undefined;
+}
+
+/**
+ * The caption's first sentence: how long the picture took and its seed. Timed from Draw to the picture, waiting and
+ * loading included, as "Answered in" under the reply times only the reply (and Draw another times each picture anew).
+ */
+function aboutPicture(took: number | undefined, seed: number | undefined): string {
+  const time = took !== undefined ? `Drawn in ${(took / 1000).toFixed(1)} seconds` : '';
+  if (time) return seed !== undefined ? `${time}, seed ${seed}. ` : `${time}. `;
+  return seed !== undefined ? `Seed ${seed}. ` : '';
 }
 
 /** The seed for the next picture: random to start with, anyone may type their own (the same seed, text, shape and model draw the same picture). */
@@ -116,6 +126,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   const [shape, setShape] = useState<Shape>(drawing.shape);
   const [state, setState] = useState(kept ? 'drawn' : drawing.state);
   const [seed, setSeed] = useState(drawing.seed ?? kept?.seed);
+  // How long the picture on show took to draw (ms); known only for pictures drawn on this page.
+  const [took, setTook] = useState(kept?.took);
   // The next picture's seed, in its box; re-rolled after each picture, so Draw another draws something new.
   const [nextSeed, setNextSeed] = useState(() => String(randomSeed()));
   const [tier, setTier] = useState<Tier | undefined>(() => tierFor(drawTiers, drawing.tier));
@@ -142,6 +154,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     setEditing(false);
     setNow(Date.now());
     const stop = new AbortController();
+    const started = performance.now();
     setWorking({ since: Date.now(), progress: null, stop });
     try {
       const use = again !== undefined ? tierFor(drawTiers, drawnTier) : tierFor(drawTiers, tier);
@@ -159,12 +172,14 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
         } else if (event.type === 'error') setError(event.error);
         else if (event.type === 'done') {
           const made = pictureUrl(event.image);
+          const ms = performance.now() - started;
           if (pictureKey !== undefined) {
             const old = drawn.get(pictureKey);
             if (old) URL.revokeObjectURL(old.url);
-            drawn.set(pictureKey, { ...made, seed: event.seed, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
+            drawn.set(pictureKey, { ...made, seed: event.seed, took: ms, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
           }
           setPicture(made);
+          setTook(ms);
           setRemoved(false);
           fold(false);
           setSeed(event.seed);
@@ -264,7 +279,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
             </button>
           )}
           <span className="small muted">
-            {seed !== undefined && <>Seed {seed}. </>}Not kept anywhere: download it to keep it.
+            {aboutPicture(took, seed)}Not kept anywhere: download it to keep it.
           </span>
           {canDraw && !working && <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />}
         </figcaption>}
