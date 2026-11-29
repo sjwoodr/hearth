@@ -16,6 +16,7 @@ import {
   type DrawingConfig,
   type DrawProgress,
 } from './drawing.ts';
+import { DEFAULT_SEED } from '../shared/drawing.ts';
 import { openDb, type DB } from './db.ts';
 import type { ChatMessage } from './ollama.ts';
 import type { SessionUser } from './sessions.ts';
@@ -777,8 +778,10 @@ describe('the two tiers', () => {
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: 'Hi-Res is only for admins here.' });
     expect((await draw(bob, { tier: 'ultra' })).status).toBe(400);
-    // A seed the user typed is used as typed; one that isn't a seed is refused, not quietly replaced.
-    expect((await events(await draw(bob, { seed: 42 }))).at(-1)).toMatchObject({ type: 'done', seed: 42 });
+    // A seed the user typed is used as typed; one that isn't a seed is refused, not quietly replaced. The card's
+    // starting seed is the owner's 42, and the server takes it.
+    expect(DEFAULT_SEED).toBe(42);
+    expect((await events(await draw(bob, { seed: DEFAULT_SEED }))).at(-1)).toMatchObject({ type: 'done', seed: 42 });
     expect(server.submits().at(-1)!.body!.seed).toBe(42);
     expect((await events(await draw(bob, { seed: 0 }))).at(-1)).toMatchObject({ type: 'done', seed: 0 });
     for (const seed of [-1, 1.5, 2 ** 31, '42', null]) {

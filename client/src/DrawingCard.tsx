@@ -5,7 +5,7 @@
 // sets each one's model, and who may use it); the toggle shows only when there's a choice, and the last one picked
 // is remembered in this browser.
 import { useEffect, useState } from 'react';
-import { isSeed, MAX_DRAWING_PROMPT_CHARS, MAX_SEED, randomSeed, SHAPE_LABEL, SHAPES, TIER_LABEL, type Drawing, type DrawTier, type Shape, type Tier } from '../../shared/drawing.ts';
+import { DEFAULT_SEED, isSeed, MAX_DRAWING_PROMPT_CHARS, MAX_SEED, randomSeed, SHAPE_LABEL, SHAPES, TIER_LABEL, type Drawing, type DrawTier, type Shape, type Tier } from '../../shared/drawing.ts';
 import { api, ApiError, type DrawProgress } from './api.ts';
 
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
@@ -53,7 +53,7 @@ function aboutPicture(took: number | undefined, seed: number | undefined): strin
   return seed !== undefined ? `Seed ${seed}. ` : '';
 }
 
-/** The seed for the next picture: random to start with, anyone may type their own (the same seed, text, shape and model draw the same picture). */
+/** The seed for the next picture: 42 to start with, anyone may type their own (the same seed, text, shape and model draw the same picture). */
 function SeedBox({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled: boolean }) {
   const bad = seedOf(value) === undefined;
   return (
@@ -128,8 +128,9 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   const [seed, setSeed] = useState(drawing.seed ?? kept?.seed);
   // How long the picture on show took to draw (ms); known only for pictures drawn on this page.
   const [took, setTook] = useState(kept?.took);
-  // The next picture's seed, in its box; re-rolled after each picture, so Draw another draws something new.
-  const [nextSeed, setNextSeed] = useState(() => String(randomSeed()));
+  // The next picture's seed, in its box: every card starts at DEFAULT_SEED (42), so the card for "the same, but with
+  // a red door" keeps the first one's composition; re-rolled after each picture, so Draw another draws something new.
+  const [nextSeed, setNextSeed] = useState(() => String(DEFAULT_SEED));
   const [tier, setTier] = useState<Tier | undefined>(() => tierFor(drawTiers, drawing.tier));
   // What drew the last picture: Draw it again uses it, as a seed only repeats a picture on the same model.
   const [drawnTier, setDrawnTier] = useState<Tier | undefined>(drawing.tier ?? kept?.tier);

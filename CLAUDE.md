@@ -840,7 +840,8 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     reloaded (a refused Draw says why). Not measured: klein's plain pictures (speed, and whether they're good enough).
   - **Anyone who can draw sets the seed** (same night, owner's request: an `sd-cli` run with `-s 42` gave the same
     picture every time while hearth's differed, as hearth picked a random seed per picture). The card's Seed box
-    starts random (`randomSeed`), takes 0 to 2^31-1 (`isSeed`, `shared/drawing.ts`), 🎲 re-rolls, and it re-rolls after
+    starts at 42 (`DEFAULT_SEED`; it started random until 2026-11-29, when the owner asked for 42 on every card so
+    "the same, with a small change" keeps the composition), takes 0 to 2^31-1 (`isSeed`, `shared/drawing.ts`), 🎲 re-rolls, and it re-rolls after
     each picture so Draw another still varies; each picture shows its seed. `POST /drawing` refuses a malformed
     seed (400) instead of quietly replacing it; no seed still means a random one. Seed, text, size and model
     together decide the picture (the klein test gave byte-identical output through `sd-cli` and the server).

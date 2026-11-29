@@ -12,6 +12,8 @@ export const MAX_DRAWING_PROMPT_CHARS = 2000;
 export const MAX_SEED = 2 ** 31 - 1;
 export const isSeed = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_SEED;
 export const randomSeed = () => Math.floor(Math.random() * (MAX_SEED + 1));
+/** The seed every new card starts with, so a later card with a small change to the description keeps the composition. */
+export const DEFAULT_SEED = 42;
 
 /** The two choices on a card (server/drawing.ts): an admin sets each one's model, and who may use it, in Settings. */
 export const TIERS = ['fast', 'hires'] as const;
