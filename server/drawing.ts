@@ -163,6 +163,18 @@ const OUTCOME: Record<DrawingState, string> = {
 };
 const EDITED = 'The card was shown under your reply, and they changed the picture as asked and saw the result.';
 const DRAWN_NEW = 'The card was shown under your reply, and they drew a new picture from your description instead of changing it, and saw it.';
+const DRAWN_ANSWERS = new Set([OUTCOME.drawn, EDITED, DRAWN_NEW]);
+
+/**
+ * A note on the newest message when the chat's latest picture card was drawn: that picture is on their screen, and a
+ * change to it should come as an edit. Without it, a long chat of plain draw_picture calls taught the model to answer
+ * "now change it so…" with a new description alone (chat 76, replayed: edit in 0 of 8).
+ */
+export function editNote(name: string, history: ChatMessage[]): string {
+  const answer = history.findLast((m) => m.role === 'tool' && m.tool_name === 'draw_picture');
+  if (!answer || !DRAWN_ANSWERS.has(answer.content)) return '';
+  return `[The last picture you drew for ${name} is on their screen. If ${name} wants it changed, call draw_picture with edit "picture", change (one short sentence: what to change, and to keep the rest) and prompt (the whole picture again with the change); leave edit out only for a different picture.]`;
+}
 
 /** The tool's answer for a stored drawing: what became of the card. */
 function outcome(drawing: Drawing): string {

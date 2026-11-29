@@ -11,6 +11,7 @@ import {
   drawingFromCall,
   drawingInTurn,
   withDrawing,
+  editNote,
   type DrawingRequest,
   type DrawingService,
 } from './drawing.ts';
@@ -379,7 +380,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const opening = !extra.summary && history.filter((m) => m.role === 'user').length === 1;
     const time = opening || extra.pause ? timeNote(user.name, deps.now?.() ?? new Date()) : '';
     // "I have to get ready in 30 minutes" isn't goodbye (coming-up.ts).
-    const away = [extra.pause, time, comingUpNote(user.name, latest)].filter(Boolean).join('\n');
+    const away = [extra.pause, time, comingUpNote(user.name, latest), extra.drawingOn ? editNote(user.name, history) : ''].filter(Boolean).join('\n');
     const notes = [recalled, lookedBack.text, away, notesForPrompt(extra.notes ?? '')].filter(Boolean).join('\n\n');
     if (notes && last?.role === 'user') {
       const withRecall = { ...last, content: `${notes}\n\n[${user.name}'s message]\n${last.content}` };

@@ -21,6 +21,12 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.11.1] - 2026-11-29
+
+- **"Now change it so…" offers to change the picture.** In a chat with many pictures, asking to change the one just
+  drawn brought a card for a new picture instead. It now offers Change it, with the change written as a short
+  instruction.
+
 ## [0.11.0] - 2026-11-29
 
 - **Change a picture instead of drawing a new one.** Send a photo and ask for a change ("put a hat on him"), or ask

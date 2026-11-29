@@ -966,8 +966,18 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     drawn picture, so it writes changes from its own description. Mutation-checked (19 sabotages, all caught);
     checked in Chromium at phone width, light and dark (stub image server): both choices, the thumbnail and shape, a
     change sent with no tier, Change it again, the source removed, and a private chat's photo.
-  - **Not measured:** how reliably the real model calls it when asked, and stays quiet otherwise ("picture this"), and
-    when it chooses `edit` for a change rather than a new picture.
+  - **A long chat of plain calls teaches the model to leave `edit` out** (2026-11-29, the owner's chat 76, which he named;
+    its words stay out of this repo). Asked to change a picture just drawn, the live model offered a new description with
+    no `edit`. Replayed through a scratch server's private route on the live UD model (fast, the chat's own text, photos
+    as their stored descriptions; ad hoc, scratchpad): the last 17 messages got `edit` 6/6, the whole chat (63 messages,
+    10 earlier `draw_picture` calls, each read back as a plain call by `withDrawing`) **0/8**. So `editNote`, on the
+    newest message whenever the chat's latest card was drawn (changed or drawn new too) and the tool is offered: the
+    picture is on their screen, and a change to it is an edit. 8/8 with it; its first wording ("…with edit and the
+    change") left `change` as the whole description 3/8, and naming `change` as one short sentence (what to change, keep
+    the rest) and `prompt` as the whole picture made all 8 short instructions. Controls on the same chat with the note:
+    a different picture asked for got a card without `edit` 8/8; "that looks amazing, thanks!" got no card 6/6.
+    Mutation-checked (5 sabotages, all caught).
+  - **Not measured:** how reliably the real model calls it when asked, and stays quiet otherwise ("picture this").
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so
   `shared/plain-symbols.ts` converts known symbol commands on save and on render. It only touches short

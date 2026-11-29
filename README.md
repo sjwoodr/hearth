@@ -389,7 +389,9 @@ description of the whole picture with the change made, on either tier (Hi-Res fo
 a similar composition). The picture to change comes from the page: the photo you sent last, or the last picture drawn
 in the chat, starting in its shape. Changing one took ~23-29 s on the GPU laptop. Pictures and photos are never
 stored, so after a reload there's only Draw a new one. The model sees a photo you send with your message (as any
-photo), but never a picture it drew: it writes the change from its own description of it.
+photo), but never a picture it drew: it writes the change from its own description of it. After a picture is drawn,
+your next message carries a note that it's on your screen, so "now make it…" comes as a change to it, not a new
+description (a long chat of earlier pictures otherwise taught the model to describe a new one every time).
 
 **Pictures are never stored.** The picture lives in the page while it's open; reload and the card says it was
 drawn, with **Draw it again**, which makes the same picture from the description and seed it keeps (a private

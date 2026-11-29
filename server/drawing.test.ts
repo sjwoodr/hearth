@@ -9,6 +9,7 @@ import {
   drawingCatalog,
   drawingInTurn,
   drawingService,
+  editNote,
   getDrawing,
   parseDrawingModels,
   readDrawing,
@@ -1141,5 +1142,55 @@ describe('changing a picture', () => {
     expect((await ctx.draw(ctx.bob, { source: JPEG, change: CHANGE })).status).toBe(403);
     expect(ctx.server.submits()).toHaveLength(0);
     expect((await events(await ctx.draw(ctx.alice, { source: JPEG, change: CHANGE }))).at(-1)).toMatchObject({ type: 'done', edited: true });
+  });
+});
+
+describe('the note that a drawn picture is on their screen', () => {
+  const reply: ChatMessage = { role: 'assistant', content: 'Here it is.' };
+  const asked: ChatMessage = { role: 'user', content: 'Now make the sky darker.' };
+  const card = (d: Partial<Parameters<typeof withDrawing>[1]> & { state: 'offered' | 'drawn' | 'declined' }) =>
+    withDrawing(reply, { prompt: DESCRIPTION, shape: 'square', ...d });
+
+  it("is there when the chat's latest card was drawn, changed or drawn new, and not otherwise", () => {
+    const note = editNote('Sam', [...card({ state: 'drawn' }), asked]);
+    expect(note).toContain("The last picture you drew for Sam is on their screen.");
+    expect(note).toContain('edit "picture", change (one short sentence');
+    expect(editNote('Sam', [...card({ state: 'drawn', edit: 'picture', change: CHANGE, edited: true }), asked])).toBe(note);
+    expect(editNote('Sam', [...card({ state: 'drawn', edit: 'picture', change: CHANGE }), asked])).toBe(note);
+    expect(editNote('Sam', [...card({ state: 'offered' }), asked])).toBe('');
+    expect(editNote('Sam', [...card({ state: 'declined' }), asked])).toBe('');
+    expect(editNote('Sam', [reply, asked])).toBe('');
+    // The latest card decides: a drawn picture followed by a card they turned down gets no note.
+    expect(editNote('Sam', [...card({ state: 'drawn' }), asked, ...card({ state: 'declined' }), asked])).toBe('');
+    expect(editNote('Sam', [...card({ state: 'declined' }), asked, ...card({ state: 'drawn' }), asked])).toBe(note);
+  });
+
+  it('rides on the newest message of a chat whose picture was drawn, only while the tool is offered', async () => {
+    const ctx = await setup();
+    const { id, messageId } = await offered(ctx);
+    await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId }));
+    ctx.model.reply = ['Darker it is.'];
+    await say(ctx.app, ctx.alice, id, 'Now make the sky darker.');
+    const prompt = ctx.model.calls.at(-1)!;
+    expect(prompt.at(-1)!.content).toContain('is on their screen');
+    expect(prompt.at(-1)!.content).toContain('Now make the sky darker.');
+    // Only the newest message carries it: the one before reads as it was.
+    expect(prompt.filter((m) => m.content.includes('is on their screen'))).toHaveLength(1);
+  });
+
+  it("isn't there for someone who can no longer draw (no tool, nothing to call)", async () => {
+    const ctx = await setup({ users: 'everyone' });
+    const chat = await newChat(ctx.app, ctx.bob);
+    ctx.model.draws = [{ prompt: DESCRIPTION }];
+    ctx.model.reply = ['Here is what I would draw.'];
+    await say(ctx.app, ctx.bob, chat, 'Draw me a lighthouse?');
+    const messageId = (await messagesOf(ctx.app, ctx.bob, chat)).at(-1)!.id;
+    await events(await call(ctx.app, ctx.bob, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId }));
+    ctx.model.reply = ['Sure.'];
+    await say(ctx.app, ctx.bob, chat, 'Now make the sky darker.');
+    expect(ctx.model.calls.at(-1)!.at(-1)!.content).toContain('is on their screen');
+    await call(ctx.app, ctx.alice, 'PUT', '/drawing/tiers', { fast: { users: 'admins' } });
+    await say(ctx.app, ctx.bob, chat, 'Darker still?');
+    expect(ctx.model.calls.at(-1)!.at(-1)!.content).not.toContain('is on their screen');
   });
 });
