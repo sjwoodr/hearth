@@ -4,11 +4,11 @@
 // memories, so an update never changes the start of the prompt that Ollama caches).
 //
 // Measured before building (2026-11-17, chat 63's mystery brief, 8 chapters, x2 per condition on
-// paris and on the Mac): without a plan the stories wandered (3-5 characters added as they went,
+// the mini PC and on the Mac): without a plan the stories wandered (3-5 characters added as they went,
 // the premise redefined 2-4 times, no culprit by chapter 8); with the brief asking for a plan in the
 // notes, the model saved one before chapter 1 (culprit, five characters, a clue per chapter) and kept
 // to it: no character outside the plan, the planned clues in their planned chapters. Offered the tool
-// without being asked to plan, it almost never used it (0 of 4 runs on paris).
+// without being asked to plan, it almost never used it (0 of 4 runs on the mini PC).
 //
 // The owner never wants to see them in the app: no web route returns them, only bin/hearth does.
 import type { DB } from './db.ts';

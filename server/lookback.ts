@@ -59,7 +59,7 @@ type Folded = { id: number; content: string; image_count: number; image_note: st
  */
 export { DOC_PREFIX, QUERY_PREFIX };
 
-/** Embeds at most this many pieces per request, so one call stays short (~16 ms a piece on paris). */
+/** Embeds at most this many pieces per request, so one call stays short (~16 ms a piece on the mini PC). */
 const EMBED_BATCH = 64;
 
 /**

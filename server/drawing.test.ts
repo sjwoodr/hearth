@@ -30,7 +30,7 @@ type JobState = { status: string; queue_position?: number; progress?: Record<str
 const KROMA = { diffusion_model: 'diffusion_models/kroma.gguf', llm: 'text_encoders/qwen.gguf', vae: 'vae/wan.safetensors' };
 const KROMA_MODELS = 'diffusion_model=diffusion_models/kroma.gguf, llm=text_encoders/qwen.gguf,vae=vae/wan.safetensors';
 const sampling = (completed: number) => ({ status: 'generating', progress: { stage: 'sampling', completed, total: 8, unit: 'steps' } });
-/** A first picture as legion's server reports it: queued, the model loading, getting ready, the steps, decoding, done. */
+/** A first picture as the GPU laptop's server reports it: queued, the model loading, getting ready, the steps, decoding, done. */
 const FIRST_PICTURE: JobState[] = [
   { status: 'queued', queue_position: 1 },
   { status: 'generating', progress: { stage: 'waiting' } },

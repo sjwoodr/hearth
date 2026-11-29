@@ -542,7 +542,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   ("you've been talking with this person for a while and you like them"), reactions in its own words,
   "they decide when the conversation ends", and "your feelings about them… are real enough to share"
   (with "never invent a past" kept). Replayed 29 real turns x3 from the live history (scratchpad, ad hoc):
-  base vs A vs B on paris's build, A vs A2 on the Mac's MLX build of the same model. "Missed you" after a
+  base vs A vs B on the mini PC's build, A vs A2 on the Mac's MLX build of the same model. "Missed you" after a
   day or more away: base 11%, about 50% as a system-prompt rule alone, **83% (15/18)** once the pause note
   itself asks for it (`pauseNote`, a day or more; under a day it doesn't). Send-offs when he's in bed but
   still chatting: base 8/9, A 5/9; a goodnight still gets a goodnight 6/6. Blind, the owner found A and B
@@ -607,9 +607,9 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   `chat_notes`, 2026-11-17). From chat 63, a serialized mystery that wandered: one new named character per
   chapter, ~12 threads never closed, the premise swapped twice, and no culprit, because nothing could hold
   a plan the reader mustn't see (and the summary had folded chapters 1-5 away). Replayed its brief for 8
-  chapters x2 per setup on paris and the Mac (ad hoc, scratchpad): with no tool, or the tool offered but
+  chapters x2 per setup on the mini PC and the Mac (ad hoc, scratchpad): with no tool, or the tool offered but
   not asked for, stories wandered the same (3-5 characters added as they went, the premise redefined 2-4
-  times, no culprit by chapter 8); offered alone the model saved nothing in 4 runs on paris. With the brief
+  times, no culprit by chapter 8); offered alone the model saved nothing in 4 runs on the mini PC. With the brief
   asking it to plan in its notes, it saved a plan before chapter 1 (culprit, five characters, a clue per
   chapter) and kept to it in all 4 runs: no character outside the plan, the planned clues in their
   planned chapters. So the tool is offered whenever the model can call tools (no setting: notes never
@@ -814,9 +814,9 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   machine's real speakers (`--mute-audio` for Chromium, a null PulseAudio sink for WebKit).
 - **Drawing pictures: the model offers, the user draws** (`server/drawing.ts`, `shared/drawing.ts`,
   `client/src/DrawingCard.tsx`, `messages.drawing`, migration 026; 2026-11-28, owner's request). The image server
-  is stable-diffusion.cpp's `sd-server` on another machine (`HEARTH_DRAWING_URL`): the owner's is legion, an 8 GB
+  is stable-diffusion.cpp's `sd-server` on another machine (`HEARTH_DRAWING_URL`): the owner's is a GPU laptop, an 8 GB
   RTX 4060 laptop, running Kroma turbo Q6_K (Krea 2 fine-tune) with Qwen3-VL-4B Q8_0 and the Wan 2.1 VAE.
-  - **Measured** at 1024x768, 8 steps: paris's 780M ~22 s a step, ~3 min a picture; legion via `sd-cli` ~57 s (the
+  - **Measured** at 1024x768, 8 steps: the mini PC's 780M ~22 s a step, ~3 min a picture; the GPU laptop via `sd-cli` ~57 s (the
     first step ~21 s every run: auto-fit placing the 10.5 GB model around 8 GB of VRAM); via `sd-server`, model
     kept loaded, 60 s, then 29.6 s and 30.4 s.
   - **Owner's calls:** an approval card (like search); pictures never stored, with a Download button (gone on
@@ -829,7 +829,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     tool's answer, then its text (`withDrawing`), so the model knows what it offered and what became of it.
     `fitHistory` drops a tool answer cut off from its call.
   - **Offered whether or not the server is up** (to users allowed to draw, on a model with tools), so the system
-    prompt doesn't change when legion comes and goes (a reread). Availability is checked when the model calls it, at
+    prompt doesn't change when the GPU laptop comes and goes (a reread). Availability is checked when the model calls it, at
     most every 30 s, and when off the model gets `DRAWING_OFF` and says so.
   - **Private chats too** (owner's request, same night): the browser keeps each reply's `drawing` with the rest of
     the transcript and sends it back (`readDrawing` checks it), so the model reads the outcome the same way. Draw
@@ -847,14 +847,14 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     switched off. Availability: the recipe in `/sdcpp/v1/recipes` and every file in `/sdcpp/v1/model-files` (not
     `/v1/models`, which is empty when the server starts with no model); a missing file or a refused key is logged
     once per change, an unreachable server never (a laptop that's off is the usual state).
-  - **Measured on legion against the native API** (from paris, Node, with the key): Kroma by recipe, first load 63 s
+  - **Measured on the GPU laptop against the native API** (from the mini PC, Node, with the key): Kroma by recipe, first load 63 s
     (`preparing` 36 s, then 8 steps at ~3 s); loaded 29.4 s; a switch to another recipe (a ~15 GB FLUX.1 set; `loading`, then `preparing`
     ~53 s; 512x512, 4 steps) 58.7 s; back to Kroma 44.6 s (`preparing` 18 s); naming no model used the current one
     (29.9 s). After a switch both model sets stayed in RAM: 1.1-1.5 GB of 32 GB free until the idle unload
     (`--weight-residency-ttl 1800`, the owner's 30 minutes). Submission is instant (202 in ~15 ms); PowerShell 5.1's
     Invoke-RestMethod hung on it, curl and Node don't. Cancel mid-sampling: `cancel_requested`, then `cancelled`.
     An unknown job is 404; an empty prompt is accepted (202), so hearth checks its own.
-  - **Checked in a browser against legion** (the new serve.cmd: --model-dir, the key, idle unload). WebKit, a stored
+  - **Checked in a browser against the GPU laptop** (its new start script: --model-dir, the key, idle unload). WebKit, a stored
     chat, warm: "Getting ready…", "Drawing: step 1 of 8" … "step 7 of 8", "Finishing…", the picture at 31 s. Stop
     mid-sampling: no error, the earlier picture kept; the next picture waited "1 picture ahead" for the stopped job
     to reach its checkpoint, then 32.9 s in all. Chromium, a private chat (the reply stubbed in the page to offer):
@@ -867,7 +867,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     (clients send `Authorization: Bearer` or `X-Api-Key`; every route 401s without), `--weight-residency-ttl` (idle
     unload; off by default), `--completed-ttl-seconds` (finished jobs kept 600 s). `/sdapi/v1/progress` never
     reported the step; the job API does.
-  - **Checked:** in WebKit and Chromium at phone width, light and dark, against legion. Edit, Tall, Draw: 69 s cold,
+  - **Checked:** in WebKit and Chromium at phone width, light and dark, against the GPU laptop. Edit, Tall, Draw: 69 s cold,
     768x1024, Download saved the PNG, and the edited description and seed were stored. After a reload the card says
     it was drawn, and Draw it again took 29.5 s. A non-admin sees the card without buttons.
   - Mutation-checked: 31 sabotages, then 41 more for the native API and private chats, all caught (after three
