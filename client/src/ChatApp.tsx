@@ -21,6 +21,7 @@ import { pauseEnd } from './ModelPicker.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
 import { setSpeechRates } from './speech.ts';
 import { RenameChat } from './RenameChat.tsx';
+import { PAGE_RELEASE, shortBuild } from './ReleaseNotes.tsx';
 
 const readHash = (): number | undefined => {
   const match = /^#\/c\/(\d+)$/.exec(location.hash);
@@ -385,8 +386,8 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             Sign out
           </button>
         </div>
-        <div className="sidebar-version" title={`Server ${serverVersion ?? 'unknown'}, this page ${PAGE_VERSION}`}>
-          hearth {(serverVersion ?? PAGE_VERSION).replace(/^sha-/, '')}
+        <div className="sidebar-version" title={`Server ${serverVersion ?? 'unknown'}, this page v${PAGE_RELEASE} ${PAGE_VERSION}`}>
+          hearth v{PAGE_RELEASE} · {shortBuild(serverVersion ?? PAGE_VERSION)}
         </div>
       </aside>
       <button type="button" className="scrim" aria-label="Close chat list" tabIndex={-1} onClick={() => setSidebarOpen(false)} />

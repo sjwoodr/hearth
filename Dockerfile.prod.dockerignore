@@ -6,6 +6,7 @@
 !pnpm-workspace.yaml
 !tsconfig.json
 !vite.config.ts
+!CHANGELOG.md
 !client
 !server
 !shared

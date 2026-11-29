@@ -143,6 +143,11 @@ GHCR as `ghcr.io/sjwoodr/hearth` and `ghcr.io/sjwoodr/hearth-web`, tagged `sha-<
 (what a deployment pins) and `main`. It logs in with the built-in `GITHUB_TOKEN`. **A new GHCR package starts private** even though the repo is public: after the first push
 of each, set it to public under the package's settings, or pulls without credentials fail with 401.
 
+**Releases.** When a push to `main` carries a new version in `package.json` (bumped with its notes in
+[CHANGELOG.md](CHANGELOG.md)), the `release` job tags that commit `vX.Y.Z` and publishes a GitHub Release whose
+text is the version's section, with the build's sha. A push that doesn't change the version releases nothing.
+It uses the built-in `GITHUB_TOKEN` (`contents: write`).
+
 After the images are pushed, the `deploy` job commits `image.tag: sha-<short commit>` to a
 GitOps repo (Argo CD or similar rolls it out from there; CI never talks to a cluster). It needs a
 GitHub environment named `gitops`, limited to the `main` branch, with two secrets:
@@ -616,7 +621,10 @@ from private content.
 
 **Settings.** The gear at the top right opens Settings, for everyone: the voices and the speed (Listen,
 above). An admin also sees **Debug** (show the time on every message, theirs and the assistant's; only for
-them) and **For everyone**: the pause and the model switch below.
+them) and **For everyone**: the pause and the model switch below. **Release notes**, on the same line as the
+title, swap the dialog over to what changed in each version of hearth, newest first, with yours marked (‹ Settings
+goes back). They come from [CHANGELOG.md](CHANGELOG.md), built into the page, so a new note goes live with its
+deploy. The sidebar shows the version and the build: `hearth v0.10.0 · ec05900`.
 
 **Switching the model (admins).** The sidebar shows everyone the model in use (highlighted when it isn't the
 default). An admin switches it in Settings, from the list of every chat model Ollama has pulled (embedding models are left out), with its size and what

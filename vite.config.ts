@@ -1,11 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+
+// The release (package.json's version, bumped with each release note in CHANGELOG.md), shown beside the build.
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
 
 export default defineConfig({
   root: 'client',
   plugins: [react()],
   // The build this page is (sha-<short> from CI, `dev` locally), compared with the server's X-Hearth-Version.
-  define: { __HEARTH_VERSION__: JSON.stringify(process.env.HEARTH_VERSION || 'dev') },
+  define: { __HEARTH_VERSION__: JSON.stringify(process.env.HEARTH_VERSION || 'dev'), __HEARTH_RELEASE__: JSON.stringify(version) },
   build: { outDir: '../dist/client', emptyOutDir: true },
   // host: true listens on the LAN too, so other devices can reach the dev server;
   // the backend stays on 127.0.0.1 behind this proxy. '.local' admits any mDNS

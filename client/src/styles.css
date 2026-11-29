@@ -517,6 +517,17 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .settings-dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 .settings-dialog h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
 .settings-dialog p { font-size: 0.9rem; }
+/* The title's line: Settings (or Release notes) on the left, the link that swaps between them on the right. */
+.dialog-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; margin: 0 0 0.5rem; }
+.settings-dialog .dialog-head h2 { margin: 0; }
+.dialog-head h2:focus { outline: none; }
+.dialog-head button.link { padding: 0.2rem 0; color: var(--accent); white-space: nowrap; }
+/* Release notes: a section per release, newest first (CHANGELOG.md); the page's own marked. */
+.release { border-top: 1px solid var(--border); padding: 0.6rem 0 0.2rem; }
+.release h3 { margin: 0 0 0.25rem; font-size: 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.release h3 .chip { font-size: 0.75rem; font-weight: 500; color: var(--accent); border-color: var(--accent); }
+.release ul { margin: 0.25rem 0; padding-left: 1.2rem; }
+.release li { margin: 0.35rem 0; font-size: 0.9rem; line-height: 1.45; }
 .settings-section { border-top: 1px solid var(--border); padding: 0.6rem 0 0.4rem; }
 .settings-section h3 { margin: 0 0 0.35rem; font-size: 1rem; }
 .settings-section h4 { margin: 0.5rem 0 0.25rem; font-size: 0.95rem; }

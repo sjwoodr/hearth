@@ -24,6 +24,31 @@ node scripts/bench-extraction.ts --models a,b   # background-model bench: extrac
 bin/hearth             # admin console (fzf menus); `bin/hearth help` for subcommands
 ```
 
+## Release notes: a version and a CHANGELOG.md entry, in the same commit
+
+**Every commit with a medium or large change bumps `version` in `package.json` and adds its release to
+[CHANGELOG.md](CHANGELOG.md), in that same commit** (owner's rule, 2026-11-29, as ContestLogX does it: never
+a commit that only bumps the version). Semver: a minor bump (0.11.0) for something new or changed, a patch
+bump (0.11.1) for a fix worth a note; 1.0.0 is the owner's call. Tiny fixes nobody would notice, refactors,
+tests, docs, CLAUDE.md, benches and scorecards bump nothing and add nothing (the build's sha still tells every
+deploy apart). Unsure: a note is cheap, noise isn't.
+- **The entry:** at the top, `## [X.Y.Z] - YYYY-MM-DD`, then bullets: `- **What's different, in a few
+  words.** A sentence or two on what it means for them.` Written for the people who use hearth, not for the
+  diff; "admins can…" for admin-only things.
+- **Where it shows:** everyone who signs in reads it at Settings → Release notes (`client/src/ReleaseNotes.tsx`,
+  parsed by `shared/release-notes.ts`), and the sidebar reads `hearth v0.10.0 · ec05900` (the version is
+  baked in at build time, `__HEARTH_RELEASE__` from `package.json` in `vite.config.ts`; the sha stays the deploy's
+  identity: `X-Hearth-Version`, the reload prompt and the image tags are unchanged). On the push to main, CI's
+  `release` job tags the commit `vX.Y.Z` and publishes a GitHub Release with that section as its text, once,
+  when the version is new.
+- **Public and shown to every user:** no machine names, real chats, prompts or anything private (the same rules
+  as the rest of the repo). Everything above the first version is notes for us and isn't shown.
+- **`server/release-notes.test.ts` checks the file:** a version and a real date on every heading, the top one
+  equal to `package.json`'s version, versions newest first and each once, dates never going forward, bullets
+  that open in bold. Two sessions landing at once both bump to the same number: whoever lands second takes the
+  next one on rebase.
+- Versions 0.2.0 to 0.10.0 were numbered after the fact (one per day from 2026-11-17); v0.10.0 is the first tag.
+
 Node 22.18+ runs `server/*.ts` with no build step, so the code must stay **erasable TypeScript**
 (`erasableSyntaxOnly`): no enums, namespaces or constructor parameter properties, and imports carry
 the `.ts` extension.
@@ -956,6 +981,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `sd.cpp/linux/`, `sd.cpp/README.md` | the same for Linux: `setup-sd-cpp.sh` asks where (default `~/src/other/sd.cpp`; a folder holding anything it doesn't make is used only on a yes) and tries the release's build, then **builds the release from source** when that can't run: the Linux releases come from Ubuntu 26.04 (glibc 2.43 since `master-1154`), so on the mini PC's 24.04 (2.39) they fail; the build is static, no web UI, only the submodules needed (no cutlass), and needs `git cmake build-essential libvulkan-dev glslc spirv-headers`, all named at once when missing. Builds go in `releases/<tag>-<backend>` with `bin` a symlink (the previous one kept); loose model files from the old flat layout are moved into their folders. `serve.sh` starts on Kroma, else klein, else no model; the server is the systemd **user** service `sd-cpp` (`OOMScoreAdjust=500`, log in `out/`, needs lingering); status reads DRM fdinfo (memory and engine time per client). No `grep -q` in a pipeline: `pipefail` turns its SIGPIPE into a failure (it gave a false "no Vulkan loader"). Tested on the mini PC in a scratch root: release build refused (glibc), CPU and Vulkan source builds (174 s, 200 s), re-run, flat-layout move, resume, verify, wrong size, the service (RADV found the 780M; key refused without it; models load on first use), the prompts. `sd.cpp/README.md`: the versions tested (Windows `master-1154-3d0df00` CUDA, Linux `master-1039-290148d` Vulkan; nearly identical pictures from one prompt and seed) and how to go back |
 | `server/pocket-tts.ts`, `deploy/pocket-tts/` | Pocket TTS, reading aloud's second engine: `pocketTts` (a client per language server, one request at a time), `pocketVoices`; the image (CPU PyTorch, weights and voices baked in) and the chart's `pocketTts` |
 | `shared/stretch.ts` | the reading-aloud speed: the slider's range and step (`isSpeechRate`, `toSpeechRate`, `SPEECH_RATE_MARKS`), `stretcher` (WSOLA on the stream, pitch kept, the pace asked per frame), `stretchAll` |
+| `CHANGELOG.md`, `shared/release-notes.ts`, `client/src/ReleaseNotes.tsx` | versions and release notes (the rule above): the file, its parser (`releaseNotes`, `releaseLabel`, `compareVersions`; the file's shape and its match with `package.json` are tested in `server/release-notes.test.ts`), the view Settings swaps to (the file is a lazy-loaded chunk, `?raw`; `Dockerfile.prod.dockerignore` lets it into the image build) and `PAGE_RELEASE` (the sidebar's `hearth v0.10.0 · ec05900`); CI's `release` job tags and publishes each new version |
 | `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.english_speech_rate`, `french_speech_rate`, `show_times`, migrations 024-025; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |
 | `shared/speak-blocks.ts` | `markSpeakBlocks`: which top-level blocks of a reply get a paragraph speaker and the Markdown each reads, marked on the hast tree from a rehype plugin in `client/src/Markdown.tsx` (tested on react-markdown's real trees in `server/speak-blocks.test.ts`) |
 | `server/persona.ts` | who each user's assistant is: name and description (`personas`, `persona_history`, last 20 kept), `assistantNameFor` (used by the prompt, summaries and extraction); routes in `memory-routes.ts` (`GET`/`PUT /persona`, `POST /persona/restore`, `DELETE /persona/history/:id`), page in `client/src/MemoriesView.tsx` (its About <name> tab) |

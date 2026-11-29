@@ -1,11 +1,13 @@
 // Settings (the gear in the title bar): what each user sets for themselves, how replies are read aloud
 // (a voice per language, from either speech engine, and the speed), and, for admins, debug switches and
-// the controls that act for everyone (pause every model call, switch the model).
+// the controls that act for everyone (pause every model call, switch the model). Release notes, on the
+// title's line, swap the dialog over to what changed in each version, and back.
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { voiceLabel, type SpeechLanguage } from '../../shared/speech.ts';
 import { SPEECH_RATE_MARKS, SPEECH_RATE_MAX, SPEECH_RATE_MIN, SPEECH_RATE_STEP, speechRateLabel } from '../../shared/stretch.ts';
 import { ApiError, type ActiveModel, type ModelPause, type UserSettings } from './api.ts';
 import { ModelControls } from './ModelPicker.tsx';
+import { ReleaseNotes } from './ReleaseNotes.tsx';
 import { SpeakButton, SpeakerIcon } from './SpeakButton.tsx';
 import { chooseSpeechRate, chooseVoice, loadVoices, useSpeech } from './speech.ts';
 
@@ -31,8 +33,21 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onClo
     return !!box && e.target === dialog.current && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
   };
   const [error, setError] = useState('');
+  // Settings, or the release notes in their place. Settings stay mounted underneath, so a sample playing or a
+  // choice being saved carries on.
+  const [notes, setNotes] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => dialog.current?.showModal(), []);
+
+  function showNotes(show: boolean) {
+    setNotes(show);
+    // After the swap renders: from the top (the link that swaps them is up there), focus on the new title.
+    requestAnimationFrame(() => {
+      if (dialog.current) dialog.current.scrollTop = 0;
+      heading.current?.focus();
+    });
+  }
 
   const failed = (fallback: string) => (err: unknown) => setError(err instanceof ApiError ? err.message : fallback);
 
@@ -45,36 +60,46 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onClo
       onClick={(e) => pressedOutside.current && outside(e) && dialog.current?.close()}
       aria-labelledby="settings-title"
     >
-      <h2 id="settings-title">Settings</h2>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      <ReadingAloud assistant={assistant} onError={setError} />
-      {isAdmin && (
-        <section className="settings-section" aria-labelledby="settings-debug">
-          <h3 id="settings-debug">Debug</h3>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={settings.showTimes}
-              onChange={(e) => {
-                setError('');
-                onSettings({ showTimes: e.target.checked }).catch(failed("Couldn't save that."));
-              }}
-            />
-            Show the time on every message, yours and {assistant}'s
-          </label>
-          <p className="muted small">Only for you. The model sees the time of each of your messages either way.</p>
-        </section>
-      )}
-      {isAdmin && (
-        <section className="settings-section" aria-labelledby="settings-admin">
-          <h3 id="settings-admin">For everyone (admin)</h3>
-          <ModelControls pausedUntil={pausedUntil} onPause={onPause} onSwitched={onSwitched} />
-        </section>
-      )}
+      <div className="dialog-head">
+        <h2 id="settings-title" ref={heading} tabIndex={-1}>
+          {notes ? 'Release notes' : 'Settings'}
+        </h2>
+        <button type="button" className="link" onClick={() => showNotes(!notes)}>
+          {notes ? '‹ Settings' : 'Release notes'}
+        </button>
+      </div>
+      {notes && <ReleaseNotes />}
+      <div hidden={notes}>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <ReadingAloud assistant={assistant} onError={setError} />
+        {isAdmin && (
+          <section className="settings-section" aria-labelledby="settings-debug">
+            <h3 id="settings-debug">Debug</h3>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={settings.showTimes}
+                onChange={(e) => {
+                  setError('');
+                  onSettings({ showTimes: e.target.checked }).catch(failed("Couldn't save that."));
+                }}
+              />
+              Show the time on every message, yours and {assistant}'s
+            </label>
+            <p className="muted small">Only for you. The model sees the time of each of your messages either way.</p>
+          </section>
+        )}
+        {isAdmin && (
+          <section className="settings-section" aria-labelledby="settings-admin">
+            <h3 id="settings-admin">For everyone (admin)</h3>
+            <ModelControls pausedUntil={pausedUntil} onPause={onPause} onSwitched={onSwitched} />
+          </section>
+        )}
+      </div>
       <div className="dialog-actions">
         <button type="button" className="link" onClick={() => dialog.current?.close()}>
           Close

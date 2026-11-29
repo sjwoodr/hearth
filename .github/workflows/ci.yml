@@ -1,7 +1,8 @@
 # Tests and type checks on every push and pull request; images built on pull requests (proof the
 # Dockerfile still builds) and pushed to GHCR from main only. After a push from main, the deploy
 # job writes the new image tag into the private GitOps repo, and Argo CD rolls it out from there:
-# CI never talks to the cluster.
+# CI never talks to the cluster. A push that bumps package.json's version also gets its tag and a
+# GitHub Release (the release job).
 name: CI
 
 # push only for main (to publish images); branches are covered by pull_request, so a PR branch
@@ -84,6 +85,38 @@ jobs:
           build-args: HEARTH_VERSION=${{ steps.version.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.target || matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target || matrix.image }}
+
+  # A release per version: when main's package.json has a version with no tag yet (a commit that bumped it, with
+  # its notes in CHANGELOG.md; CLAUDE.md "Release notes"), tag that commit vX.Y.Z and publish a GitHub Release
+  # whose text is the version's section. A push that doesn't bump the version (a tiny fix) does nothing, so a
+  # tag always names the commit that brought its version. After the images, so a version is only released
+  # once its build is on GHCR. server/release-notes.test.ts keeps package.json and CHANGELOG.md in step.
+  release:
+    needs: images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the tag and the release, with the built-in GITHUB_TOKEN
+    concurrency:
+      group: release # one at a time, in merge order
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag and release the version, if it's new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v${version}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null; then
+            echo "${tag} is already tagged: nothing to release"
+            exit 0
+          fi
+          # The version's section: the lines after its heading, up to the next heading.
+          awk -v h="## [${version}]" 'index($0, h) == 1 { found = 1; next } /^## / { if (found) exit } found { print }' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no section for ${version}"; exit 1; }
+          printf '\nBuild %s.\n' "\`sha-${GITHUB_SHA::7}\`" >> notes.md
+          gh release create "$tag" --target "$GITHUB_SHA" --title "hearth ${tag}" --notes-file notes.md
 
   # Deploy = commit the new tag to the GitOps repo's values file. Only from main, only once all the
   # images are on GHCR. The key and the repo's name are secrets of the `gitops` environment, which

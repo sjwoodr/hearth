@@ -1,0 +1,114 @@
+# Release notes
+
+What changed in hearth, newest version first, for the people who use it. The app shows this file at
+**Settings → Release notes**, and the sidebar shows the version you're on beside the build (`hearth v0.10.0 · ec05900`).
+Everything above the first version (this part) is for us and isn't shown.
+
+<!--
+How to add a release (CLAUDE.md, "Release notes", is the rule):
+- A commit with a medium or large change bumps `version` in package.json and adds its release here, at the
+  top, in that same commit (no commits that only bump the version): `## [X.Y.Z] - YYYY-MM-DD`, then its
+  bullets. A minor bump (0.11.0) for something new or changed, a patch bump (0.11.1) for a fix worth a note.
+  Tiny fixes, refactors, tests, docs, benches and scorecards bump nothing and get nothing: the build's sha
+  still tells every deploy apart.
+- `- **What's different, in a few words.** A sentence or two on what it means for the person using it.`
+  Their words, not the diff's: what they can see or do now, or what stopped going wrong.
+- Everyone who can sign in reads these, and the repo is public: no machine names, no real chats or
+  prompts, nothing private. Say "admins can…" for something only admins see.
+- Two sessions landing at once both bump to the same number: whoever lands second takes the next one on
+  rebase (server/release-notes.test.ts fails on a repeat, and on package.json disagreeing with the top).
+- Versions 0.2.0 to 0.10.0 were numbered after the fact, on 2026-11-29, one per day of the commit history
+  from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
+-->
+
+## [0.10.0] - 2026-11-29
+
+- **A backup image server.** When the main image server is switched off, pictures go to a slower backup
+  instead, if one is set up. The card says the backup is drawing it, and the caption says where it was
+  drawn.
+- **Version numbers and release notes.** hearth now has a version, shown in the sidebar beside the build
+  (`hearth v0.10.0 · ec05900`), and this page, at Settings → Release notes, says what changed in each one.
+- **A picture's caption says how long it took.** "Drawn in 28.4 seconds, seed 42", timed from pressing
+  Draw to the picture, waiting and loading included.
+- **Every drawing card's seed starts at 42.** Asking for the same picture again with a small change keeps
+  the first picture's composition. The box still changes after each picture, and 🎲 rolls a new seed.
+- **Fold a picture away, or remove it.** The bar above a picture folds it to one line (▾/▸) or takes it
+  off the page (×); Draw it again brings the same picture back.
+- **Choose the seed.** The card's Seed box sets the seed: the same seed, description, shape and model draw
+  the same picture. Each picture shows its seed.
+- **Setup scripts for the image server**, for whoever runs it, on Windows and Linux (`sd.cpp/`): they
+  install stable-diffusion.cpp, download the models and run the server in the background.
+
+## [0.9.0] - 2026-11-28
+
+- **hearth can draw pictures.** Ask for one and the reply offers a card with the description it wrote:
+  edit it if you like, pick Square, Wide or Tall, and press Draw. The picture is drawn on a separate
+  machine's GPU in about half a minute, with progress and Stop. It's never stored, so Download the ones
+  you want. Private chats can draw too.
+- **Fast and Hi-Res.** The drawing card offers two qualities when you may use both. Admins choose each
+  one's model, and who may use it, in Settings.
+- **Settings.** The gear at the right of the title bar opens Settings: reading-aloud voices and speed for
+  everyone, and for admins a debug switch (times on every message) and the controls that act for
+  everyone (pause, model).
+- **A second set of voices.** Pocket TTS voices sound more natural; pick one per language in Settings.
+- **A reading speed per language.** A slider from 0.5× to 1.5× for English and for French, heard while it
+  plays.
+- **French in the French voice.** Reading aloud sends each sentence, and quoted French inside an English
+  one, to the voice for its language. A reply with several paragraphs has a speaker on each.
+- **Reading aloud on an iPhone works after leaving Safari.** A tap after coming back used to show Stop and
+  stay silent.
+- **hearth knows when you sent each message**, so "what time is it?" and "how much longer?" get the time
+  right.
+- **Admins can pause hearth** for 1 to 8 hours: every model call stops and hearth's models are unloaded,
+  freeing the machine for something else. Everyone sees a banner meanwhile.
+
+## [0.8.0] - 2026-11-26
+
+- **Mention your plans and it keeps chatting.** "I have to head out in half an hour" no longer brings a
+  goodbye: it leaves that to you.
+
+## [0.7.0] - 2026-11-25
+
+- **"For now" memories.** A trip, a visit or a deadline is remembered until its end date and comes along
+  on every reply meanwhile. Afterwards it's rewritten in the past tense and waits under **Ended** on the
+  Memories page for you to keep, edit or forget. A chat's first reply says which ones it knew.
+
+## [0.6.0] - 2026-11-24
+
+- **Fewer unrelated memories.** A short message like "ok" or "lol" no longer pulls in memories that have
+  nothing to do with it, and real matches still come up.
+- **See what was recalled.** Tap a time on "Recalled from earlier in this chat" to see what it was shown,
+  and **↓ Latest** takes you back to the newest message.
+
+## [0.5.0] - 2026-11-23
+
+- **Long chats remember their own past.** Earlier parts of a long chat, folded into its summary, are found
+  again when you ask about them.
+- **Replies say what they drew on**: "Recalled from earlier in this chat" with the times, and "Remembered
+  N things" (tap for the list).
+- **Faster replies.** The chat model now has a helper that guesses ahead: the same answers, written a bit
+  faster.
+
+## [0.4.0] - 2026-11-19
+
+- **Reading aloud.** The speaker under a reply reads it aloud, and Hear in the word popup reads the word
+  you tapped, in voices you pick for English and French.
+- **Suggest a title.** The rename box's Suggest asks for a new title. Keep it as it is, and hearth goes on
+  retitling the chat by itself.
+
+## [0.3.0] - 2026-11-18
+
+- **Name your assistant.** On the Memories page, its own tab gives your assistant a name and a
+  description, and hearth remembers what you establish about it, beside what it remembers about you.
+- **`[no extraction]`.** Start a message with it to keep that message and its reply out of memories, the
+  summary, titles and search.
+- **Corrections reach older memories**, and the Memories page shows how much of the always-remembered
+  allowance you're using.
+- **It keeps talking while you keep writing**, even near bedtime.
+
+## [0.2.0] - 2026-11-17
+
+- **Private notes per chat.** The model can keep a plan it doesn't show you, for a story, a game or a
+  quiz: ask it to plan in its notes. A reply says when it updated them, never what's in them.
+- **Warmer, and glad to see you after time apart.** It also leaves it to you to end the chat.
+- **It knows the time of day** on a chat's first message and after a break.
