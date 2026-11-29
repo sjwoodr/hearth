@@ -388,9 +388,11 @@ server's own job API (`/sdcpp/v1/img_gen`, then the job's progress) and names th
 every picture, so a model someone else's request left loaded doesn't draw hearth's picture: the server
 switches back first (a reload, ~45-60 s). Start `sd-server` with `--model-dir` pointing at a folder sorted
 into `diffusion_models/`, `text_encoders/` and `vae/` (it lists what it finds at `/sdcpp/v1/model-files`),
-`-l 0.0.0.0`, and allow the port through that machine's firewall. On Windows, [`sd.cpp/win/`](sd.cpp/win/README.md)
-does all of that: one script installs sd.cpp's latest build, the folders, a key, the firewall rule and the
-models, and is safe to re-run; the others start, stop, watch and check the server. Set:
+`-l 0.0.0.0`, and allow the port through that machine's firewall. [`sd.cpp/`](sd.cpp/README.md) does all of
+that, on Windows ([`win/`](sd.cpp/win/README.md)) or Linux ([`linux/`](sd.cpp/linux/README.md)): one script
+installs sd.cpp's latest build (on Linux, built from source where the release's won't run), the folders, a key
+and the models, and is safe to re-run; the others start, stop, watch and check the server. Its README lists the
+sd.cpp versions tested, to go back to if pictures start to differ. Set:
 
 | Setting | |
 |---|---|
