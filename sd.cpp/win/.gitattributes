@@ -1,0 +1,2 @@
+# cmd.exe misreads some batch files with bare LF line endings, so keep them CRLF everywhere.
+*.cmd text eol=crlf
