@@ -980,10 +980,11 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     Mutation-checked (5 sabotages, all caught).
   - **The model sees its own pictures** (2026-11-29, owner's request: "it has no idea how the image turned out"; owner's
     calls: always on, a box on the card for a comment, no flagging of "dangerous" pictures, private chats included).
-    After `done`, `POST /drawing` keeps its stream open for `look`: with the box ticked (`comment: true`) a comment
-    first (`DrawingEyes.comment`: the user's assistant's system prompt, the picture and what it was drawn from, through
-    `chat` at reply priority, streamed as `comment` events, capped at 600 characters), then what it shows (`describe`,
-    through `describeImages`: background priority, plain text, as a photo's `image_note`), sent as `seen` and kept on a
+    After `done`, `POST /drawing` keeps its stream open for `look`: what it shows first (`describe`, through
+    `describeImages`: background priority, plain text, as a photo's `image_note`), then with the box ticked
+    (`comment: true`) a comment **written from that description, never from the request** (`DrawingEyes.comment`: the
+    user's assistant's system prompt, the picture and what it saw, through `chat` at reply priority, streamed as
+    `comment` events, capped at 600 characters). Both are sent as `seen` and kept on a
     stored reply as `drawing.seen` / `drawing.comment` (`saveLook`, only if that picture's seed is still the one recorded,
     so a later picture is never given an earlier one's look). A stored chat's look carries on if the page goes; a private
     chat's stops with it, and its page keeps both in the drawing it sends back (`readDrawing`). `withDrawing` adds "You
@@ -997,6 +998,12 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     request, which described both accurately with no invented faults (8/8). The comment's first prompt ("what works, and
     anything that didn't come out right") invented flaws (a hat "floating", glasses "warped"); "What do you think of how
     it came out?" gave warm, plain reactions, 1.6-2.5 s warm, though 2/6 took the man in the picture for the user.
+    **v0.12.0 handed the comment the request, and it believed the request over the picture** (the owner's dessert, a
+    change to one pastry sheet that klein didn't make): it praised "that single sheet of pastry" over a top still made of
+    separate puffs, 3/3 on that picture, while the description, told the same request, said it wasn't followed 3/3. With
+    the description in place of the request (v0.12.1) the comment saw the puffs 3/3 ("those golden puffs look
+    incredible… even better than the single sheet I was imagining"), and the comment now waits for the description
+    (~3 s).
   - **Not measured:** how reliably the real model calls it when asked, and stays quiet otherwise ("picture this").
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so

@@ -21,6 +21,11 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.12.1] - 2026-11-29
+
+- **The comment on a picture says what's really in it.** It went by what the picture was meant to show, so it could
+  praise a change that hadn't happened. It now looks first and comments on what it saw.
+
 ## [0.12.0] - 2026-11-29
 
 - **The assistant sees the pictures it draws.** It looks at each finished picture once and keeps a few sentences on

@@ -1234,7 +1234,9 @@ describe('looking at a finished picture', () => {
     const sent = ctx.model.calls.at(-1)!;
     expect(sent[0]).toEqual({ role: 'system', content: 'You are hearth.' });
     expect(sent[1]!.images).toEqual([PNG]);
-    expect(sent[1]!.content).toContain('is looking at it now');
+    // Written from what it saw, never from what was asked (the request alone made it see what wasn't there).
+    expect(sent[1]!.content).toContain(`it shows: ${ctx.model.description}`);
+    expect(sent[1]!.content).not.toContain(DESCRIPTION);
     expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toMatchObject({ seen: ctx.model.description, comment });
     ctx.model.reply = ['Ha, fair.'];
     await say(ctx.app, ctx.alice, id, 'True!');
@@ -1254,6 +1256,9 @@ describe('looking at a finished picture', () => {
     expect(said.length).toBeGreaterThan(500);
     expect(list.find((e) => e.type === 'done')).toMatchObject({ image: PNG });
     expect(list.at(-1)).toEqual({ type: 'seen', comment: said });
+    // With nothing seen, it still comments, on the picture alone and still not on the request.
+    expect(ctx.model.calls.at(-1)![1]!.content).not.toContain('it shows');
+    expect(ctx.model.calls.at(-1)![1]!.content).not.toContain(DESCRIPTION);
     const kept = getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!;
     expect(kept).not.toHaveProperty('seen');
     expect(kept.comment).toBe(said);

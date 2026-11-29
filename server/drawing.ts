@@ -267,15 +267,18 @@ const lookAt = (asked: string) =>
   'the picture actually shows, including where the main things are relative to each other, and say plainly anything ' +
   'that came out differently from the description: something missing or added, something in the wrong place, garbled ' +
   'text. If it matches, say so. Reply with only that.';
-const commentOn = (name: string, asked: string) =>
-  `[This is the picture you just drew for ${name} from your description: «${asked}». ${name} is looking at it now.] ` +
+// The comment goes by what the picture was seen to show, never by what was asked: told the request, the model
+// praised "that single sheet of pastry" on a picture whose top was still separate puffs (3 of 3), while the plain
+// description, asked the same, said the request wasn't followed (3 of 3).
+const commentOn = (name: string, seen: string) =>
+  `[This is the picture you just drew for ${name}.${seen ? ` You looked at it closely first, and it shows: ${seen}` : ''}] ` +
   'What do you think of how it came out? Say it to them in a sentence or two, in your own words.';
 
 export type DrawingEyes = {
   /** What a finished picture shows, as text for later turns (background priority). */
   describe: (image: string, asked: string) => Promise<string>;
-  /** A sentence or two about it in the assistant's own voice, streamed (as a reply: they're watching). */
-  comment: (image: string, asked: string, user: SessionUser, signal: AbortSignal) => AsyncIterable<string>;
+  /** A sentence or two about it in the assistant's own voice, from what it saw (`seen`), streamed (as a reply: they're watching). */
+  comment: (image: string, seen: string, user: SessionUser, signal: AbortSignal) => AsyncIterable<string>;
 };
 
 /** The model's eyes on its pictures: `describeImages` for what they show, `chat` (with the user's assistant's prompt) for a comment. */
@@ -288,11 +291,11 @@ export function drawingEyes(deps: {
   if (!describeImages) return undefined;
   return {
     describe: async (image, asked) => (await describeImages([{ role: 'user', content: lookAt(asked), images: [image] }])).slice(0, MAX_SEEN_CHARS),
-    comment: (image, asked, user, signal) =>
+    comment: (image, seen, user, signal) =>
       deps.chat(
         [
           { role: 'system', content: deps.systemPrompt(user) },
-          { role: 'user', content: commentOn(user.name, asked), images: [image] },
+          { role: 'user', content: commentOn(user.name, seen), images: [image] },
         ],
         signal,
         { userId: user.id },
@@ -820,8 +823,8 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
   });
 
   /**
-   * After a picture: the comment, if the card asked (streamed as `comment` events), then what the picture shows (always),
-   * kept on a stored chat's reply and sent as `seen` (a private chat's page keeps it). A stored chat's look carries on
+   * After a picture: what it shows (always), then, if the card asked, a comment written from that (streamed as `comment`
+   * events), kept on a stored chat's reply and sent as `seen` (a private chat's page keeps it). A stored chat's look carries on
    * if the page goes away; a private chat's stops with it (`signal`), as there's nowhere left to keep it.
    */
   async function look(p: {
@@ -835,10 +838,18 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     signal?: AbortSignal;
   }) {
     const { image, asked, seed, user, messageId, wantsComment, send, signal } = p;
+    // What it shows first: the comment is written from that, as the request alone fooled it.
+    let seen = '';
+    try {
+      seen = (await eyes!.describe(image, asked)).trim();
+    } catch (err) {
+      console.error("drawing: couldn't look at a finished picture:", err instanceof Error ? err.message : err);
+    }
+    if (signal?.aborted) return;
     let comment = '';
     if (wantsComment) {
       try {
-        for await (const piece of eyes!.comment(image, asked, user, signal ?? new AbortController().signal)) {
+        for await (const piece of eyes!.comment(image, seen, user, signal ?? new AbortController().signal)) {
           if (comment.length + piece.length > MAX_COMMENT_CHARS) break;
           comment += piece;
           void send({ type: 'comment', text: piece });
@@ -847,13 +858,6 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
         if (!signal?.aborted) console.error('drawing: the comment on a picture failed:', err instanceof Error ? err.message : err);
       }
       comment = plainSymbols(comment.trim());
-    }
-    if (signal?.aborted) return;
-    let seen = '';
-    try {
-      seen = (await eyes!.describe(image, asked)).trim();
-    } catch (err) {
-      console.error("drawing: couldn't look at a finished picture:", err instanceof Error ? err.message : err);
     }
     if (messageId && (seen || comment)) saveLook(db, user.id, messageId, seed, { seen, comment });
     await send({ type: 'seen', ...(seen ? { seen } : {}), ...(comment ? { comment } : {}) });
