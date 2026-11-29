@@ -30,6 +30,14 @@ $prio = switch ($cim.Priority) { 4 { 'Idle' } 6 { 'BelowNormal' } 8 { 'Normal' }
 $how = if ($task -and $task.State -eq 'Running') { 'the sd-cpp task' } else { 'by hand, not the task' }
 "sd-cpp: RUNNING (pid $($proc.Id), started $how, up $(Ago ((Get-Date) - $proc.StartTime)), priority $prio)"
 "  listening: $($listen.LocalAddress):$port"
+# Which build: the folder it runs from (bin-cuda12, bin-vulkan, ...; start-sd-cpp.ps1 -Backend picks one).
+$exe = $cim.ExecutablePath
+$build = 'unknown (no path for the process)'
+if ($exe) {
+  $dir = Split-Path -Parent $exe
+  $build = if ((Split-Path -Leaf $dir) -match '^bin-(.+)$') { "$($Matches[1]) ($dir)" } else { "unknown ($exe)" }
+}
+"  build:     $build"
 '  memory:    {0:N1} GB of RAM in the process' -f ($proc.WorkingSet64 / 1GB)
 
 # The GPU, from Windows' own counters (any vendor; what Task Manager shows): the memory sd-server holds (a model

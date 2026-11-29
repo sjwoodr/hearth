@@ -9,19 +9,21 @@ The owner's setup, step by step, so it can be rebuilt: the **main** image server
 RTX 4060, switched on when wanted; the **backup** is the Linux mini PC that runs hearth, on its integrated Radeon
 780M, always on and slower (a 1024x768 picture: klein 49 s, Kroma 189 s, against ~30 s for Kroma on the laptop). hearth draws on the main server when it
 answers and on the backup otherwise. Both serve the same models, the same sd.cpp release and the same key, so either
-can draw any picture hearth asks for, and a seed draws nearly the same picture on both. Addresses here are
+can draw any picture hearth asks for, and a seed draws the same composition on both (with some details different;
+see Versions tested). Addresses here are
 placeholders.
 
 **1. The main server (Windows, NVIDIA).** In an admin PowerShell, in a copy of [`win/`](win/README.md):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12 -Release master-1154-3d0df00 -Models kroma,klein
+powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12,vulkan -Release master-1154-3d0df00 -Models kroma,klein
 powercfg /change standby-timeout-ac 0      # don't sleep while plugged in (the lid stays open)
 powercfg /change hibernate-timeout-ac 0
 C:\sd\start-sd-cpp.ps1                     # when you want pictures; .\stop-sd-cpp.ps1, .\status-sd-cpp.ps1
 ```
 
-The setup makes `C:\sd\api-key.txt` and the firewall rule (TCP 1234, Private networks). Give the laptop a fixed
+`start-sd-cpp.ps1` runs the CUDA build; the Vulkan one beside it is only for comparing (`-Backend vulkan`; about
+twice as slow with Kroma on the 4060, see [`win/`](win/README.md)). The setup makes `C:\sd\api-key.txt` and the firewall rule (TCP 1234, Private networks). Give the laptop a fixed
 address: a DHCP reservation for its **wired** MAC, and keep the cable in (on Wi-Fi it gets another address, and
 hearth sees it as off).
 
@@ -93,6 +95,12 @@ The same prompt and seed with the same Kroma files (`kroma-v0.3.1-turbo-opd-Q6_K
 VAE) drew nearly identical pictures on the two, 115 commits and CUDA against Vulkan apart. A seed fixes the starting
 noise, which sd.cpp makes the same way on every backend; the arithmetic after it can differ a little between
 versions and backends, so nearly identical, not byte for byte.
+
+**It's the backend and the GPU, not the version** (2026-11-29). One release, `master-1154-3d0df00`, drew FLUX.2
+klein's test picture (the run scripts' prompt, seed 42, 1024x768) three ways: CUDA and Vulkan on the 4060, and
+Vulkan on the 780M. Each repeated itself byte for byte; the three differed in details with the same composition (a
+shirt number, the shorts, a goalpost; PSNR 16-18 dB between any two), and the 780M's was no closer to Vulkan's on
+the 4060 than to CUDA's. Each GPU and backend sums and rounds in its own order, and the steps build on each other.
 
 The Linux setup was also tested building `master-1154-3d0df00` from source, for Vulkan and the CPU, on Ubuntu 24.04
 (the mini PC), and that build is the backup server now.

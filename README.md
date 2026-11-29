@@ -374,8 +374,8 @@ Ask for a picture ("can you draw me a lighthouse at sunset?") and the model offe
 reply shows the description it wrote for the image model. Edit it if you like, pick Square, Wide or Tall,
 and press **Draw**; or **No thanks**. The **Seed** box starts at 42 on every card, so asking for the same picture
 with a small change keeps its composition, and takes any whole number
-from 0 to 2147483647 (🎲 rolls a new one): the same seed, description, shape and model draw the same picture,
-so a seed noted from a picture, or from your own runs of `sd-cli`, repeats it. Each picture shows its seed and how
+from 0 to 2147483647 (🎲 rolls a new one): the same seed, description, shape and model draw the same picture on
+the same image server, so a seed noted from a picture, or from your own runs of `sd-cli`, repeats it. Each picture shows its seed and how
 long it took ("Drawn in 28.4 seconds", from Draw to the picture; the reply's "Answered in" times only the reply), and
 the box re-rolls after each one, so Draw another draws something new. A picture's bar folds it away (▾/▸, and it
 stays folded while the page is open) or removes it (×), leaving Draw it again to bring the same picture back. Nothing is drawn until you press Draw. The card says how it's getting
@@ -437,7 +437,8 @@ server when it answers (checked at most every 30 s) and has the model; otherwise
 switched off just as the picture is handed over passes it on too. The card then says the backup is drawing it and
 about how long (a minute, three for Hi-Res), and the caption says where it was drawn. A picture that fails once it's under way isn't
 moved. The backup is asked nothing while the main server is up, and gets 15 minutes for a picture instead of 6. The
-same seed draws nearly the same picture on either (same model and sd.cpp version, CUDA on one, Vulkan on the other).
+same seed draws the same composition on either, with some details different: another GPU and backend (CUDA on
+one, Vulkan on the other) works the numbers out a little differently, even on the same model and sd.cpp version.
 
 **Fast and Hi-Res.** The card offers two tiers, and remembers the one you picked last in this browser. An admin
 sets each tier's model (from the catalog) and who may use it (everyone, or admins only) in Settings, under For

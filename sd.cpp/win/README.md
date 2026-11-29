@@ -6,12 +6,12 @@ it, in `C:\sd`.
 
 | File | What it does |
 |---|---|
-| `setup-sd-cpp.ps1` | Sets up or updates `C:\sd`: the folders, sd.cpp's latest Windows build, the scripts below, an API key, the firewall rule and, with `-Models`, the models. Safe to run again. |
-| `serve.cmd` | sd-server's command line: port 1234, the models in `models\`, starting on Kroma, the key in `api-key.txt`, and the idle model unloaded after 30 minutes. |
-| `start-sd-cpp.ps1` | Starts `serve.cmd` as the scheduled task `sd-cpp`, run as SYSTEM at Normal priority, so it outlives an SSH session. The log goes to `out\sd-server.log`. |
+| `setup-sd-cpp.ps1` | Sets up or updates `C:\sd`: the folders, sd.cpp's latest Windows build (a folder per backend, so CUDA and Vulkan can sit side by side), the scripts below, an API key, the firewall rule and, with `-Models`, the models. Safe to run again. |
+| `serve.cmd` | sd-server's command line: port 1234, the models in `models\`, starting on Kroma, the key in `api-key.txt`, and the idle model unloaded after 30 minutes. It runs the build named as its argument (`serve.cmd vulkan`), else CUDA if installed, else Vulkan. |
+| `start-sd-cpp.ps1` | Starts `serve.cmd` as the scheduled task `sd-cpp`, run as SYSTEM at Normal priority, so it outlives an SSH session. The log goes to `out\sd-server.log`. The CUDA build if it's installed, else Vulkan; `-Backend vulkan` for another (below). |
 | `stop-sd-cpp.ps1` | Stops the task and any sd-server on port 1234. |
 | `logs-sd-cpp.ps1` | Shows the log and follows it (`-Tail 200`, `-NoFollow`, `-Previous`). |
-| `status-sd-cpp.ps1` | Running or not, uptime, priority, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
+| `status-sd-cpp.ps1` | Running or not, which build, uptime, priority, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
 | `run-klein-cli.ps1`, `run-kroma-cli.ps1` | Draw one picture on the running server with FLUX.2 klein or Kroma, over the same API as hearth, into `out\` (below). |
 
 The scripts find everything relative to their own folder, so a root other than `C:\sd` works too
@@ -19,7 +19,8 @@ The scripts find everything relative to their own folder, so a root other than `
 
 ## Setting it up
 
-1. Install the GPU driver (NVIDIA, AMD or Intel). It brings Vulkan, which the default build uses.
+1. Install the GPU driver (NVIDIA, AMD or Intel). A new install gets the CUDA build when NVIDIA's driver is there,
+   else the Vulkan one, which works with any vendor's GPU (the driver brings Vulkan).
 2. Copy this folder onto the machine (a hearth checkout, or just these files) and open PowerShell as
    administrator in it:
 
@@ -36,16 +37,32 @@ The scripts find everything relative to their own folder, so a root other than `
    as Private.
 
 Run the setup again at any time. It changes only what's missing or out of date, so a re-run picks up a newer
-sd.cpp release and nothing else. A new build replaces `bin`, so stop the server first (`stop-sd-cpp.ps1`);
-the setup checks and asks. The previous build stays in `bin.prev`.
+sd.cpp release and nothing else. A new build replaces its folder (`bin-cuda12`, `bin-vulkan`, ...), so stop the
+server first if it runs from that one (`stop-sd-cpp.ps1`); the setup checks and asks. The previous build stays in
+`bin-<backend>.prev`.
 
 | Option | |
 |---|---|
 | `-Models kroma,klein` | Download those model sets (`all`: both). A file already there with the right size is kept, and a stopped download resumes. Each new file is checked against its SHA-256. |
 | `-Verify` | Also check every model file that's already there against its SHA-256 (it reads all ~24 GB). A wrong file is reported, never replaced: move it away and run again. |
-| `-Backend vulkan\|cuda12\|rocm\|cpu` | Which build. A new install gets Vulkan, which works with any vendor's GPU. A re-run keeps whatever is installed unless this says otherwise. `cuda12` is NVIDIA's (it also downloads the CUDA runtime, ~540 MB). |
+| `-Backend cuda12,vulkan` | Which builds (`cuda12`, `vulkan`, `rocm`, `cpu`; one or more). A new install gets `cuda12` when NVIDIA's driver is there, else `vulkan`. A re-run keeps every build that's installed and brings them all to the same release; this adds others. `cuda12` is NVIDIA's (it also downloads the CUDA runtime, ~540 MB). |
 | `-Release <tag>` | A given release (e.g. `master-1154-3d0df00`) instead of the latest. |
 | `-Root <folder>` | Somewhere other than `C:\sd`. |
+
+## Two builds side by side
+
+Each build has its own folder, so CUDA and Vulkan can both be installed, and you pick one when you start the
+server. Only one runs at a time: both would want the GPU and port 1234.
+
+```powershell
+.\setup-sd-cpp.ps1 -Backend cuda12,vulkan                         # both, on the same release
+C:\sd\start-sd-cpp.ps1                                            # CUDA, the default when it's installed
+C:\sd\stop-sd-cpp.ps1; C:\sd\start-sd-cpp.ps1 -Backend vulkan     # switch to Vulkan
+C:\sd\status-sd-cpp.ps1                                           # build: vulkan (C:\sd\bin-vulkan)
+```
+
+To remove a build, delete its folder. A setup from before this layout kept its one build in `bin`; the next run
+moves it to `bin-<backend>` (the old `bin.prev`, if any, is left for you to delete).
 
 ## The models
 
@@ -109,4 +126,12 @@ and on the GPU laptop itself: klein 8.6 s warm, Kroma 65.4 s including the switc
   refusal, so probably the same wedge (untested). hearth and the run scripts check that the files are there first,
   but neither checks the slots.
   An early test's `Invoke-RestMethod` that "hung" on `POST /sdcpp/v1/img_gen` was probably this, not PowerShell.
-- **Not measured:** the Vulkan build against CUDA on an NVIDIA card. The laptop runs `cuda12`.
+- **CUDA against Vulkan on the 4060** (both builds of `master-1154-3d0df00` side by side, 1024x768, seed 42, the
+  run scripts' test prompt, 2026-11-29). Once loaded, Kroma took 29.1-29.2 s on CUDA (~3.0 s a step) and 60.2-60.3 s
+  on Vulkan (~6.8 s a step); klein 7.4 s and 8.1 s. Each model's first picture after a start also waited longer on
+  Vulkan before its first step (Kroma ~145 s against ~40 s, klein ~56 s against ~13 s; probably Vulkan compiling
+  its shaders, untested): 222 s against 69 s, and 74 s against 21 s. Kroma (10.5 GB) doesn't fit in the 8 GB and
+  klein does, which may be why the gap is Kroma's (untested). Each build drew its picture byte for byte the same
+  every time, but the two builds' pictures differ: the same composition with other details (Kroma: the player a
+  little to one side, other banner text; klein: another shirt number, other shorts, a goalpost gone). So CUDA stays
+  the default, and Vulkan is there to compare.

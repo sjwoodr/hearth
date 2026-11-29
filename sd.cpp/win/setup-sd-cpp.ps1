@@ -2,17 +2,20 @@
 # (or -Root). Safe to run again: each step checks first and does only what's missing or out of date.
 #   .\setup-sd-cpp.ps1                         folders, the latest sd.cpp build, the scripts, a key, a firewall rule
 #   .\setup-sd-cpp.ps1 -Models kroma,klein     the same, plus the models (about 24 GB; -Models all is both)
-#   .\setup-sd-cpp.ps1 -Backend cuda12         NVIDIA's CUDA 12 build instead (vulkan, cuda12, rocm or cpu)
+#   .\setup-sd-cpp.ps1 -Backend cuda12,vulkan  these builds, side by side (cuda12, vulkan, rocm or cpu)
 #   .\setup-sd-cpp.ps1 -Release master-1154-3d0df00    a given release instead of the latest
 #   .\setup-sd-cpp.ps1 -Models all -Verify     also check every model file's SHA-256 (slow: reads every byte)
 # Run it from this folder (a hearth checkout's sd.cpp\win) in an admin PowerShell, Windows PowerShell 5.1 or
 # PowerShell 7. Where scripts are blocked: powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 ...
 #
 # 1. Folders: models\{diffusion_models,text_encoders,vae} (sd-server's --model-dir wants these), out, dl.
-# 2. sd.cpp's Windows build from GitHub into bin, when the release or the backend differs from what's there. A new
-#    install gets Vulkan (any GPU vendor); a re-run keeps the installed backend unless -Backend says otherwise.
-#    Downloads are checked against GitHub's SHA-256, and the old bin is kept as bin.prev. A running sd-server or
-#    sd-cli holds bin's files, so the script stops and asks for that first (stop-sd-cpp.ps1).
+# 2. sd.cpp's Windows builds from GitHub, a folder each: bin-cuda12, bin-vulkan, bin-rocm, bin-cpu. A new install
+#    gets CUDA when NVIDIA's driver is there, else Vulkan (any GPU vendor); -Backend adds others, and every run
+#    brings each installed build to the same release (-Release, else the latest), so they never drift apart.
+#    start-sd-cpp.ps1 runs one of them (CUDA if installed; -Backend for another). Downloads are checked against
+#    GitHub's SHA-256, and a replaced build is kept as bin-<backend>.prev. A running sd-server or sd-cli holds its
+#    build's files, so the script stops and asks for that first (stop-sd-cpp.ps1). The old layout's one build, in
+#    bin, moves to bin-<its backend>. To remove a build, delete its folder.
 # 3. serve.cmd, the *-sd-cpp.ps1 scripts and run-klein-cli.ps1/run-kroma-cli.ps1 from this folder, when they
 #    differ (the old copy is kept, dated).
 # 4. api-key.txt: a new random key when there's none. It's never printed: copy it into hearth's settings.
@@ -22,7 +25,7 @@
 #    download that stopped resumes where it was.
 param(
   [string]$Root = 'C:\sd',
-  [ValidateSet('vulkan', 'cuda12', 'rocm', 'cpu')][string]$Backend,
+  [string[]]$Backend = @(),
   [string]$Release = 'latest',
   [string[]]$Models = @(),
   [switch]$Verify
@@ -93,7 +96,32 @@ function Get-Download([string]$Url, [string]$Dest, [long]$Size, [string]$Sha256)
   Move-Item -Force $part $Dest
 }
 
-$bin = Join-Path $Root 'bin'
+# The build in a folder: its backend (each build brings its own GPU library; the ROCm build links ggml in, so its
+# HIP runtime gives it away) and commit, or $null when there's no sd-server.exe.
+function Get-Build([string]$Dir) {
+  if (-not (Test-Path "$Dir\sd-server.exe")) { return $null }
+  $backend = 'cpu'
+  if (Test-Path "$Dir\ggml-cuda.dll") { $backend = 'cuda12' }
+  elseif (Test-Path "$Dir\ggml-vulkan.dll") { $backend = 'vulkan' }
+  elseif (Get-ChildItem "$Dir\amdhip64*.dll" -ErrorAction SilentlyContinue) { $backend = 'rocm' }
+  # sd-cli --version says "stable-diffusion.cpp version master-1154-3d0df00, commit 3d0df00"; release tags end in
+  # the commit. (Windows PowerShell turns a native program's redirected stderr into errors, so not with 'Stop'.)
+  $ErrorActionPreference = 'Continue'
+  $version = if (Test-Path "$Dir\sd-cli.exe") { & "$Dir\sd-cli.exe" --version 2>&1 | Out-String } else { '' }
+  $ErrorActionPreference = 'Stop'
+  [pscustomobject]@{ Backend = $backend; Commit = $(if ($version -match 'commit ([0-9a-f]+)') { $Matches[1] } else { '' }) }
+}
+
+# Anything running from a build's folder holds its files; one with no readable path is counted as running from
+# it, to be safe.
+function Assert-NotRunning([string]$Dir) {
+  $running = @(Get-CimInstance Win32_Process -Filter "Name = 'sd-server.exe' OR Name = 'sd-cli.exe'" |
+    Where-Object { -not $_.ExecutablePath -or $_.ExecutablePath.StartsWith("$Dir\", [StringComparison]::OrdinalIgnoreCase) })
+  if ($running) {
+    throw "sd-server or sd-cli is running from $Dir (pid $(($running | ForEach-Object { $_.ProcessId }) -join ', ')). Stop it first ($Root\stop-sd-cpp.ps1), then run this again."
+  }
+}
+
 $modelDir = Join-Path $Root 'models'
 $dl = Join-Path $Root 'dl'
 $keyFile = Join-Path $Root 'api-key.txt'
@@ -103,6 +131,10 @@ $sets = @($Models | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim(
 if ($sets -contains 'all') { $sets = @($catalog.Keys) }
 foreach ($s in $sets) { if (-not $catalog.Contains($s)) { throw "no model set '$s' (there are: $(@($catalog.Keys) -join ', '), all)" } }
 $sets = @($sets | Select-Object -Unique)
+# -Backend cuda12,vulkan arrives the same way. The order here is the order start-sd-cpp.ps1 prefers them in.
+$backends = @('cuda12', 'vulkan', 'rocm', 'cpu')
+$asked = @($Backend | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
+foreach ($b in $asked) { if ($backends -notcontains $b) { throw "no backend '$b' (there are: $($backends -join ', '))" } }
 
 Step "1. Folders in $Root"
 $made = @()
@@ -112,48 +144,56 @@ foreach ($d in @($Root, $modelDir, "$modelDir\diffusion_models", "$modelDir\text
 Say $(if ($made) { "  created $($made -join ', ')" } else { '  all there' })
 
 Step '2. stable-diffusion.cpp'
-$have = $null
-if (Test-Path "$bin\sd-server.exe") {
-  # Each build brings its own GPU library; the ROCm build links ggml in, so its HIP runtime gives it away.
-  $haveBackend = 'cpu'
-  if (Test-Path "$bin\ggml-cuda.dll") { $haveBackend = 'cuda12' }
-  elseif (Test-Path "$bin\ggml-vulkan.dll") { $haveBackend = 'vulkan' }
-  elseif (Get-ChildItem "$bin\amdhip64*.dll" -ErrorAction SilentlyContinue) { $haveBackend = 'rocm' }
-  # sd-cli --version says "stable-diffusion.cpp version unknown, commit 3d0df00"; release tags end in the commit.
-  # (Windows PowerShell turns a native program's redirected stderr into errors, so not with 'Stop' here.)
-  $ErrorActionPreference = 'Continue'
-  $version = if (Test-Path "$bin\sd-cli.exe") { & "$bin\sd-cli.exe" --version 2>&1 | Out-String } else { '' }
-  $ErrorActionPreference = 'Stop'
-  $haveCommit = if ($version -match 'commit ([0-9a-f]+)') { $Matches[1] } else { '' }
-  $have = [pscustomobject]@{ Backend = $haveBackend; Commit = $haveCommit }
-  Say "  installed: commit $(if ($haveCommit) { $haveCommit } else { 'unknown' }), $haveBackend"
+# The old layout kept one build in bin: it moves to bin-<backend>, named by what's in it.
+$legacy = Join-Path $Root 'bin'
+$old = Get-Build $legacy
+if ($old) {
+  $to = Join-Path $Root "bin-$($old.Backend)"
+  if (Test-Path $to) {
+    Write-Warning "$legacy (the old layout) holds a $($old.Backend) build, and $to is there too: left alone. Delete $legacy when it's not needed."
+  } else {
+    Assert-NotRunning $legacy
+    Move-Item $legacy $to
+    Say "  moved $legacy (the old layout's one build) to $to"
+  }
+}
+if (Test-Path (Join-Path $Root 'bin.prev')) { Say "  $Root\bin.prev is the old layout's previous build: delete it when it's not needed" }
+$installed = @{}
+foreach ($b in $backends) {
+  $g = Get-Build (Join-Path $Root "bin-$b")
+  if ($g) { $installed[$b] = $g; Say "  installed: $b, commit $(if ($g.Commit) { $g.Commit } else { 'unknown' })" }
+}
+# Every build installed stays and is kept on the same release, plus any -Backend asks for.
+$want = @($backends | Where-Object { $asked -contains $_ -or $installed.ContainsKey($_) })
+if (-not $want) {
+  $want = @(if (Test-Path "$env:SystemRoot\System32\nvcuda.dll") { 'cuda12' } else { 'vulkan' })
+  Say "  a new install: $($want[0])$(if ($want[0] -eq 'cuda12') { ", as NVIDIA's driver is here" } else { ', which works with any GPU vendor' }) (-Backend for others)"
 }
 $api = 'https://api.github.com/repos/leejet/stable-diffusion.cpp/releases/' + $(if ($Release -eq 'latest') { 'latest' } else { "tags/$Release" })
 $rel = Invoke-RestMethod -Uri $api -Headers @{ 'User-Agent' = 'hearth-sd-cpp-setup' }
 $tag = $rel.tag_name
 $commit = ($tag -split '-')[-1]
-$want = if ($Backend) { $Backend } elseif ($have) { $have.Backend } else { 'vulkan' }
-Say "  wanted:    $tag, $want"
-$current = $have -and $have.Backend -eq $want -and $have.Commit -and
-  ($commit.StartsWith($have.Commit) -or $have.Commit.StartsWith($commit))
-if ($current) {
-  Say '  up to date'
-} else {
-  $pattern = @{ vulkan = 'vulkan'; cuda12 = 'cuda12'; rocm = 'rocm-[0-9.]+'; cpu = 'cpu' }[$want]
+Say "  wanted:    $tag, $($want -join ' and ')"
+
+# What each build needs, worked out (and everything running checked) before anything is downloaded.
+$todo = @()
+foreach ($b in $want) {
+  $h = $installed[$b]
+  if ($h -and $h.Commit -and ($commit.StartsWith($h.Commit) -or $h.Commit.StartsWith($commit))) { Say "  ${b}: up to date"; continue }
+  $pattern = @{ vulkan = 'vulkan'; cuda12 = 'cuda12'; rocm = 'rocm-[0-9.]+'; cpu = 'cpu' }[$b]
   $assets = @($rel.assets | Where-Object { $_.name -match "^sd-.+-bin-win-$pattern-x64\.zip$" } | Select-Object -First 1)
-  if (-not $assets) { throw "release $tag has no Windows $want build. Its files: $(($rel.assets | ForEach-Object { $_.name }) -join ', ')" }
-  if ($want -eq 'cuda12') {
+  if (-not $assets) { throw "release $tag has no Windows $b build. Its files: $(($rel.assets | ForEach-Object { $_.name }) -join ', ')" }
+  if ($b -eq 'cuda12') {
     # The CUDA build needs NVIDIA's runtime and cuBLAS beside it (~560 MB, the same for every release).
     $runtime = @($rel.assets | Where-Object { $_.name -match '^cudart-.+-win-cu12-x64\.zip$' } | Select-Object -First 1)
     if ($runtime) { $assets += $runtime } else { Write-Warning "release $tag has no CUDA runtime zip: sd-server will need cudart64_12.dll and cuBLAS from a CUDA 12 install" }
   }
-  # Anything running from this bin holds its files; one with no readable path is counted as ours, to be safe.
-  $running = @(Get-CimInstance Win32_Process -Filter "Name = 'sd-server.exe' OR Name = 'sd-cli.exe'" |
-    Where-Object { -not $_.ExecutablePath -or $_.ExecutablePath.StartsWith("$bin\", [StringComparison]::OrdinalIgnoreCase) })
-  if ($running) {
-    throw "sd-server or sd-cli is running from $bin (pid $(($running | ForEach-Object { $_.ProcessId }) -join ', ')). Stop it first ($Root\stop-sd-cpp.ps1), then run this again."
-  }
-  foreach ($a in $assets) {
+  $dir = Join-Path $Root "bin-$b"
+  if (Test-Path $dir) { Assert-NotRunning $dir }
+  $todo += [pscustomobject]@{ Backend = $b; Dir = $dir; Assets = $assets }
+}
+foreach ($t in $todo) {
+  foreach ($a in $t.Assets) {
     $zip = Join-Path $dl $a.name
     $sha = if ($a.digest -match '^sha256:([0-9a-f]{64})$') { $Matches[1] } else { '' }
     if ((Test-Path $zip) -and (Get-Item $zip).Length -eq $a.size -and (-not $sha -or (Get-FileHash -Algorithm SHA256 $zip).Hash -eq $sha)) {
@@ -164,11 +204,11 @@ if ($current) {
       Get-Download $a.browser_download_url $zip $a.size $sha
     }
   }
-  # Unpack into a fresh folder, then swap it in for bin, keeping the old one as bin.prev.
-  $stage = Join-Path $dl "bin-$commit-$want"
+  # Unpack into a fresh folder, then swap it in, keeping the old build as bin-<backend>.prev.
+  $stage = Join-Path $dl "bin-$commit-$($t.Backend)"
   if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
   New-Item -ItemType Directory $stage | Out-Null
-  foreach ($a in $assets) {
+  foreach ($a in $t.Assets) {
     $zip = Join-Path $dl $a.name
     if (Get-Command tar.exe -ErrorAction SilentlyContinue) {
       & tar.exe -xf $zip -C $stage
@@ -177,20 +217,20 @@ if ($current) {
       Expand-Archive -Path $zip -DestinationPath $stage -Force
     }
   }
-  if (-not (Test-Path "$stage\sd-server.exe")) { throw "no sd-server.exe at the top of $($assets[0].name): has the release's layout changed?" }
-  $prev = Join-Path $Root 'bin.prev'
-  if (Test-Path $bin) {
+  if (-not (Test-Path "$stage\sd-server.exe")) { throw "no sd-server.exe at the top of $($t.Assets[0].name): has the release's layout changed?" }
+  $prev = "$($t.Dir).prev"
+  if (Test-Path $t.Dir) {
     if (Test-Path $prev) { Remove-Item -Recurse -Force $prev }
-    Move-Item $bin $prev
+    Move-Item $t.Dir $prev
   }
-  Move-Item $stage $bin
-  Remove-Item -Force (Join-Path $dl $assets[0].name)   # the build; the CUDA runtime's zip is kept for next time
-  Say "  installed $tag ($want) in $bin$(if (Test-Path $prev) { "; the previous build is in $prev" })"
+  Move-Item $stage $t.Dir
+  Remove-Item -Force (Join-Path $dl $t.Assets[0].name)   # the build; the CUDA runtime's zip is kept for next time
+  Say "  installed $tag ($($t.Backend)) in $($t.Dir)$(if (Test-Path $prev) { "; the previous build is in $prev" })"
 }
-if ($want -eq 'vulkan' -and -not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) {
+if ($want -contains 'vulkan' -and -not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) {
   Write-Warning 'no Vulkan runtime (vulkan-1.dll): install the GPU driver, which brings it, before starting the server'
 }
-if ($want -eq 'cuda12' -and -not (Test-Path "$env:SystemRoot\System32\nvcuda.dll")) {
+if ($want -contains 'cuda12' -and -not (Test-Path "$env:SystemRoot\System32\nvcuda.dll")) {
   Write-Warning 'no NVIDIA driver (nvcuda.dll): install it before starting the server'
 }
 
@@ -284,7 +324,9 @@ Step 'Done'
 if (@($catalog['kroma'] | Where-Object { -not (Test-Path (Join-Path $modelDir $_.File)) })) {
   Write-Warning "serve.cmd starts sd-server on Kroma, and Kroma's files aren't all here: get them with -Models kroma, or change the start model in serve.cmd."
 }
-Say "  start the server:  $Root\start-sd-cpp.ps1   (then status-sd-cpp.ps1, logs-sd-cpp.ps1, stop-sd-cpp.ps1)"
+$builds = @($backends | Where-Object { Test-Path (Join-Path $Root "bin-$_\sd-server.exe") })
+$others = @($builds | Select-Object -Skip 1)
+Say "  start the server:  $Root\start-sd-cpp.ps1   (the $($builds[0]) build$(if ($others) { "; -Backend $($others -join ' or ') for another" }); then status-sd-cpp.ps1, logs-sd-cpp.ps1, stop-sd-cpp.ps1)"
 Say "  draw a test picture: $Root\run-klein-cli.ps1 or run-kroma-cli.ps1   (into $Root\out)"
 Say "  hearth's settings: HEARTH_DRAWING_URL=http://<this machine>:1234, and the key in $keyFile"
 if ($problems) { foreach ($p in $problems) { Write-Warning $p }; exit 2 }
