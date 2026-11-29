@@ -16,6 +16,7 @@ import { MessageMarkdown } from './Markdown.tsx';
 import { WordLookup } from './WordLookup.tsx';
 import { SpeakButton } from './SpeakButton.tsx';
 import { DrawingCard, pictureOf, picturesVersion, watchPictures } from './DrawingCard.tsx';
+import { DeleteMessageDialog } from './DeleteMessageDialog.tsx';
 import type { Drawing, DrawTier } from '../../shared/drawing.ts';
 import { speechText } from '../../shared/speech.ts';
 import { plainSymbols } from '../../shared/plain-symbols.ts';
@@ -232,6 +233,10 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
   );
   // A web search the model asked for, waiting on the user's answer; and the one running now.
   const [searchRequest, setSearchRequest] = useState<string | null>(null);
+  // One of the user's messages they've asked to delete (the × beside it), while the dialog is open.
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const askDelete = useCallback((messageId: number) => setDeletingId(messageId), []);
+  const deleting = deletingId === null ? undefined : messages.find((m) => m.id === deletingId);
   const [searchingFor, setSearchingFor] = useState<string | null>(null);
   // The reply being written saved the model's private notes (only that it did, never what they say).
   const [notesSaved, setNotesSaved] = useState(false);
@@ -456,6 +461,13 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     try {
       for await (const event of events) {
         if (event.type === 'start') {
+          // The message just sent is saved now: its real id, so it can be deleted (and found) without a reload.
+          const saved = event.userMessageId;
+          if (saved !== undefined)
+            setMessages((ms) => {
+              const i = ms.findLastIndex((m) => m.role === 'user' && m.id < 0);
+              return i < 0 ? ms : ms.map((m, j) => (j === i ? { ...m, id: saved } : m));
+            });
           thought = event.think === true;
           kept = event.noExtraction === true;
           reason = event.reason;
@@ -656,6 +668,25 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     await readReply(events, controller, conversationId);
   }
 
+  // Deletes a message of theirs, and the reply after it when asked: by the server in a stored chat, from the page in a
+  // private one. An error to show in the dialog, or undefined once it's done.
+  async function removeMessage(target: ViewMessage, withReply: boolean): Promise<string | undefined> {
+    const at = messages.findIndex((m) => m.id === target.id);
+    const next = messages[at + 1];
+    let gone = [target.id, ...(withReply && next?.role === 'assistant' ? [next.id] : [])];
+    if (!privateChat) {
+      const conversationId = id ?? createdRef.current;
+      if (conversationId === undefined) return "Couldn't find this chat.";
+      try {
+        gone = (await api.deleteMessage(conversationId, target.id, withReply)).deleted;
+      } catch (err) {
+        return err instanceof ApiError ? err.message : "Couldn't reach hearth to delete it.";
+      }
+    }
+    setMessages((ms) => ms.filter((m) => !gone.includes(m.id)));
+    return undefined;
+  }
+
   // The answer to a search card. Only Search sends the query anywhere; the server enforces it.
   async function answerSearch(approve: boolean) {
     if (privateChat) {
@@ -720,6 +751,9 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
                 drawTiers={drawTiers}
                 onDrawing={onDrawing}
                 editSource={editSources.get(m.id)}
+                // Their own saved messages (any in a private chat), and not while a reply is being written.
+                onDelete={m.role === 'user' && !busy && (privateChat || m.id > 0) ? askDelete : undefined}
+                {...(m.drawing ? { assistant } : {})}
                 {...(m.recalled?.length ? { timeOf, onJump: jumpTo, assistant } : {})}
               />
               {foldsHere.map(foldNote)}
@@ -838,6 +872,16 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
         )}
       </div>
       <WordLookup scroller={scrollRef} />
+      {deleting && (
+        <DeleteMessageDialog
+          excerpt={deleting.content.length > 160 ? `${deleting.content.slice(0, 160)}…` : deleting.content || '(a picture)'}
+          replyFollows={messages[messages.findIndex((m) => m.id === deleting.id) + 1]?.role === 'assistant'}
+          assistant={assistant}
+          privateChat={!!privateChat}
+          onDelete={(withReply) => removeMessage(deleting, withReply)}
+          onClose={() => setDeletingId(null)}
+        />
+      )}
 
       <form className="composer" onSubmit={submit} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
         {!privateChat && parseNoExtraction(draft).noExtraction && (
@@ -955,6 +999,8 @@ type BubbleProps = {
   onDrawing?: (messageId: number, drawing: Drawing) => void;
   /** For a card offering to change a picture: that picture, while this page has it. */
   editSource?: string;
+  /** For their own messages: the × beside it, to delete it (and the reply after it), by its id. */
+  onDelete?: (messageId: number) => void;
 };
 
 /** When a message was sent, in this browser's time zone: "5:15 PM", with the day when it isn't today. */
@@ -977,7 +1023,7 @@ function sentLabel(sqliteUtc: string): { short: string; full: string } {
 /** A fenced code block (``` or ~~~) anywhere in the text: the only replies that get Show raw. */
 const hasCodeFence = (text: string) => /^ {0,3}(`{3,}|~{3,})/m.test(text);
 
-const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, drawTiers = NO_TIERS, onDrawing, editSource }: BubbleProps) {
+const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, drawTiers = NO_TIERS, onDrawing, editSource, onDelete }: BubbleProps) {
   const { id, role, content } = message;
   // Raw: a reply's text exactly as stored, Markdown and all, to read or copy as sent.
   const [raw, setRaw] = useState(false);
@@ -999,33 +1045,47 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
       speakId={canSpeak && id !== undefined ? `reply-${id}` : undefined}
     />
   );
+  const block = (
+    <div id={domId} className={className}>
+      {role === 'user' && <MessageImages message={message} />}
+      {/* That the model saved its private notes here; what they say is never sent to the app. */}
+      {role === 'assistant' && message.notes_saved && <p className="notes-saved">Updated its private notes</p>}
+      {role === 'assistant' && message.recalled?.length ? <RecalledLine recalled={message.recalled} timeOf={timeOf} onJump={onJump} assistant={assistant} /> : null}
+      {role === 'assistant' && message.remembered?.length ? <RememberedLine items={message.remembered} /> : null}
+      {role === 'assistant' && message.for_now?.length ? <ForNowLine items={message.for_now} /> : null}
+      {message.no_extraction && (
+        <p className="not-remembered" title={NO_EXTRACTION_HELP}>
+          {NO_EXTRACTION_LABEL}
+        </p>
+      )}
+      {body}
+      {role === 'assistant' && message.sources?.length ? <Sources sources={message.sources} /> : null}
+      {role === 'assistant' && !streaming && message.drawing ? (
+        <DrawingCard
+          messageId={id !== undefined && id > 0 ? id : undefined}
+          pictureKey={id}
+          drawing={message.drawing}
+          drawTiers={drawTiers}
+          onChange={(drawing) => id !== undefined && onDrawing?.(id, drawing)}
+          {...(editSource ? { source: editSource } : {})}
+          {...(assistant ? { assistant } : {})}
+        />
+      ) : null}
+    </div>
+  );
   return (
     <div className={`bubble ${role}`}>
-      <div id={domId} className={className}>
-        {role === 'user' && <MessageImages message={message} />}
-        {/* That the model saved its private notes here; what they say is never sent to the app. */}
-        {role === 'assistant' && message.notes_saved && <p className="notes-saved">Updated its private notes</p>}
-        {role === 'assistant' && message.recalled?.length ? <RecalledLine recalled={message.recalled} timeOf={timeOf} onJump={onJump} assistant={assistant} /> : null}
-        {role === 'assistant' && message.remembered?.length ? <RememberedLine items={message.remembered} /> : null}
-        {role === 'assistant' && message.for_now?.length ? <ForNowLine items={message.for_now} /> : null}
-        {message.no_extraction && (
-          <p className="not-remembered" title={NO_EXTRACTION_HELP}>
-            {NO_EXTRACTION_LABEL}
-          </p>
-        )}
-        {body}
-        {role === 'assistant' && message.sources?.length ? <Sources sources={message.sources} /> : null}
-        {role === 'assistant' && !streaming && message.drawing ? (
-          <DrawingCard
-            messageId={id !== undefined && id > 0 ? id : undefined}
-            pictureKey={id}
-            drawing={message.drawing}
-            drawTiers={drawTiers}
-            onChange={(drawing) => id !== undefined && onDrawing?.(id, drawing)}
-            {...(editSource ? { source: editSource } : {})}
-          />
-        ) : null}
-      </div>
+      {onDelete && id !== undefined ? (
+        // Their own message, with the × to delete it on its right.
+        <div className="user-line">
+          {block}
+          <button type="button" className="link delete-message" aria-label="Delete this message" title="Delete this message" onClick={() => onDelete(id)}>
+            ×
+          </button>
+        </div>
+      ) : (
+        block
+      )}
       {(sent || canShowRaw || canSpeak || (role === 'assistant' && message.note)) && (
         <div className="message-meta">
           {sent && (

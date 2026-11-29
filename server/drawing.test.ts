@@ -14,6 +14,7 @@ import {
   parseDrawingModels,
   readDrawing,
   readJobProgress,
+  saveLook,
   setDrawing,
   withDrawing,
   type DrawingConfig,
@@ -502,9 +503,9 @@ describe('the backup image server', () => {
     setRole(ctx.db, 'alice', 'admin');
     const types = async () =>
       (await events(await call(ctx.app, alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square' }))).map((e) => e.type).filter((t) => t !== 'progress');
-    expect(await types()).toEqual(['start', 'done']);
+    expect(await types()).toEqual(['start', 'done', 'seen']);
     s.main.down = true;
-    expect(await types()).toEqual(['start', 'backup', 'done']);
+    expect(await types()).toEqual(['start', 'backup', 'done', 'seen']);
   });
 });
 
@@ -601,7 +602,8 @@ describe('a reply that offers a picture', () => {
     ]);
     await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId }));
     await say(ctx.app, ctx.alice, id, 'Love it.');
-    expect(reread()[1]!.content).toBe('The card was shown under your reply, and they drew the picture and saw it.');
+    // What the model saw in the picture (looked at once it was drawn) rides on the card's outcome.
+    expect(reread()[1]!.content).toBe(`The card was shown under your reply, and they drew the picture and saw it.\nYou looked at the picture. It shows: ${ctx.model.description}`);
     // The user's messages read as they always do.
     expect(unstamp(ctx.model.calls.at(-1)!.find((m) => m.content.includes('lighthouse?'))!.content)).toBe('Can you draw me a lighthouse?');
   });
@@ -623,7 +625,7 @@ describe('a private chat', () => {
 
     // Drawn without a reply to record it on: the picture comes back, and nothing is written.
     const drawn = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'portrait' }));
-    expect(drawn.map((e) => e.type)).toEqual(['start', 'progress', 'done']);
+    expect(drawn.map((e) => e.type)).toEqual(['start', 'progress', 'done', 'seen']);
     expect(ctx.db.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 0 });
 
     ctx.model.reply = ['Glad you like it.'];
@@ -664,13 +666,13 @@ describe('drawing it', () => {
     const { messageId } = await offered(ctx, 'portrait');
     const edited = `${DESCRIPTION} Seen from the beach.`;
     const list = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: edited, shape: 'portrait', messageId }));
-    expect(list.map((e) => e.type)).toEqual(['start', 'progress', 'done']);
+    expect(list.map((e) => e.type)).toEqual(['start', 'progress', 'done', 'seen']);
     const seed = list[0]!.seed as number;
     expect(list[0]).toEqual({ type: 'start', seed, width: 768, height: 1024 });
     expect(list[1]).toEqual({ type: 'progress', stage: 'drawing', step: 1, steps: 8 });
     expect(list[2]).toEqual({ type: 'done', image: PNG, seed, width: 768, height: 1024, tier: 'fast' });
     expect(ctx.server.submits()[0]!.body).toMatchObject({ prompt: edited, width: 768, height: 1024, seed, model: { recipe: 'krea2-turbo', models: KROMA } });
-    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toEqual({ prompt: edited, shape: 'portrait', state: 'drawn', seed, tier: 'fast' });
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toEqual({ prompt: edited, shape: 'portrait', state: 'drawn', seed, tier: 'fast', seen: ctx.model.description });
     // The picture itself is stored nowhere.
     expect(JSON.stringify(ctx.db.prepare('SELECT * FROM messages').all())).not.toContain(PNG);
   });
@@ -933,7 +935,7 @@ describe('the two tiers', () => {
     expect(ids((await me(alice)).drawTiers)).toEqual(['fast', 'hires']);
 
     // bob: Fast by default; Hi-Res refused, by its name; a tier that isn't one, a 400.
-    expect((await events(await draw(bob, {}))).at(-1)).toMatchObject({ type: 'done', tier: 'fast' });
+    expect((await events(await draw(bob, {}))).find((e) => e.type === 'done')).toMatchObject({ type: 'done', tier: 'fast' });
     const refused = await draw(bob, { tier: 'hires' });
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: 'Hi-Res is only for admins here.' });
@@ -941,9 +943,9 @@ describe('the two tiers', () => {
     // A seed the user typed is used as typed; one that isn't a seed is refused, not quietly replaced. The card's
     // starting seed is the owner's 42, and the server takes it.
     expect(DEFAULT_SEED).toBe(42);
-    expect((await events(await draw(bob, { seed: DEFAULT_SEED }))).at(-1)).toMatchObject({ type: 'done', seed: 42 });
+    expect((await events(await draw(bob, { seed: DEFAULT_SEED }))).find((e) => e.type === 'done')).toMatchObject({ type: 'done', seed: 42 });
     expect(server.submits().at(-1)!.body!.seed).toBe(42);
-    expect((await events(await draw(bob, { seed: 0 }))).at(-1)).toMatchObject({ type: 'done', seed: 0 });
+    expect((await events(await draw(bob, { seed: 0 }))).find((e) => e.type === 'done')).toMatchObject({ type: 'done', seed: 0 });
     for (const seed of [-1, 1.5, 2 ** 31, '42', null]) {
       const res = await draw(bob, { seed });
       expect(res.status).toBe(400);
@@ -954,7 +956,7 @@ describe('the two tiers', () => {
     expect(server.submits().length).toBe(before + 1);
     // alice: Hi-Res, kept on the reply's card with its seed.
     const { messageId } = await offered({ ...ctx, server, alice, bob });
-    expect((await events(await draw(alice, { tier: 'hires', messageId, seed: 7 }))).at(-1)).toMatchObject({ type: 'done', tier: 'hires' });
+    expect((await events(await draw(alice, { tier: 'hires', messageId, seed: 7 }))).find((e) => e.type === 'done')).toMatchObject({ type: 'done', tier: 'hires' });
     expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toMatchObject({ state: 'drawn', seed: 7, tier: 'hires' });
     expect(server.submits().map((r) => (r.body!.model as { recipe: string }).recipe).filter((r, i, all) => all.indexOf(r) === i)).toEqual(['flux2-klein-4b', 'krea2-turbo']);
     expect((server.submits().at(-1)!.body!.model as { recipe: string }).recipe).toBe('krea2-turbo');
@@ -980,13 +982,13 @@ describe('the two tiers', () => {
     const opened = await call(ctx.app, alice, 'PUT', '/drawing/tiers', { hires: { model: 'schnell' } });
     expect(((await opened.json()) as { tiers: { hires: unknown } }).tiers.hires).toEqual({ model: 'schnell', users: 'everyone' });
     expect(ids((await me(bob)).drawTiers)).toEqual(['fast', 'hires']);
-    expect((await events(await draw(bob, { tier: 'hires' }))).at(-1)).toMatchObject({ type: 'done', tier: 'hires' });
+    expect((await events(await draw(bob, { tier: 'hires' }))).find((e) => e.type === 'done')).toMatchObject({ type: 'done', tier: 'hires' });
 
     // Fast on Kroma for everyone: bob can still draw Hi-Res (schnell), and Fast is refused him.
     await call(ctx.app, alice, 'PUT', '/drawing/tiers', { fast: { model: 'kroma' } });
     expect(ids((await me(bob)).drawTiers)).toEqual(['hires']);
     expect((await draw(bob, { tier: 'fast' })).status).toBe(403);
-    expect((await events(await draw(bob, {}))).at(-1)).toMatchObject({ type: 'done', tier: 'hires' });
+    expect((await events(await draw(bob, {}))).find((e) => e.type === 'done')).toMatchObject({ type: 'done', tier: 'hires' });
   });
 });
 
@@ -1091,7 +1093,7 @@ describe('changing a picture', () => {
 
     // Changed: with Fast whatever tier the card asks for, the picture and the card's change sent, never kept.
     const changed = await events(await ctx.draw(ctx.bob, { shape: 'landscape', messageId, seed: 42, source: JPEG, change: 'Make it night.', tier: 'hires' }));
-    expect(changed.at(-1)).toEqual({ type: 'done', image: PNG, seed: 42, width: 1024, height: 768, tier: 'fast', edited: true });
+    expect(changed.find((e) => e.type === 'done')).toEqual({ type: 'done', image: PNG, seed: 42, width: 1024, height: 768, tier: 'fast', edited: true });
     expect(ctx.server.submits().at(-1)!.body).toMatchObject({ prompt: 'Make it night.', ref_images: [JPEG], width: 1024, height: 768, seed: 42, model: { recipe: 'flux2-klein-4b' } });
     expect(getDrawing(ctx.db, bobId, messageId)).toEqual({
       prompt: DESCRIPTION,
@@ -1102,15 +1104,16 @@ describe('changing a picture', () => {
       edit: 'picture',
       change: 'Make it night.',
       edited: true,
+      seen: ctx.model.description,
     });
     expect(JSON.stringify(ctx.db.prepare('SELECT * FROM messages').all())).not.toContain(JPEG);
 
     // Drawn new from the description instead: the offer stays an offer to change, no longer edited.
     const fresh = await events(await ctx.draw(ctx.bob, { messageId, seed: 7 }));
-    expect(fresh.at(-1)).toEqual({ type: 'done', image: PNG, seed: 7, width: 1024, height: 1024, tier: 'fast' });
+    expect(fresh.find((e) => e.type === 'done')).toEqual({ type: 'done', image: PNG, seed: 7, width: 1024, height: 1024, tier: 'fast' });
     expect(ctx.server.submits().at(-1)!.body).not.toHaveProperty('ref_images');
     expect(ctx.server.submits().at(-1)!.body).toMatchObject({ prompt: DESCRIPTION });
-    expect(getDrawing(ctx.db, bobId, messageId)).toEqual({ prompt: DESCRIPTION, shape: 'square', state: 'drawn', seed: 7, tier: 'fast', edit: 'picture', change: 'Make it night.' });
+    expect(getDrawing(ctx.db, bobId, messageId)).toEqual({ prompt: DESCRIPTION, shape: 'square', state: 'drawn', seed: 7, tier: 'fast', edit: 'picture', change: 'Make it night.', seen: ctx.model.description });
 
     // The next reply's prompt says what became of it.
     ctx.model.reply = ['Nice.'];
@@ -1141,7 +1144,7 @@ describe('changing a picture', () => {
     await call(ctx.app, ctx.alice, 'PUT', '/drawing/tiers', { fast: { model: 'klein', users: 'admins' } });
     expect((await ctx.draw(ctx.bob, { source: JPEG, change: CHANGE })).status).toBe(403);
     expect(ctx.server.submits()).toHaveLength(0);
-    expect((await events(await ctx.draw(ctx.alice, { source: JPEG, change: CHANGE }))).at(-1)).toMatchObject({ type: 'done', edited: true });
+    expect((await events(await ctx.draw(ctx.alice, { source: JPEG, change: CHANGE }))).find((e) => e.type === 'done')).toMatchObject({ type: 'done', edited: true });
   });
 });
 
@@ -1192,5 +1195,106 @@ describe('the note that a drawn picture is on their screen', () => {
     await call(ctx.app, ctx.alice, 'PUT', '/drawing/tiers', { fast: { users: 'admins' } });
     await say(ctx.app, ctx.bob, chat, 'Darker still?');
     expect(ctx.model.calls.at(-1)!.at(-1)!.content).not.toContain('is on their screen');
+  });
+});
+
+describe('looking at a finished picture', () => {
+  it('looks at every picture once it is drawn, keeps what it saw as text, and reads it back later', async () => {
+    const ctx = await setup();
+    const { id, messageId } = await offered(ctx);
+    ctx.model.description = 'A red lighthouse on dark rocks at sunset; no waves are visible.';
+    const before = ctx.model.calls.length;
+    const list = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId }));
+    expect(list.map((e) => e.type)).toEqual(['start', 'progress', 'done', 'seen']);
+    expect(list.at(-1)).toEqual({ type: 'seen', seen: ctx.model.description });
+    // The picture went to the model with what it was drawn from; no comment asked, so no reply-priority call.
+    const asked = ctx.model.describeCalls.at(-1)!;
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.images).toEqual([PNG]);
+    expect(asked[0]!.content).toContain(`«${DESCRIPTION}»`);
+    expect(ctx.model.calls.length).toBe(before);
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toMatchObject({ state: 'drawn', seen: ctx.model.description });
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).not.toHaveProperty('comment');
+    // Only the text is kept, never the picture.
+    expect(JSON.stringify(ctx.db.prepare('SELECT * FROM messages').all())).not.toContain(PNG);
+    ctx.model.reply = ['Glad you like it.'];
+    await say(ctx.app, ctx.alice, id, 'Thanks!');
+    const answer = ctx.model.calls.at(-1)!.find((m) => m.role === 'tool')!;
+    expect(answer.content).toContain(`You looked at the picture. It shows: ${ctx.model.description}`);
+  });
+
+  it("comments when the card asks, in the assistant's own voice with the picture, and keeps it beside what it saw", async () => {
+    const ctx = await setup();
+    const { id, messageId } = await offered(ctx);
+    ctx.model.reply = ['The sunset ', 'came out lovely, ', 'though the waves are missing.'];
+    const list = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId, comment: true }));
+    expect(list.map((e) => e.type)).toEqual(['start', 'progress', 'done', 'comment', 'comment', 'comment', 'seen']);
+    const comment = 'The sunset came out lovely, though the waves are missing.';
+    expect(list.at(-1)).toEqual({ type: 'seen', seen: ctx.model.description, comment });
+    const sent = ctx.model.calls.at(-1)!;
+    expect(sent[0]).toEqual({ role: 'system', content: 'You are hearth.' });
+    expect(sent[1]!.images).toEqual([PNG]);
+    expect(sent[1]!.content).toContain('is looking at it now');
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).toMatchObject({ seen: ctx.model.description, comment });
+    ctx.model.reply = ['Ha, fair.'];
+    await say(ctx.app, ctx.alice, id, 'True!');
+    expect(ctx.model.calls.at(-1)!.find((m) => m.role === 'tool')!.content).toContain(`\nYou told them: ${comment}`);
+  });
+
+  it('cuts a long comment short, and a failed look leaves the picture as it was', async () => {
+    const ctx = await setup();
+    const { messageId } = await offered(ctx);
+    ctx.model.reply = Array.from({ length: 40 }, () => 'This is twenty chars');
+    ctx.model.description = new Error('The model returned an empty image description.');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const list = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId, comment: true }));
+    errors.mockRestore();
+    const said = list.filter((e) => e.type === 'comment').map((e) => e.text).join('');
+    expect(said.length).toBeLessThanOrEqual(600);
+    expect(said.length).toBeGreaterThan(500);
+    expect(list.find((e) => e.type === 'done')).toMatchObject({ image: PNG });
+    expect(list.at(-1)).toEqual({ type: 'seen', comment: said });
+    const kept = getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!;
+    expect(kept).not.toHaveProperty('seen');
+    expect(kept.comment).toBe(said);
+  });
+
+  it("never puts an older picture's look on a newer picture, or on someone else's", async () => {
+    const ctx = await setup();
+    const { messageId } = await offered(ctx);
+    await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId, seed: 5 }));
+    const alice = userId(ctx.db, 'alice');
+    expect(getDrawing(ctx.db, alice, messageId)).toMatchObject({ seed: 5, seen: ctx.model.description });
+    saveLook(ctx.db, alice, messageId, 6, { seen: 'the older picture', comment: 'old' });
+    expect(getDrawing(ctx.db, alice, messageId)).toMatchObject({ seen: ctx.model.description });
+    expect(getDrawing(ctx.db, alice, messageId)).not.toHaveProperty('comment');
+    saveLook(ctx.db, userId(ctx.db, 'bob'), messageId, 5, { seen: "someone else's" });
+    expect(getDrawing(ctx.db, alice, messageId)).toMatchObject({ seen: ctx.model.description });
+    saveLook(ctx.db, alice, messageId, 5, { seen: 'this one', comment: 'nice' });
+    expect(getDrawing(ctx.db, alice, messageId)).toMatchObject({ seen: 'this one', comment: 'nice' });
+  });
+
+  it('gives a private chat what it saw and said, keeps nothing, and reads them back from the page', async () => {
+    const ctx = await setup();
+    ctx.model.reply = ['Lovely colours.'];
+    const list = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', comment: true }));
+    expect(list.at(-1)).toEqual({ type: 'seen', seen: ctx.model.description, comment: 'Lovely colours.' });
+    expect(ctx.db.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 0 });
+    expect(readDrawing({ prompt: DESCRIPTION, shape: 'square', state: 'drawn', seen: 'A lighthouse.', comment: 'Lovely.' })).toEqual({
+      prompt: DESCRIPTION,
+      shape: 'square',
+      state: 'drawn',
+      seen: 'A lighthouse.',
+      comment: 'Lovely.',
+    });
+    // Only on a drawn picture, and not past their limits.
+    expect(readDrawing({ prompt: DESCRIPTION, shape: 'square', state: 'offered', seen: 'A lighthouse.' })).toEqual({ prompt: DESCRIPTION, shape: 'square', state: 'offered' });
+    expect(readDrawing({ prompt: DESCRIPTION, shape: 'square', state: 'drawn', seen: 'x'.repeat(1201), comment: 'y'.repeat(601) })).toEqual({ prompt: DESCRIPTION, shape: 'square', state: 'drawn' });
+  });
+
+  it('still tells the model a drawn picture is on screen when what it saw rides on the outcome', () => {
+    const reply: ChatMessage = { role: 'assistant', content: 'Here it is.' };
+    const history = [...withDrawing(reply, { prompt: DESCRIPTION, shape: 'square', state: 'drawn', seen: 'A lighthouse.', comment: 'Nice.' }), { role: 'user', content: 'Darker?' } as ChatMessage];
+    expect(editNote('Sam', history)).toContain('is on their screen');
   });
 });

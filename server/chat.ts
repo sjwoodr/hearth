@@ -302,6 +302,31 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     return c.json({ ok: true });
   });
 
+  // One of the user's messages deleted (the × beside it), and the reply right after it when asked (the dialog's box,
+  // ticked to start with). Gone from the chat and from what the model reads next; search's index and look-back's pieces
+  // go with it (a trigger, and cascades), as does a search card waiting on it, and its images still in memory. Not
+  // while a reply is being written. The summary isn't rewritten (a message already folded into it stays summarized),
+  // and memories learned from it stay on the Memories page.
+  api.delete('/conversations/:id/messages/:messageId', (c) => {
+    const user = c.get('user');
+    const id = parseId(c.req.param('id'));
+    const messageId = parseId(c.req.param('messageId'));
+    const conversation = id ? getConversation(db, user.id, id) : undefined;
+    if (!conversation || !messageId) return c.json(notFound, 404);
+    if (replying.running(conversation.id, user.id)) return c.json(busy, 409);
+    type Row = { id: number; role: string };
+    const message = db.prepare('SELECT id, role FROM messages WHERE id = ? AND conversation_id = ?').get(messageId, conversation.id) as Row | undefined;
+    if (message?.role !== 'user') return c.json({ error: 'Message not found.' }, 404);
+    const ids = [message.id];
+    if (c.req.query('withReply') === '1') {
+      const next = db.prepare('SELECT id, role FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT 1').get(conversation.id, message.id) as Row | undefined;
+      if (next?.role === 'assistant') ids.push(next.id);
+    }
+    db.prepare(`DELETE FROM messages WHERE conversation_id = ? AND id IN (${ids.map(() => '?').join(', ')})`).run(conversation.id, ...ids);
+    ids.forEach((m) => pendingImages.dropMessage(m));
+    return c.json({ deleted: ids });
+  });
+
   const budgetFor = (decision: ReplyDecision) => deps.thinkingBudgets?.[decision.effort ?? 'medium'];
 
   // The prompt for a reply to the chat's latest message. Ordered so the start stays the same from

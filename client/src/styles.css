@@ -357,6 +357,10 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .drawing-shapes .chip { padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.85rem; background: transparent; color: var(--muted); border-color: var(--border); }
 .drawing-shapes .chip.on { color: var(--accent-text); background: var(--accent); border-color: var(--accent); }
 /* An offer to change a picture: the picture it starts from, small, above the change. */
+/* What the assistant said about a finished picture (the card's box), and the box itself. */
+.drawing-comment { margin: 0.5rem 0 0.2rem; padding-left: 0.6rem; border-left: 3px solid var(--accent); font-size: 0.95rem; overflow-wrap: anywhere; }
+.drawing-comment strong { margin-right: 0.3rem; }
+.drawing-comment-choice { display: flex; align-items: center; gap: 0.45rem; margin: 0.1rem 0 0.5rem; font-size: 0.85rem; color: var(--muted); }
 .drawing-source { display: block; max-width: min(12rem, 60%); max-height: 9rem; width: auto; height: auto; margin: 0.1rem 0 0.5rem; border-radius: 8px; border: 1px solid var(--border); }
 .drawing-bar { display: flex; align-items: center; gap: 0.5rem; min-height: 1.8rem; }
 .drawing-bar .drawing-remove { margin-left: auto; }
@@ -541,6 +545,16 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 /* When a message was sent (Settings, Debug): under it, on its side. */
 .sent-at { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .bubble.user .message-meta { justify-content: flex-end; }
+/* Their own message with the × to delete it on its right (DeleteMessageDialog asks first). */
+.user-line { display: flex; align-items: flex-start; gap: 0.1rem; max-width: 100%; min-width: 0; }
+.user-line > .message { min-width: 0; }
+button.link.delete-message { padding: 0.15rem 0.35rem; font-size: 1.05rem; line-height: 1; opacity: 0.55; }
+button.link.delete-message:hover, button.link.delete-message:focus-visible { opacity: 1; color: var(--error); }
+.confirm-dialog { width: min(420px, calc(100vw - 32px)); }
+.confirm-quote { margin: 0.25rem 0 0.75rem; padding: 0.4rem 0.6rem; border-left: 3px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
+.confirm-dialog .check { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.confirm-actions { gap: 0.5rem; margin-top: 0.75rem; }
+button.danger { background: var(--error); border-color: var(--error); color: var(--surface); }
 .model-list { list-style: none; margin: 0.75rem 0; padding: 0; display: grid; gap: 0.5rem; }
 .model-list button { width: 100%; display: grid; gap: 0.3rem; text-align: left; background: var(--surface); color: var(--text);
   border: 1px solid var(--border); }

@@ -977,6 +977,25 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     the rest) and `prompt` as the whole picture made all 8 short instructions. Controls on the same chat with the note:
     a different picture asked for got a card without `edit` 8/8; "that looks amazing, thanks!" got no card 6/6.
     Mutation-checked (5 sabotages, all caught).
+  - **The model sees its own pictures** (2026-11-29, owner's request: "it has no idea how the image turned out"; owner's
+    calls: always on, a box on the card for a comment, no flagging of "dangerous" pictures, private chats included).
+    After `done`, `POST /drawing` keeps its stream open for `look`: with the box ticked (`comment: true`) a comment
+    first (`DrawingEyes.comment`: the user's assistant's system prompt, the picture and what it was drawn from, through
+    `chat` at reply priority, streamed as `comment` events, capped at 600 characters), then what it shows (`describe`,
+    through `describeImages`: background priority, plain text, as a photo's `image_note`), sent as `seen` and kept on a
+    stored reply as `drawing.seen` / `drawing.comment` (`saveLook`, only if that picture's seed is still the one recorded,
+    so a later picture is never given an earlier one's look). A stored chat's look carries on if the page goes; a private
+    chat's stops with it, and its page keeps both in the drawing it sends back (`readDrawing`). `withDrawing` adds "You
+    looked at the picture. It shows: …" and "You told them: …" to the card's outcome (so `editNote` matches drawn
+    outcomes by prefix). The card frees itself at `done`, so Draw another works while the comment arrives; a turn counter
+    keeps a late comment off a newer picture. **Wording, measured** on the two real klein edits (live UD model, x3-4;
+    ad hoc, scratchpad): describing took 2.3-3 s warm (7 s cold). Asking it to flag "anything physically impossible or
+    dangerous" caught the fire against the man's head 3/4 but invented melting glasses in 8/8, on the clean picture too;
+    "dangerously close… (a person in a fire)" caught nothing (0/4); the owner then ruled flagging out ("if there is
+    something odd, i'll just ask for a change"). Shipped: what it shows, where things are, and what differs from the
+    request, which described both accurately with no invented faults (8/8). The comment's first prompt ("what works, and
+    anything that didn't come out right") invented flaws (a hat "floating", glasses "warped"); "What do you think of how
+    it came out?" gave warm, plain reactions, 1.6-2.5 s warm, though 2/6 took the man in the picture for the user.
   - **Not measured:** how reliably the real model calls it when asked, and stays quiet otherwise ("picture this").
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so
@@ -1039,6 +1058,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/cli/` | `bin/hearth` admin console; the **only** place cross-user queries live (including `chats stats`, weekly reply metrics) |
 | `server/testing.ts` | `setupApp()`: in-memory DB + scripted fake model for route tests |
 | `client/public/` | app icons: `icon.svg` (source: fireplace arch + flame) → `apple-touch-icon.png` (iOS, opaque 180), `icon-192/512.png`, `icon-maskable-512.png`; `favicon.svg` (simplified for 16-32 px) → `favicon.ico`; `manifest.webmanifest` (standalone app). PNGs are rendered from the SVGs with headless Chrome |
+| `client/src/DeleteMessageDialog.tsx` | deleting one of your messages (the × beside it, `DELETE /conversations/:id/messages/:messageId`, `?withReply=1` for the reply after it; refused while a reply is written): the confirmation, its box ticked; a private chat drops them from the page |
 | `client/src/ConversationView.tsx` | chat UI, Think toggle and effort (per-browser `localStorage` `hearth.think`, `hearth.effort`), "Show raw" toggle on replies with a code block, "Re-answer with thinking" (fast replies), "Think harder" (thinking ones) |
 | `client/src/Markdown.tsx` | message Markdown (user messages keep line breaks via `remark-breaks`), code blocks with language + Copy (clipboard API, `execCommand` fallback off HTTPS); `rehype-highlight` is lazy-loaded on the first code fence (54 KB gzip, would be +45% on the main bundle) |
 

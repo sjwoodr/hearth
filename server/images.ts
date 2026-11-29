@@ -127,6 +127,11 @@ export class PendingImages {
     this.#drop((p) => p.conversationId === conversationId);
   }
 
+  /** A deleted message's images go with it. */
+  dropMessage(messageId: number): void {
+    this.#byMessage.delete(messageId);
+  }
+
   /** A failed attempt (not a preemption). Returns true when it's time to give up on these images. */
   failed(messageId: number): boolean {
     const p = this.#byMessage.get(messageId);

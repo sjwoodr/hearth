@@ -21,6 +21,16 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.12.0] - 2026-11-29
+
+- **The assistant sees the pictures it draws.** It looks at each finished picture once and keeps a few sentences on
+  what's in it, so it knows how the picture turned out and changes it better. Only those sentences are kept, never
+  the picture.
+- **Have it comment on a picture.** Tick the box on the drawing card and it says a sentence or two about each finished
+  picture, under it. The box is remembered in your browser.
+- **Delete one of your messages.** The × beside each message you sent deletes it, after asking, along with the reply
+  right after it unless you untick that.
+
 ## [0.11.1] - 2026-11-29
 
 - **"Now change it so…" offers to change the picture.** In a chat with many pictures, asking to change the one just

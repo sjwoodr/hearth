@@ -19,7 +19,8 @@ import type { Context, Hono } from 'hono';
 import { stream } from 'hono/streaming';
 import type { DB } from './db.ts';
 import { requireAdmin } from './model-routes.ts';
-import type { ChatMessage, ToolCall } from './ollama.ts';
+import type { ChatFn, ChatMessage, ToolCall } from './ollama.ts';
+import { plainSymbols } from '../shared/plain-symbols.ts';
 import { MAX_IMAGE_BYTES, parseImages } from './images.ts';
 import type { SessionUser } from './sessions.ts';
 
@@ -30,8 +31,10 @@ import {
   isSeed,
   isShape,
   isTier,
+  MAX_COMMENT_CHARS,
   MAX_DRAWING_PROMPT_CHARS,
   MAX_SEED,
+  MAX_SEEN_CHARS,
   randomSeed,
   SHAPES,
   TIER_LABEL,
@@ -163,7 +166,7 @@ const OUTCOME: Record<DrawingState, string> = {
 };
 const EDITED = 'The card was shown under your reply, and they changed the picture as asked and saw the result.';
 const DRAWN_NEW = 'The card was shown under your reply, and they drew a new picture from your description instead of changing it, and saw it.';
-const DRAWN_ANSWERS = new Set([OUTCOME.drawn, EDITED, DRAWN_NEW]);
+const DRAWN_ANSWERS = [OUTCOME.drawn, EDITED, DRAWN_NEW];
 
 /**
  * A note on the newest message when the chat's latest picture card was drawn: that picture is on their screen, and a
@@ -172,14 +175,17 @@ const DRAWN_ANSWERS = new Set([OUTCOME.drawn, EDITED, DRAWN_NEW]);
  */
 export function editNote(name: string, history: ChatMessage[]): string {
   const answer = history.findLast((m) => m.role === 'tool' && m.tool_name === 'draw_picture');
-  if (!answer || !DRAWN_ANSWERS.has(answer.content)) return '';
+  if (!answer || !DRAWN_ANSWERS.some((drawn) => answer.content.startsWith(drawn))) return '';
   return `[The last picture you drew for ${name} is on their screen. If ${name} wants it changed, call draw_picture with edit "picture", change (one short sentence: what to change, and to keep the rest) and prompt (the whole picture again with the change); leave edit out only for a different picture.]`;
 }
 
-/** The tool's answer for a stored drawing: what became of the card. */
+/** The tool's answer for a stored drawing: what became of the card, and once drawn, what it saw and said about it. */
 function outcome(drawing: Drawing): string {
-  if (drawing.state === 'drawn' && drawing.edit) return drawing.edited ? EDITED : DRAWN_NEW;
-  return OUTCOME[drawing.state];
+  if (drawing.state !== 'drawn') return OUTCOME[drawing.state];
+  const what = drawing.edit ? (drawing.edited ? EDITED : DRAWN_NEW) : OUTCOME.drawn;
+  const seen = drawing.seen ? `\nYou looked at the picture. It shows: ${drawing.seen}` : '';
+  const said = drawing.comment ? `\nYou told them: ${drawing.comment}` : '';
+  return what + seen + said;
 }
 
 /**
@@ -220,7 +226,10 @@ export function readDrawing(value: unknown): Drawing | null {
   if (!d || typeof d !== 'object' || typeof d.prompt !== 'string' || !isShape(d.shape) || !STATES.includes(d.state as DrawingState)) return null;
   const prompt = d.prompt.trim();
   if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS) return null;
-  const read: Drawing = { prompt, shape: d.shape, state: d.state as DrawingState };
+  const looked = (value: unknown, max: number) => (typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : undefined);
+  const seen = d.state === 'drawn' ? looked(d.seen, MAX_SEEN_CHARS) : undefined;
+  const comment = d.state === 'drawn' ? looked(d.comment, MAX_COMMENT_CHARS) : undefined;
+  const read: Drawing = { prompt, shape: d.shape, state: d.state as DrawingState, ...(seen ? { seen } : {}), ...(comment ? { comment } : {}) };
   if (!isEditSource(d.edit)) return read;
   const change = typeof d.change === 'string' ? d.change.trim() : '';
   return {
@@ -241,6 +250,61 @@ export function setDrawing(db: DB, userId: number, messageId: number, drawing: D
       )
       .run(JSON.stringify(drawing), messageId, userId).changes > 0
   );
+}
+
+// ── looking at the picture once it's drawn ──
+//
+// The model never saw its own pictures, so it couldn't tell how one turned out (a fire drawn against someone's head
+// went unremarked). Now every finished picture is looked at once, in the background, and what it shows is kept as text
+// on the drawing (`seen`), read back in later turns: the picture itself is still never kept, like a photo's
+// `image_note`. When the card asks for it, the model also says a sentence or two about it (`comment`), shown under the
+// picture and kept beside what it saw.
+
+/** What the model is asked about a finished picture. */
+const lookAt = (asked: string) =>
+  `You made this picture with an image model, from this description: «${asked}». For the record (this isn't shown to ` +
+  "anyone; it stands in for the picture in your conversation from now on), describe in two or three sentences what " +
+  'the picture actually shows, including where the main things are relative to each other, and say plainly anything ' +
+  'that came out differently from the description: something missing or added, something in the wrong place, garbled ' +
+  'text. If it matches, say so. Reply with only that.';
+const commentOn = (name: string, asked: string) =>
+  `[This is the picture you just drew for ${name} from your description: «${asked}». ${name} is looking at it now.] ` +
+  'What do you think of how it came out? Say it to them in a sentence or two, in your own words.';
+
+export type DrawingEyes = {
+  /** What a finished picture shows, as text for later turns (background priority). */
+  describe: (image: string, asked: string) => Promise<string>;
+  /** A sentence or two about it in the assistant's own voice, streamed (as a reply: they're watching). */
+  comment: (image: string, asked: string, user: SessionUser, signal: AbortSignal) => AsyncIterable<string>;
+};
+
+/** The model's eyes on its pictures: `describeImages` for what they show, `chat` (with the user's assistant's prompt) for a comment. */
+export function drawingEyes(deps: {
+  describeImages?: (messages: ChatMessage[]) => Promise<string>;
+  chat: ChatFn;
+  systemPrompt: (user: SessionUser) => string;
+}): DrawingEyes | undefined {
+  const { describeImages } = deps;
+  if (!describeImages) return undefined;
+  return {
+    describe: async (image, asked) => (await describeImages([{ role: 'user', content: lookAt(asked), images: [image] }])).slice(0, MAX_SEEN_CHARS),
+    comment: (image, asked, user, signal) =>
+      deps.chat(
+        [
+          { role: 'system', content: deps.systemPrompt(user) },
+          { role: 'user', content: commentOn(user.name, asked), images: [image] },
+        ],
+        signal,
+        { userId: user.id },
+      ),
+  };
+}
+
+/** What the model saw in this message's picture (and said about it), kept only if that picture is still the one recorded. */
+export function saveLook(db: DB, userId: number, messageId: number, seed: number, look: { seen?: string; comment?: string }): void {
+  const now = getDrawing(db, userId, messageId);
+  if (!now || now.state !== 'drawn' || now.seed !== seed) return;
+  setDrawing(db, userId, messageId, { ...now, ...(look.seen ? { seen: look.seen } : {}), ...(look.comment ? { comment: look.comment } : {}) });
 }
 
 // ── the image server ──
@@ -738,7 +802,7 @@ export function drawingService(
 const parseMessageId = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined);
 const KEEPALIVE_MS = 10_000;
 
-export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingService | undefined): void {
+export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingService | undefined, eyes?: DrawingEyes): void {
   if (!service) return;
   const refuse = (c: Context<Env>) =>
     service.allowed(c.get('user')) ? undefined : c.json({ error: 'Drawing pictures is only for admins here.' }, 403);
@@ -754,6 +818,46 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     const problem = service.setTiers(await c.req.json().catch(() => null), c.get('user').username);
     return problem ? c.json({ error: problem }, 400) : c.json(tiersView());
   });
+
+  /**
+   * After a picture: the comment, if the card asked (streamed as `comment` events), then what the picture shows (always),
+   * kept on a stored chat's reply and sent as `seen` (a private chat's page keeps it). A stored chat's look carries on
+   * if the page goes away; a private chat's stops with it (`signal`), as there's nowhere left to keep it.
+   */
+  async function look(p: {
+    image: string;
+    asked: string;
+    seed: number;
+    user: SessionUser;
+    messageId?: number;
+    wantsComment: boolean;
+    send: (event: object) => unknown;
+    signal?: AbortSignal;
+  }) {
+    const { image, asked, seed, user, messageId, wantsComment, send, signal } = p;
+    let comment = '';
+    if (wantsComment) {
+      try {
+        for await (const piece of eyes!.comment(image, asked, user, signal ?? new AbortController().signal)) {
+          if (comment.length + piece.length > MAX_COMMENT_CHARS) break;
+          comment += piece;
+          void send({ type: 'comment', text: piece });
+        }
+      } catch (err) {
+        if (!signal?.aborted) console.error('drawing: the comment on a picture failed:', err instanceof Error ? err.message : err);
+      }
+      comment = plainSymbols(comment.trim());
+    }
+    if (signal?.aborted) return;
+    let seen = '';
+    try {
+      seen = (await eyes!.describe(image, asked)).trim();
+    } catch (err) {
+      console.error("drawing: couldn't look at a finished picture:", err instanceof Error ? err.message : err);
+    }
+    if (messageId && (seen || comment)) saveLook(db, user.id, messageId, seed, { seen, comment });
+    await send({ type: 'seen', ...(seen ? { seen } : {}), ...(comment ? { comment } : {}) });
+  }
 
   // Draws one picture, as NDJSON: start (the seed and size), backup (once, if the backup server takes it), progress
   // (queued, loading, preparing, drawing step n of m, finishing), then done (the PNG, base64) or error. With a messageId the card's outcome and seed are
@@ -772,6 +876,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       seed?: unknown;
       source?: unknown;
       change?: unknown;
+      comment?: unknown;
     } | null;
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS)
@@ -823,6 +928,8 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
         );
         if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed, tier, ...kept, ...(source ? { edited: true } : {}) });
         await send({ type: 'done', image, seed, width, height, tier, ...(source ? { edited: true } : {}) });
+        // A stored chat's look is kept even if the page goes away; a private chat's goes only to the page, so it stops with it.
+        if (eyes) await look({ image, asked: change ?? prompt, seed, user, messageId, wantsComment: body.comment === true, send, ...(messageId ? {} : { signal: stop.signal }) });
       } catch (err) {
         await send({ type: 'error', error: err instanceof Error ? err.message : "Couldn't draw that." });
       } finally {

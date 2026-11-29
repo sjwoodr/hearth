@@ -242,6 +242,9 @@ export type DrawEvent =
   | ({ type: 'progress' } & DrawProgress)
   | { type: 'working' }
   | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier; edited?: boolean }
+  // After the picture: the model's comment as it writes it (when the card asked), then what it saw and said, in full.
+  | { type: 'comment'; text: string }
+  | { type: 'seen'; seen?: string; comment?: string }
   | { type: 'error'; error: string };
 
 /** Yields a reply's stream events as they arrive. */
@@ -274,6 +277,9 @@ export const api = {
     ),
   /** `auto`: the title is hearth's suggestion, kept as it was, so hearth may retitle the chat later. */
   renameConversation: (id: number, title: string, auto = false) => request('PATCH', `/api/conversations/${id}`, { title, auto }),
+  /** Deletes one of the user's messages, and the reply right after it with `withReply`; the ids deleted. */
+  deleteMessage: (conversationId: number, messageId: number, withReply: boolean) =>
+    request<{ deleted: number[] }>('DELETE', `/api/conversations/${conversationId}/messages/${messageId}${withReply ? '?withReply=1' : ''}`),
   /** A model-written title for the whole chat, for the rename box, other than `avoid`; nothing is saved. */
   suggestTitle: async (id: number, avoid: string[], signal: AbortSignal) =>
     (await send('POST', `/api/conversations/${id}/title-suggestion`, { avoid }, signal)).json() as Promise<{ title: string }>,
@@ -355,7 +361,10 @@ export const api = {
   saveSettings: (patch: SettingsChange) => request<UserSettings>('PUT', '/api/settings', patch),
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
   /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. */
-  async *draw(body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string }, signal?: AbortSignal) {
+  async *draw(
+    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean },
+    signal?: AbortSignal,
+  ) {
     yield* readEvents<DrawEvent>(await send('POST', '/api/drawing', body, signal));
   },
   /** "No thanks" on a reply's card. */

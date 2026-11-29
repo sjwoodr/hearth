@@ -6,7 +6,7 @@
 // is remembered in this browser. An offer to change a picture (a photo they sent, or one drawn here) offers both:
 // Change it, with Fast's model and the picture this page still holds (`source`), or Draw a new one from the
 // description, with either tier; without the picture (a reload) there's only drawing it new.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SEED,
   isSeed,
@@ -28,7 +28,7 @@ import { pictureToChange, shapeOf } from './images.ts';
 // A private chat's replies have their own (negative) ids here, so they're kept the same way, until a reload.
 // With its seed and tier, so a card rebuilt from a record that never heard of the picture (a private chat stores none)
 // still knows it was drawn, and with what; how long it took, for the caption; and whether it was a change.
-const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier; took?: number; backup?: boolean; edited?: boolean }>();
+const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier; took?: number; backup?: boolean; edited?: boolean; comment?: string }>();
 // Pictures folded away on this page (the ▸ on their bar), by reply, so a folded one stays folded when you come back.
 const folded = new Set<number>();
 
@@ -59,6 +59,15 @@ function pictureUrl(base64: string): { url: string; type: string } {
 }
 
 const TIER_KEY = 'hearth.drawTier';
+// Whether the assistant comments on each finished picture (the card's box), remembered in this browser.
+const COMMENT_KEY = 'hearth.drawComment';
+const loadCommentOn = () => {
+  try {
+    return localStorage.getItem(COMMENT_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
 
 /** The tier to use: `wanted` if this user may, else the one they picked last, else their first. */
 function tierFor(tiers: DrawTier[], wanted?: Tier): Tier | undefined {
@@ -154,9 +163,11 @@ type Props = {
   onChange?: (drawing: Drawing) => void;
   /** For an offer to change a picture: that picture, while this page still has it (a photo's data: URL or a drawn one's blob: URL). */
   source?: string;
+  /** What the assistant is called, for its comment on a picture. */
+  assistant?: string;
 };
 
-export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChange, source }: Props) {
+export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChange, source, assistant = 'hearth' }: Props) {
   const canDraw = drawTiers.length > 0;
   const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
   const fast = drawTiers.find((t) => t.id === 'fast');
@@ -192,6 +203,12 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController; backup?: { hires: boolean } } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
+  // The assistant's comment on the picture on show (the box below), as it arrives; kept with the picture and the record.
+  const [commentOn, setCommentOn] = useState(loadCommentOn);
+  const [comment, setComment] = useState<string | null>(kept?.comment ?? drawing.comment ?? null);
+  const [commenting, setCommenting] = useState(false);
+  // Each Draw is a turn: a comment still arriving for an earlier picture mustn't land on a newer one.
+  const turns = useRef(0);
 
   useEffect(() => {
     if (!working) return;
@@ -220,7 +237,12 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     setNow(Date.now());
     const stop = new AbortController();
     const started = performance.now();
+    const turn = ++turns.current;
+    const current = () => turns.current === turn;
+    const asked = commentOn;
     let backup = false;
+    let record: Drawing | undefined;
+    setCommenting(false);
     setWorking({ since: Date.now(), progress: null, stop });
     try {
       // A change is always Fast's: the server takes no tier with it.
@@ -239,6 +261,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
         ...(messageId !== undefined ? { messageId } : {}),
         seed: again ?? seedOf(nextSeed) ?? randomSeed(),
         ...(picture ? { source: picture, change: change.trim() } : {}),
+        ...(asked ? { comment: true } : {}),
       };
       for await (const event of api.draw(body, stop.signal)) {
         if (event.type === 'progress') {
@@ -268,7 +291,11 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           setNextSeed(String(randomSeed()));
           setDrawnTier(event.tier ?? use);
           setState('drawn');
-          onChange?.({
+          // The picture is in: the card is free again while the assistant looks at it (and comments, if asked).
+          setWorking(null);
+          setComment(asked ? '' : null);
+          setCommenting(asked);
+          record = {
             prompt: body.prompt,
             shape,
             state: 'drawn',
@@ -276,7 +303,19 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
             ...(event.tier ?? use ? { tier: event.tier ?? use } : {}),
             ...offer,
             ...(edited ? { edited: true } : {}),
-          });
+          };
+          onChange?.(record);
+        } else if (event.type === 'comment') {
+          if (current()) setComment((c) => (c ?? '') + event.text);
+        } else if (event.type === 'seen' && record && current()) {
+          setCommenting(false);
+          if (event.comment) setComment(event.comment);
+          if (pictureKey !== undefined && event.comment) {
+            const entry = drawn.get(pictureKey);
+            if (entry) entry.comment = event.comment;
+          }
+          // What it saw and said goes on the record, so a private chat sends it back with the rest.
+          onChange?.({ ...record, ...(event.seen ? { seen: event.seen } : {}), ...(event.comment ? { comment: event.comment } : {}) });
         }
       }
     } catch (err) {
@@ -285,7 +324,19 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
       if (err instanceof Error && err.message === 'gone') setError("The picture to change isn't on this page any more. Draw a new one instead.");
       else setError(err instanceof ApiError ? err.message : "Couldn't reach hearth to draw it.");
     } finally {
-      setWorking(null);
+      if (current()) {
+        setWorking(null);
+        setCommenting(false);
+      }
+    }
+  }
+
+  function chooseComment(on: boolean) {
+    setCommentOn(on);
+    try {
+      localStorage.setItem(COMMENT_KEY, on ? '1' : '0');
+    } catch {
+      // storage blocked: for this card only
     }
   }
 
@@ -372,6 +423,11 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           </button>
         </div>
         {!hidden && <img src={picture.url} alt={editedLast ? change : prompt} width={width} height={height} />}
+        {!hidden && (commenting || comment) && (
+          <p className="drawing-comment" aria-live="polite">
+            <strong>{assistant}</strong> {comment || 'is looking at it…'}
+          </p>
+        )}
         {!hidden && <figcaption>
           <a className="button" href={picture.url} download={fileName(picture.type)}>
             Download
@@ -385,6 +441,12 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
             {aboutPicture(took, seed, byBackup, editedLast)}Not kept anywhere: download it to keep it.
           </span>
           {canDraw && !working && <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />}
+          {canDraw && !working && (
+            <label className="check drawing-comment-choice">
+              <input type="checkbox" checked={commentOn} onChange={(e) => chooseComment(e.target.checked)} />
+              {assistant} comments on the next one
+            </label>
+          )}
         </figcaption>}
         {status}
         {problem}
@@ -406,6 +468,11 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
               : `Drawn earlier${seedNote}. Pictures aren't kept, so it's gone now.`}
         </p>
         <p className="drawing-prompt">{editedLast && canChange ? change : prompt}</p>
+        {comment && !removed && (
+          <p className="drawing-comment">
+            <strong>{assistant}</strong> {comment}
+          </p>
+        )}
         {canDraw && !working && (
           <div className="drawing-actions">
             <button type="button" onClick={() => (editedLast && !canChange ? drawNew() : void draw(seed, editedLast ? 'change' : 'new'))}>
@@ -519,6 +586,10 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
             </div>
           )}
           <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />
+          <label className="check drawing-comment-choice">
+            <input type="checkbox" checked={commentOn} disabled={!!working} onChange={(e) => chooseComment(e.target.checked)} />
+            {assistant} comments on it when it's done
+          </label>
           {!working && (
             <div className="drawing-actions">
               <button type="button" disabled={!text.trim() || seedOf(nextSeed) === undefined} onClick={() => void draw()}>

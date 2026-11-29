@@ -22,7 +22,7 @@ import { LoginThrottle } from './throttle.ts';
 import { findUser, nameOf } from './users.ts';
 import { VERSION } from './version.ts';
 import { registerSpeechRoutes, type SpeechDeps } from './speech.ts';
-import { registerDrawingRoutes } from './drawing.ts';
+import { drawingEyes, registerDrawingRoutes } from './drawing.ts';
 import { registerWordRoutes, type LookupWord } from './word-lookup.ts';
 
 const MINUTE = 60_000;
@@ -150,7 +150,13 @@ export function createApp(opts: AppOptions) {
   registerWordRoutes(authed, opts.lookupWord);
   registerSpeechRoutes(authed, db, opts.speech);
   registerSettingsRoutes(authed, db);
-  registerDrawingRoutes(authed, db, opts.drawing);
+  // The model's eyes on its own pictures: what each shows (background, as photos are described), and a comment when asked.
+  const eyes = drawingEyes({
+    describeImages: opts.describeImages,
+    chat: opts.chat,
+    systemPrompt: (user) => opts.systemPrompt(assistantNameFor(db, user.id, opts.assistantName ?? 'hearth')),
+  });
+  registerDrawingRoutes(authed, db, opts.drawing, eyes);
 
   app.route('/api', authed);
   return app;

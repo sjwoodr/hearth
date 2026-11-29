@@ -393,6 +393,12 @@ photo), but never a picture it drew: it writes the change from its own descripti
 your next message carries a note that it's on your screen, so "now make it…" comes as a change to it, not a new
 description (a long chat of earlier pictures otherwise taught the model to describe a new one every time).
 
+**The assistant sees its pictures.** Once a picture is drawn, the model looks at it once, in the background, and keeps
+a few sentences on what it shows and anything that differs from what was asked; later turns read that, never the
+picture, so it knows how a picture turned out and can change it better. Tick **comments on it when it's done** on the
+card (remembered in your browser) and it also says a sentence or two about each picture, under it, kept beside what it
+saw. A private chat gets both back with the picture and keeps them in the page.
+
 **Pictures are never stored.** The picture lives in the page while it's open; reload and the card says it was
 drawn, with **Draw it again**, which makes the same picture from the description and seed it keeps (a private
 chat keeps nothing, so it has no Draw it again). Download the ones you want. The model never sees the picture,
@@ -851,6 +857,11 @@ day; the year shows only when it isn't this one (`shared/chat-span.ts`).
 
 **Retry.** Regenerate (or Retry, when a reply failed) re-answers the last question, replacing the
 last reply rather than adding another.
+
+**Deleting a message.** The × beside each message you sent deletes it, after a confirmation that also deletes the
+reply right after it unless you untick that box. It's gone from the chat, from search and from what the assistant
+reads from then on (not while a reply is being written). A message already folded into the chat's summary stays
+summarized, and memories already learned from it stay on the Memories page. In a private chat it just leaves the page.
 
 **Markdown and code.** Messages are rendered as Markdown (GitHub style: tables, lists, links), the
 user's too, keeping their line breaks as typed. A fenced code block shows its language, highlighting

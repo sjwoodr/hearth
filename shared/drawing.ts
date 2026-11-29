@@ -48,4 +48,12 @@ export type Drawing = {
   edit?: EditSource;
   change?: string;
   edited?: boolean;
+  /** What the model saw in the picture once it was drawn (text only: the picture is never kept), for later turns. */
+  seen?: string;
+  /** What it told them about the picture, when the card asked it to comment. */
+  comment?: string;
 };
+
+/** How long what the model saw in a picture, and what it said about it, may be. */
+export const MAX_SEEN_CHARS = 1200;
+export const MAX_COMMENT_CHARS = 600;
