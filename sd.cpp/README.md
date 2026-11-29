@@ -3,6 +3,80 @@
 hearth draws pictures through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server`
 (README, "Drawing pictures"). [`win/`](win/README.md) and [`linux/`](linux/README.md) set it up and run it.
 
+## Setting it up for hearth
+
+The owner's setup, step by step, so it can be rebuilt: the **main** image server is a Windows laptop with an 8 GB
+RTX 4060, switched on when wanted; the **backup** is the Linux mini PC that runs hearth, on its integrated Radeon
+780M, always on and slower (a 1024x768 picture: klein 49 s, Kroma 189 s, against ~30 s for Kroma on the laptop). hearth draws on the main server when it
+answers and on the backup otherwise. Both serve the same models, the same sd.cpp release and the same key, so either
+can draw any picture hearth asks for, and a seed draws nearly the same picture on both. Addresses here are
+placeholders.
+
+**1. The main server (Windows, NVIDIA).** In an admin PowerShell, in a copy of [`win/`](win/README.md):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12 -Release master-1154-3d0df00 -Models kroma,klein
+powercfg /change standby-timeout-ac 0      # don't sleep while plugged in (the lid stays open)
+powercfg /change hibernate-timeout-ac 0
+C:\sd\start-sd-cpp.ps1                     # when you want pictures; .\stop-sd-cpp.ps1, .\status-sd-cpp.ps1
+```
+
+The setup makes `C:\sd\api-key.txt` and the firewall rule (TCP 1234, Private networks). Give the laptop a fixed
+address: a DHCP reservation for its **wired** MAC, and keep the cable in (on Wi-Fi it gets another address, and
+hearth sees it as off).
+
+**2. The backup (Linux, any GPU with Vulkan).** On the machine, from a hearth checkout:
+
+```bash
+sudo apt install git cmake build-essential libvulkan-dev glslc spirv-headers   # to build sd.cpp (see linux/)
+sd.cpp/linux/setup-sd-cpp.sh --release master-1154-3d0df00 --models kroma,klein   # Enter: ~/src/other/sd.cpp
+cp <the main server's api-key.txt> ~/src/other/sd.cpp/api-key.txt && chmod 600 ~/src/other/sd.cpp/api-key.txt
+echo 'SD_IDLE_UNLOAD=300' > ~/src/other/sd.cpp/sd-cpp.env    # unload after 5 idle minutes, not 30
+loginctl enable-linger "$USER"                                # user services outlive logins and start at boot
+~/src/other/sd.cpp/start-sd-cpp.sh --at-boot
+```
+
+The shared key means one Secret serves both. The shorter idle unload matters on an integrated GPU: its memory is
+the machine's RAM, shared with Ollama's models. Measured on the mini PC (60 GB, Gemma loaded, 2026-11-29): klein
+added ~7.7 GB of GPU memory and Kroma ~14.5 GB; with Kroma loaded, 11.3 GB was left available. sd-server keeps the
+previous model after a switch until the idle unload, and has no setting to hold only one, so Fast then Hi-Res within
+the 5 minutes would hold both, leaving ~3-4 GB: give the machine generous swap (the owner chose 24 GB for the mini
+PC, up from 8), so idle programs can move out of the way. If the machine runs a firewall, let the cluster reach TCP 1234.
+
+**3. hearth.** The key in a Secret, then the chart's values:
+
+```bash
+kubectl -n hearth create secret generic hearth-drawing --from-file=api-key=api-key.txt   # or a SealedSecret
+```
+
+```yaml
+drawing:
+  url: http://<laptop>:1234
+  fallback:
+    url: http://<the backup's address>:1234    # the cluster's own node, by its IP
+  apiKeySecret: {name: hearth-drawing}         # the backup uses it too unless drawing.fallback.apiKeySecret names another
+  catalog:
+    - id: klein
+      label: FLUX.2 klein 4B
+      recipe: flux2-klein-4b
+      models: {diffusion_model: diffusion_models/flux-2-klein-4b-Q8_0.gguf, llm: text_encoders/Qwen3-4B-Q8_0.gguf, vae: vae/flux2-vae.safetensors}
+    - id: kroma
+      label: Kroma (Krea 2 turbo)
+      recipe: krea2-turbo
+      models: {diffusion_model: diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf, llm: text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf, vae: vae/wan_2.1_vae.safetensors}
+      review: true                              # Krea 2's licence asks for review of what's drawn: admins only
+  fast: {model: klein, users: everyone}
+  hires: {model: kroma, users: admins}
+```
+
+With NetworkPolicies, let the api pod reach both on TCP 1234 (an `ipBlock` for each address; the backup on the
+node itself works the same way, as the model gateway on the host network does).
+
+**4. Check it.** `status-sd-cpp.ps1` / `status-sd-cpp.sh` on each machine (running, at boot, memory, GPU). hearth's
+start-up log names both servers (`drawing http://<laptop>:1234, backup http://<backup>:1234 ...`). In a chat, ask
+for a picture: with the laptop on, the card draws in about half a minute; with it off, the card says the slower
+backup is drawing it, and the caption says where it was drawn.
+
 ## Versions tested
 
 | | sd.cpp release | Released | Build | Where |
@@ -16,7 +90,7 @@ noise, which sd.cpp makes the same way on every backend; the arithmetic after it
 versions and backends, so nearly identical, not byte for byte.
 
 The Linux setup was also tested building `master-1154-3d0df00` from source, for Vulkan and the CPU, on Ubuntu 24.04
-(the mini PC): the setup and the server, without drawing a picture there.
+(the mini PC), and that build is the backup server now.
 
 ## Going back to one of these
 

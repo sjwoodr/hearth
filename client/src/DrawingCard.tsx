@@ -141,7 +141,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   // Removed with the × on its bar: gone from the page, and the card says so (the same seed draws it again).
   const [removed, setRemoved] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController; backup?: boolean } | null>(null);
+  // `backup`: the slower backup server took it (the main one is off), for Hi-Res or not, which decides how long it'll be.
+  const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController; backup?: { hires: boolean } } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
@@ -175,7 +176,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           setWorking((w) => w && { ...w, progress });
         } else if (event.type === 'backup') {
           backup = true;
-          setWorking((w) => w && { ...w, backup: true });
+          setWorking((w) => w && { ...w, backup: { hires: use === 'hires' } });
         } else if (event.type === 'error') setError(event.error);
         else if (event.type === 'done') {
           const made = pictureUrl(event.image);
@@ -250,7 +251,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
       </p>
       <span className="small muted">
         {working.backup
-          ? 'The usual image server is off, so the slower backup is drawing it: several minutes, more when it has to load the model first.'
+          ? `The usual image server is off, so the slower backup is drawing it: about ${working.backup.hires ? 'three minutes' : 'a minute'}.`
           : 'About half a minute; a minute or more when the model has to load first (as after a switch between Fast and Hi-Res).'}
       </span>
     </div>

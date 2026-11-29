@@ -227,7 +227,7 @@ const POLL_MS = 500;
 const POLL_FAILURES = 6;
 /** A first picture loads the model (~60 s on the measured laptop), a switch as long again, and a queue more. */
 const DRAW_TIMEOUT_MS = 6 * 60_000;
-/** The backup is slower: on the mini PC's integrated GPU Kroma takes ~22 s a step, ~3 minutes a 1024x768 picture once loaded. */
+/** The backup is slower: on the mini PC's integrated GPU a 1024x768 picture took 49 s (klein) and 189 s (Kroma, ~20 s a step), cold. */
 const BACKUP_DRAW_TIMEOUT_MS = 15 * 60_000;
 
 export type DrawingConfig = {

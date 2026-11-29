@@ -8,11 +8,11 @@ in a folder of your choice (`~/src/other/sd.cpp` unless you say otherwise). The 
 | File | What it does |
 |---|---|
 | `setup-sd-cpp.sh` | Asks where, then sets up or updates that folder: the folders, sd.cpp's latest release (its own build, or built from source where that can't run), the scripts below, an API key and, with `--models`, the models. Safe to run again. Needs no root. |
-| `serve.sh` | sd-server's command line: port 1234, the models in `models/`, starting on Kroma (or klein, or no model, by what's there), the key in `api-key.txt`, and the idle model unloaded after 30 minutes. |
-| `start-sd-cpp.sh` | Starts `serve.sh` as the systemd user service `sd-cpp`, so it outlives an SSH session. The log goes to `out/sd-server.log`. |
+| `serve.sh` | sd-server's command line: port 1234, the models in `models/`, starting on Kroma (or klein, or no model, by what's there), the key in `api-key.txt`, and the idle model unloaded after 30 minutes, or `SD_IDLE_UNLOAD` seconds from `sd-cpp.env` beside it (this machine's own settings; the setup never touches that file). |
+| `start-sd-cpp.sh` | Starts `serve.sh` as the systemd user service `sd-cpp`, so it outlives an SSH session, restarting it if it crashes. `--at-boot` also starts it at every boot (for an always-on server, such as hearth's backup), `--not-at-boot` stops that. The log goes to `out/sd-server.log`. |
 | `stop-sd-cpp.sh` | Stops the service and any sd-server of yours on port 1234. |
 | `logs-sd-cpp.sh` | Shows the log and follows it (`--tail 200`, `--no-follow`, `--previous`). |
-| `status-sd-cpp.sh` | Running or not, uptime, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
+| `status-sd-cpp.sh` | Running or not, whether it starts at boot, uptime, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
 
 The scripts find everything relative to their own folder, but there's one service name and one port per user.
 
@@ -64,11 +64,14 @@ drawn, which is why hearth keeps Kroma to admins.
 
 ## Notes
 
-- **An integrated GPU is slow, and shares memory.** On the mini PC's Radeon 780M (Vulkan), Kroma took ~22 s a step,
-  about 3 minutes a 1024x768 picture, against ~30 s on an 8 GB RTX 4060 laptop. Its "VRAM" is system RAM (GTT), so a
+- **An integrated GPU is slower, and shares memory.** On the mini PC's Radeon 780M (Vulkan, `master-1154`), a
+  1024x768 picture took 49 s with klein (4 steps of ~7 s) and 189 s with Kroma (8 of ~20 s), model loading included,
+  against ~30 s for Kroma on an 8 GB RTX 4060 laptop. Its "VRAM" is system RAM (GTT), so a
   loaded model counts against the same memory as everything else, Ollama's models included, until the idle unload.
   The service has `OOMScoreAdjust=500`, so if memory runs out the kernel ends sd-server first.
 - **Don't run `sd-cli` beside the server**: each loads its own copy of the model.
-- **The service needs lingering** to outlive your last session (`loginctl enable-linger`); `start-sd-cpp.sh` says
-  when it's off.
-- **Not measured here:** FLUX.2 klein on an integrated GPU, and the ROCm build.
+- **The service needs lingering** to outlive your last session and to start at boot (`loginctl enable-linger`);
+  `start-sd-cpp.sh` says when it's off.
+- **As hearth's backup** (the parent [README](../README.md), "Setting it up for hearth"): the main server's key in
+  `api-key.txt`, `SD_IDLE_UNLOAD=300` in `sd-cpp.env`, and `start-sd-cpp.sh --at-boot`.
+- **Not measured here:** the ROCm build.

@@ -941,6 +941,12 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     `/dev/dri` and Mesa in an image, and GTT memory isn't counted by cgroup limits; the api reaches it by node IP like
     the gateway. Memory is the risk (Gemma ~17-18.5 GB + Omni ~3 GB + klein ~8.5 / Kroma ~15 GB; after a model switch
     sd-server kept both sets until the idle unload), so the mini PC unloads after 5 minutes idle, not 30.
+    **Measured on the mini PC's 780M** through the backup path (scratch hearth, main server a dead port, 1024x768, seed
+    42, cold): klein 49 s (ready 15 s, 4 steps ~7 s, decode 14 s), Kroma 189 s (ready 29 s, 8 steps ~19.6 s, decode
+    24 s); GPU memory +7.7 GB and +14.5 GB, lowest available 18.1 and 11.3 GB of 60 (Gemma loaded, swap full). sd-server
+    has no one-model-at-a-time setting (its source: only `--weight-residency-ttl` and `--weight-staging-ttl`), so Fast
+    then Hi-Res within the unload would leave ~3-4 GB; the owner chose to grow its swap from 8 GB (full at the time) to 24 GB that day. The card's backup line
+    says about a minute, or three for Hi-Res. The api pod reached the backup by node IP (401 without the key, 200 with).
   - **Not measured:** how reliably the real model calls it when asked, and stays quiet otherwise ("picture this").
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so

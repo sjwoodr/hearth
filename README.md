@@ -412,10 +412,11 @@ sd.cpp versions tested, to go back to if pictures start to differ. Set:
 | `HEARTH_DRAWING_FALLBACK_URL`, `HEARTH_DRAWING_FALLBACK_API_KEY` | A backup `sd-server`, slower, that draws when the first is off or lacks the model (same catalog). Its key defaults to `HEARTH_DRAWING_API_KEY`. Empty: no backup. |
 
 **A backup server.** The owner's main image server is a laptop that's often off; the backup is the mini PC itself,
-on its integrated GPU (Kroma ~3 minutes a picture there against ~30 s on the laptop). Each picture goes to the main
+on its integrated GPU (a 1024x768 picture there took 49 s with klein and 189 s with Kroma, model loading included,
+against ~30 s for Kroma on the laptop). Each picture goes to the main
 server when it answers (checked at most every 30 s) and has the model; otherwise to the backup, and a laptop found
 switched off just as the picture is handed over passes it on too. The card then says the backup is drawing it and
-that it takes minutes, and the caption says where it was drawn. A picture that fails once it's under way isn't
+about how long (a minute, three for Hi-Res), and the caption says where it was drawn. A picture that fails once it's under way isn't
 moved. The backup is asked nothing while the main server is up, and gets 15 minutes for a picture instead of 6. The
 same seed draws nearly the same picture on either (same model and sd.cpp version, CUDA on one, Vulkan on the other).
 
