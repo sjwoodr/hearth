@@ -844,6 +844,11 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     each picture so Draw another still varies; each picture shows its seed. `POST /drawing` refuses a malformed
     seed (400) instead of quietly replacing it; no seed still means a random one. Seed, text, size and model
     together decide the picture (the klein test gave byte-identical output through `sd-cli` and the server).
+  - **Fold or remove a picture** (same night, owner's request): a bar above it, ▾/▸ on the left folds it to one line
+    ("Picture hidden · seed 42"; remembered while the page is open, `folded`), × on the right drops it from the page
+    (its object URL revoked) and leaves "Removed (seed N)" with Draw it again. The page's picture memory (`drawn`) keeps
+    each picture's seed and tier, so a card rebuilt from a record that never heard of the picture (a private chat
+    stores none) still knows it was drawn. Checked in Chromium at phone width, light and dark.
   - **The flow:** `draw_picture` is handled in the reply like `save_notes`. The call shows a card (`drawing` event),
     the model gets `DRAWING_SHOWN` and carries on, and the reply is saved with the offer. Only
     `POST /drawing` (the card's Draw) reaches the image server. It records `drawn`, the description actually used

@@ -10,7 +10,11 @@ import { api, ApiError, type DrawProgress } from './api.ts';
 
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
 // A private chat's replies have their own (negative) ids here, so they're kept the same way, until a reload.
-const drawn = new Map<number, { url: string; type: string }>();
+// With its seed and tier, so a card rebuilt from a record that never heard of the picture (a private chat stores none)
+// still knows it was drawn, and with what.
+const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier }>();
+// Pictures folded away on this page (the ▸ on their bar), by reply, so a folded one stays folded when you come back.
+const folded = new Set<number>();
 
 /** The picture as a URL the page can show and download: sd-server sends PNG (JPEG understood too). */
 function pictureUrl(base64: string): { url: string; type: string } {
@@ -110,14 +114,17 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
   const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
   const [prompt, setPrompt] = useState(drawing.prompt);
   const [shape, setShape] = useState<Shape>(drawing.shape);
-  const [state, setState] = useState(drawing.state);
-  const [seed, setSeed] = useState(drawing.seed);
+  const [state, setState] = useState(kept ? 'drawn' : drawing.state);
+  const [seed, setSeed] = useState(drawing.seed ?? kept?.seed);
   // The next picture's seed, in its box; re-rolled after each picture, so Draw another draws something new.
   const [nextSeed, setNextSeed] = useState(() => String(randomSeed()));
   const [tier, setTier] = useState<Tier | undefined>(() => tierFor(drawTiers, drawing.tier));
   // What drew the last picture: Draw it again uses it, as a seed only repeats a picture on the same model.
-  const [drawnTier, setDrawnTier] = useState<Tier | undefined>(drawing.tier);
+  const [drawnTier, setDrawnTier] = useState<Tier | undefined>(drawing.tier ?? kept?.tier);
   const [picture, setPicture] = useState(kept ?? null);
+  const [hidden, setHidden] = useState(() => pictureKey !== undefined && folded.has(pictureKey));
+  // Removed with the × on its bar: gone from the page, and the card says so (the same seed draws it again).
+  const [removed, setRemoved] = useState(false);
   const [editing, setEditing] = useState(false);
   const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController } | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -155,9 +162,11 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           if (pictureKey !== undefined) {
             const old = drawn.get(pictureKey);
             if (old) URL.revokeObjectURL(old.url);
-            drawn.set(pictureKey, made);
+            drawn.set(pictureKey, { ...made, seed: event.seed, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
           }
           setPicture(made);
+          setRemoved(false);
+          fold(false);
           setSeed(event.seed);
           setNextSeed(String(randomSeed()));
           setDrawnTier(event.tier ?? use);
@@ -180,6 +189,23 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     } catch {
       // storage blocked: picked for this card only
     }
+  }
+
+  function fold(hide: boolean) {
+    setHidden(hide);
+    if (pictureKey !== undefined) hide ? folded.add(pictureKey) : folded.delete(pictureKey);
+  }
+
+  /** The ×: the picture goes from the page (it was never stored), leaving the card's Draw it again. */
+  function remove() {
+    if (picture) URL.revokeObjectURL(picture.url);
+    if (pictureKey !== undefined) {
+      drawn.delete(pictureKey);
+      folded.delete(pictureKey);
+    }
+    setPicture(null);
+    setHidden(false);
+    setRemoved(true);
   }
 
   async function decline() {
@@ -210,9 +236,25 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
 
   if (picture) {
     return (
-      <figure className="drawing">
-        <img src={picture.url} alt={prompt} width={width} height={height} />
-        <figcaption>
+      <figure className={`drawing${hidden ? ' folded' : ''}`}>
+        <div className="drawing-bar">
+          <button
+            type="button"
+            className="link drawing-fold"
+            aria-expanded={!hidden}
+            aria-label={hidden ? 'Show the picture' : 'Hide the picture'}
+            title={hidden ? 'Show the picture' : 'Hide the picture'}
+            onClick={() => fold(!hidden)}
+          >
+            {hidden ? '▸' : '▾'}
+          </button>
+          {hidden && <span className="small muted">Picture hidden{seed !== undefined ? ` · seed ${seed}` : ''}</span>}
+          <button type="button" className="link drawing-remove" aria-label="Remove the picture" title="Remove the picture (its seed draws it again)" onClick={remove}>
+            ×
+          </button>
+        </div>
+        {!hidden && <img src={picture.url} alt={prompt} width={width} height={height} />}
+        {!hidden && <figcaption>
           <a className="button" href={picture.url} download={fileName(picture.type)}>
             Download
           </a>
@@ -225,7 +267,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
             {seed !== undefined && <>Seed {seed}. </>}Not kept anywhere: download it to keep it.
           </span>
           {canDraw && !working && <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />}
-        </figcaption>
+        </figcaption>}
         {status}
         {problem}
       </figure>
@@ -236,7 +278,9 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     return (
       <div className="drawing-card" role="group" aria-label="Picture">
         <p className="drawing-head">
-          Drawn earlier{seed !== undefined ? ` (seed ${seed})` : ''}. Pictures aren't kept, so it's gone now.
+          {removed
+            ? `Removed${seed !== undefined ? ` (seed ${seed})` : ''}. Draw it again to bring it back.`
+            : `Drawn earlier${seed !== undefined ? ` (seed ${seed})` : ''}. Pictures aren't kept, so it's gone now.`}
         </p>
         <p className="drawing-prompt">{prompt}</p>
         {canDraw && !working && (
