@@ -768,8 +768,9 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   image redistributes the weights (CC BY 4.0) and the voice embeddings (most from VCTK, CC BY 4.0): they're
   in `deploy/pocket-tts/NOTICE` (copied to `/opt/NOTICE`, last in the Dockerfile so the slow layers keep
   their cache), the README's "Pocket TTS credits", and a line under the voice lists in Settings; the code's
-  MIT text ships in the package. Cosette (Expresso) and Jean (EARS) are **CC BY-NC: non-commercial only**.
-  Keep the NOTICE in step with the catalog in `pocket-tts.ts` and `prefetch.py`. The owner's instance
+  MIT text ships in the package. **Only CC BY 4.0 and CC0 voices**: the catalog's Cosette (Expresso) and Jean
+  (EARS) are CC BY-NC, so they're left out of the list and the image (owner's call, same night: "i dont want it
+  to ever taint the codebase"; `NON_COMMERCIAL_VOICES`, and a test keeps them out). Keep the NOTICE in step with the catalog in `pocket-tts.ts` and `prefetch.py`. The owner's instance
   defaults to Eve and Fantine (`HEARTH_SPEECH_VOICE_ENGLISH=pocket:eve`, `_FRENCH=pocket:fantine`, set in
   the GitOps values; the code's defaults stay LFM3-Omni's, which every install has). **Speed** (`shared/stretch.ts`): WSOLA in
   the page, on the stream (30 ms Hann frames at 50% overlap, ±8 ms alignment search), because

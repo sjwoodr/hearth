@@ -22,7 +22,7 @@ ENV HF_HUB_OFFLINE=1
 # Who made what's inside, and under which licence (the weights and voices need credit: CC BY 4.0). Last,
 # so the slow layers above keep their cache.
 COPY deploy/pocket-tts/NOTICE /opt/NOTICE
-LABEL org.opencontainers.image.description="Kyutai's Pocket TTS for hearth's reading aloud. Credits and licences: /opt/NOTICE (MIT code; CC BY 4.0 weights; voices CC BY 4.0, CC BY-NC 4.0 and CC0)"
+LABEL org.opencontainers.image.description="Kyutai's Pocket TTS for hearth's reading aloud. Credits and licences: /opt/NOTICE (MIT code; CC BY 4.0 weights; voices CC BY 4.0 and CC0)"
 
 USER 1000
 EXPOSE 8000

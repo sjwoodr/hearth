@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { pocketTts, pocketVoices } from './pocket-tts.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { NON_COMMERCIAL_VOICES, pocketTts, pocketVoices } from './pocket-tts.ts';
 
 type Sent = { url: string; text: string; voice: string };
 
@@ -29,6 +31,19 @@ const drain = async (stream: ReadableStream<Uint8Array>) => {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('Pocket TTS', () => {
+  it('offers no voice from a non-commercial recording, and the image never fetches one', () => {
+    for (const language of ['english', 'french'] as const) {
+      for (const voice of NON_COMMERCIAL_VOICES) expect(pocketVoices(language)).not.toContain(`pocket:${voice}`);
+    }
+    const prefetch = fs.readFileSync(path.join(import.meta.dirname, '../deploy/pocket-tts/prefetch.py'), 'utf8');
+    const fetched = [...prefetch.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+    for (const voice of NON_COMMERCIAL_VOICES) expect(fetched).not.toContain(voice);
+    // What the image fetches is what hearth offers.
+    expect(new Set(fetched.filter((v) => !['english', 'french'].includes(v!)))).toEqual(
+      new Set(pocketVoices('french').map((v) => v.slice('pocket:'.length))),
+    );
+  });
+
   it('is off without a server', () => {
     expect(pocketTts({})).toBeUndefined();
     expect(pocketTts({ english: '' })).toBeUndefined();

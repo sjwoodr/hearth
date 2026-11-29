@@ -5,9 +5,11 @@ through each model; loading it once downloads it."""
 
 from pocket_tts import TTSModel
 
+# Only CC BY 4.0 and CC0 voices (see NOTICE): the catalog's Cosette and Jean (CC BY-NC recordings) are never
+# fetched, so they aren't in the image. alba and estelle are also the servers' own defaults, loaded at start.
 VOICES = [
-    "eve", "jane", "fantine", "mary", "anna", "vera", "alba", "azelma", "eponine", "cosette", "caro_davy",
-    "marius", "javert", "jean", "charles", "paul", "george", "michael", "bill_boerst", "peter_yearsley",
+    "eve", "jane", "fantine", "mary", "anna", "vera", "alba", "azelma", "eponine", "caro_davy",
+    "marius", "javert", "charles", "paul", "george", "michael", "bill_boerst", "peter_yearsley",
     "stuart_bell", "estelle",
 ]
 

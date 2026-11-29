@@ -12,9 +12,12 @@ export const POCKET_PREFIX = 'pocket:';
 
 // Its built-in catalog (pocket_tts/utils/utils.py). Any voice speaks with whichever language's model reads
 // the text; Estelle is French's own, and the catalog's English voices speak French at a similar pace.
+// Only voices whose recordings are CC BY 4.0 or CC0 (deploy/pocket-tts/NOTICE): Cosette (Expresso) and Jean
+// (EARS) are left out, as their recordings are CC BY-NC (owner's call: nothing non-commercial in hearth).
+export const NON_COMMERCIAL_VOICES = ['cosette', 'jean'];
 const CATALOG_ENGLISH = [
-  'eve', 'jane', 'fantine', 'mary', 'anna', 'vera', 'alba', 'azelma', 'eponine', 'cosette', 'caro_davy',
-  'marius', 'javert', 'jean', 'charles', 'paul', 'george', 'michael', 'bill_boerst', 'peter_yearsley', 'stuart_bell',
+  'eve', 'jane', 'fantine', 'mary', 'anna', 'vera', 'alba', 'azelma', 'eponine', 'caro_davy',
+  'marius', 'javert', 'charles', 'paul', 'george', 'michael', 'bill_boerst', 'peter_yearsley', 'stuart_bell',
 ];
 const CATALOG: Record<SpeechLanguage, string[]> = { english: CATALOG_ENGLISH, french: ['estelle', ...CATALOG_ENGLISH] };
 

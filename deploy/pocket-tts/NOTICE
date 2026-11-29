@@ -14,15 +14,12 @@ Pocket TTS (the model weights)
   passing generated speech off as real recordings, nothing unlawful or harmful (see the model card).
 
 The built-in voices (embeddings Kyutai made from these recordings, one copy per language model).
-Licences as listed at https://huggingface.co/kyutai/tts-voices:
+Licences as listed at https://huggingface.co/kyutai/tts-voices. Only CC BY 4.0 and CC0 voices are included:
+the catalog's cosette (Expresso) and jean (EARS), whose recordings are CC BY-NC, are left out.
   eve, jane, fantine, mary, anna, vera, azelma, eponine, charles, paul, george, michael:
     the CSTR VCTK Corpus, Centre for Speech Technology Research, University of Edinburgh. CC BY 4.0.
     https://datashare.ed.ac.uk/handle/10283/3443
   alba: voice-acted by Alba MacKenna. CC BY 4.0.
-  cosette: the Expresso dataset (https://speechbot.github.io/expresso/). CC BY-NC 4.0:
-    non-commercial use only.
-  jean: the EARS dataset (https://sp-uhh.github.io/ears_dataset/). CC BY-NC 4.0:
-    non-commercial use only.
   marius, javert: the Unmute Voice Donation Project (https://unmute.sh/voice-donation). CC0.
   bill_boerst, caro_davy, peter_yearsley, stuart_bell: Voice-Zero, from LibriVox
     (https://github.com/OwenTyme/voice-zero). CC0.
