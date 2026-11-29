@@ -13,7 +13,8 @@
 #    install gets Vulkan (any GPU vendor); a re-run keeps the installed backend unless -Backend says otherwise.
 #    Downloads are checked against GitHub's SHA-256, and the old bin is kept as bin.prev. A running sd-server or
 #    sd-cli holds bin's files, so the script stops and asks for that first (stop-sd-cpp.ps1).
-# 3. serve.cmd and the *-sd-cpp.ps1 scripts from this folder, when they differ (the old copy is kept, dated).
+# 3. serve.cmd, the *-sd-cpp.ps1 scripts and run-klein-cli.ps1/run-kroma-cli.ps1 from this folder, when they
+#    differ (the old copy is kept, dated).
 # 4. api-key.txt: a new random key when there's none. It's never printed: copy it into hearth's settings.
 # 5. A firewall rule, sd-server: TCP 1234 in, on Private networks (an admin shell only).
 # 6. With -Models, the model files from Hugging Face, each checked against its SHA-256 once downloaded. A file
@@ -198,7 +199,7 @@ if (Same-Path $PSScriptRoot $Root) {
   Say "  running from $Root itself: nothing to copy"
 } else {
   $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-  foreach ($s in 'serve.cmd', 'start-sd-cpp.ps1', 'stop-sd-cpp.ps1', 'logs-sd-cpp.ps1', 'status-sd-cpp.ps1') {
+  foreach ($s in 'serve.cmd', 'start-sd-cpp.ps1', 'stop-sd-cpp.ps1', 'logs-sd-cpp.ps1', 'status-sd-cpp.ps1', 'run-klein-cli.ps1', 'run-kroma-cli.ps1') {
     $src = Join-Path $PSScriptRoot $s
     $dst = Join-Path $Root $s
     if (-not (Test-Path $src)) { throw "$src is missing: run this from the sd.cpp\win folder of a hearth checkout" }
@@ -284,6 +285,7 @@ if (@($catalog['kroma'] | Where-Object { -not (Test-Path (Join-Path $modelDir $_
   Write-Warning "serve.cmd starts sd-server on Kroma, and Kroma's files aren't all here: get them with -Models kroma, or change the start model in serve.cmd."
 }
 Say "  start the server:  $Root\start-sd-cpp.ps1   (then status-sd-cpp.ps1, logs-sd-cpp.ps1, stop-sd-cpp.ps1)"
+Say "  draw a test picture: $Root\run-klein-cli.ps1 or run-kroma-cli.ps1   (into $Root\out)"
 Say "  hearth's settings: HEARTH_DRAWING_URL=http://<this machine>:1234, and the key in $keyFile"
 if ($problems) { foreach ($p in $problems) { Write-Warning $p }; exit 2 }
 exit 0

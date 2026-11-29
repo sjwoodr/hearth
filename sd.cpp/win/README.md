@@ -12,6 +12,7 @@ it, in `C:\sd`.
 | `stop-sd-cpp.ps1` | Stops the task and any sd-server on port 1234. |
 | `logs-sd-cpp.ps1` | Shows the log and follows it (`-Tail 200`, `-NoFollow`, `-Previous`). |
 | `status-sd-cpp.ps1` | Running or not, uptime, priority, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
+| `run-klein-cli.ps1`, `run-kroma-cli.ps1` | Draw one picture on the running server with FLUX.2 klein or Kroma, over the same API as hearth, into `out\` (below). |
 
 The scripts find everything relative to their own folder, so a root other than `C:\sd` works too
 (`-Root`), but there's one task name and one port per machine.
@@ -58,6 +59,35 @@ hearth names a model by its recipe and its files' ids under `models\` (e.g.
 there. Krea 2's licence allows commercial use under a revenue cap and asks whoever deploys it to filter or
 review what's drawn, which is why hearth keeps Kroma to admins.
 
+## Drawing a picture from the command line
+
+`run-klein-cli.ps1` and `run-kroma-cli.ps1` draw one picture on the running server (`start-sd-cpp.ps1`), the way
+hearth does: the request names the model's recipe and files, so the server loads that model for it, and the job
+is polled until the picture is done, with each stage and its time. With no options they draw a test prompt at
+seed 42, 1024x768.
+
+```powershell
+C:\sd\run-klein-cli.ps1
+C:\sd\run-kroma-cli.ps1 -Prompt "a lighthouse at dusk, oil painting" -Seed 7 -Shape portrait -Open
+C:\sd\run-klein-cli.ps1 -Seed -1                     # a random seed, printed and in the file name
+C:\sd\run-kroma-cli.ps1 -Server http://<machine>:1234 -KeyFile <its api-key.txt>   # another machine's server
+```
+
+| Option | |
+|---|---|
+| `-Prompt` | What to draw. |
+| `-Seed` | 42 by default; below 0 picks one at random. The same prompt, seed, shape and model draw the same picture again. |
+| `-Shape landscape\|square\|portrait` | 1024x768 (the default), 1024x1024 or 768x1024, hearth's three shapes. |
+| `-Steps` | Overrides the recipe's steps (klein 4, Kroma 8). |
+| `-Out` | Where to save the PNG. By default `out\<model>-<date>-<time>-seed<N>.png` beside the script. |
+| `-Server`, `-KeyFile` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. |
+| `-Open` | Opens the picture when it's done. |
+
+Ctrl-C cancels the job on the server. A refused key, a model the server doesn't have, or no server at the address
+ends the script with a message and exit code 1. The two scripts are the same apart from the model block at the top,
+so each works on its own. Tested in Windows PowerShell 5.1 against the Linux backup's sd-server (a Radeon 780M):
+48 s with klein and 193 s with Kroma for a 1024x768 picture, both cold, and Ctrl-C stopped the job on the server.
+
 ## Notes (measured on an 8 GB RTX 4060 laptop with 32 GB of RAM)
 
 - **Kroma:** a picture takes ~30 s once the model is loaded, and the first after a start or an idle unload
@@ -68,5 +98,6 @@ review what's drawn, which is why hearth keeps Kroma to admins.
 - **Don't run `sd-cli` beside the server.** The server keeps a used model in RAM until the idle unload (~8-11 GB
   for Kroma), and `sd-cli` loads its own copy (~15 GB for Kroma), so together they can run a 32 GB machine
   short. `stop-sd-cpp.ps1` first.
-- **Windows PowerShell 5.1's `Invoke-RestMethod` hung on `POST /sdcpp/v1/img_gen`.** `curl.exe` is fine.
+- **Windows PowerShell 5.1's `Invoke-RestMethod` hung on `POST /sdcpp/v1/img_gen` in an early test.** With the
+  JSON sent as UTF-8 bytes, as the run scripts do, it works; `curl.exe` is fine too.
 - **Not measured:** the Vulkan build against CUDA on an NVIDIA card. The laptop runs `cuda12`.
