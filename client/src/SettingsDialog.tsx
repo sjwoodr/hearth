@@ -1,7 +1,9 @@
 // Settings (the gear in the title bar): what each user sets for themselves, how replies are read aloud
 // (a voice per language, from either speech engine, and the speed), and, for admins, debug switches and
 // the controls that act for everyone (pause every model call, switch the model). Release notes, on the
-// title's line, swap the dialog over to what changed in each version, and back.
+// title's line, swap the dialog over to what changed in each version, and back. The × at the end of that line
+// closes it, and the line stays at the top as the dialog scrolls: on a phone the dialog fills the screen, so the
+// backdrop is a sliver to tap and Close is at the bottom of a long page.
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { voiceLabel, type SpeechLanguage } from '../../shared/speech.ts';
 import { SPEECH_RATE_MARKS, SPEECH_RATE_MAX, SPEECH_RATE_MIN, SPEECH_RATE_STEP, speechRateLabel } from '../../shared/stretch.ts';
@@ -66,6 +68,9 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onClo
         </h2>
         <button type="button" className="link" onClick={() => showNotes(!notes)}>
           {notes ? '‹ Settings' : 'Release notes'}
+        </button>
+        <button type="button" className="icon dialog-close" aria-label="Close" title="Close" onClick={() => dialog.current?.close()}>
+          ×
         </button>
       </div>
       {notes && <ReleaseNotes />}

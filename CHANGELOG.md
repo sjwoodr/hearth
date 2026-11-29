@@ -21,6 +21,11 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.12.2] - 2026-11-29
+
+- **A × to close Settings.** On a phone the Settings dialog filled the screen, leaving only its edge to tap. Settings
+  and the release notes now have a × at the top right, and their title line stays in view as you scroll.
+
 ## [0.12.1] - 2026-11-29
 
 - **The comment on a picture says what's really in it.** It went by what the picture was meant to show, so it could

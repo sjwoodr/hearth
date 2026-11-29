@@ -524,10 +524,17 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .settings-dialog h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
 .settings-dialog p { font-size: 0.9rem; }
 /* The title's line: Settings (or Release notes) on the left, the link that swaps between them on the right. */
-.dialog-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; margin: 0 0 0.5rem; }
-.settings-dialog .dialog-head h2 { margin: 0; }
+/* It stays at the top as the dialog scrolls, edge to edge over the dialog's padding (a sticky element stops inside
+   its scroller's padding, so -1rem takes it up over the top band), so the × is always in reach. */
+.dialog-head {
+  position: sticky; top: -1rem; z-index: 1; display: flex; align-items: center; gap: 0.75rem;
+  margin: -1rem -1.25rem 0.5rem; padding: 1rem 1.25rem 0.5rem; background: var(--surface);
+}
+.settings-dialog .dialog-head h2 { margin: 0; margin-right: auto; }
 .dialog-head h2:focus { outline: none; }
 .dialog-head button.link { padding: 0.2rem 0; color: var(--accent); white-space: nowrap; }
+/* A thumb-sized target (~40 px) around a plain ×. */
+.dialog-head button.dialog-close { display: inline-flex; align-items: center; justify-content: center; min-width: 2.5rem; min-height: 2.5rem; padding: 0; font-size: 1.5rem; line-height: 1; margin: -0.5rem -0.6rem -0.5rem 0; }
 /* Release notes: a section per release, newest first (CHANGELOG.md); the page's own marked. */
 .release { border-top: 1px solid var(--border); padding: 0.6rem 0 0.2rem; }
 .release h3 { margin: 0 0 0.25rem; font-size: 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
