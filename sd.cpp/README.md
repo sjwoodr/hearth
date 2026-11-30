@@ -16,14 +16,13 @@ placeholders.
 **1. The main server (Windows, NVIDIA).** In an admin PowerShell, in a copy of [`win/`](win/README.md):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12,vulkan -Release master-1154-3d0df00 -Models kroma,klein
+powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12 -Release master-1154-3d0df00 -Models kroma,klein
 powercfg /change standby-timeout-ac 0      # don't sleep while plugged in (the lid stays open)
 powercfg /change hibernate-timeout-ac 0
 C:\sd\start-sd-cpp.ps1                     # when you want pictures; .\stop-sd-cpp.ps1, .\status-sd-cpp.ps1
 ```
 
-`start-sd-cpp.ps1` runs the CUDA build; the Vulkan one beside it is only for comparing (`-Backend vulkan`; about
-twice as slow with Kroma on the 4060, see [`win/`](win/README.md)). The setup makes `C:\sd\api-key.txt` and the firewall rule (TCP 1234, Private networks). Give the laptop a fixed
+Vulkan works on this card too, but draws Kroma about half as fast; see [`win/`](win/README.md). The setup makes `C:\sd\api-key.txt` and the firewall rule (TCP 1234, Private networks). Give the laptop a fixed
 address: a DHCP reservation for its **wired** MAC, and keep the cable in (on Wi-Fi it gets another address, and
 hearth sees it as off).
 
