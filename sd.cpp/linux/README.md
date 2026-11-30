@@ -15,7 +15,6 @@ in a folder of your choice (`~/src/other/sd.cpp` unless you say otherwise). The 
 | `status-sd-cpp.sh` | Running or not, whether it starts at boot, uptime, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
 | `run-klein-cli.sh`, `run-kroma-cli.sh`, `run-flux3-cli.sh` | Draw one picture on a running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out/` (below); klein's and FLUX.3's also change pictures you give them (`--in`). |
 | `run-kroma-edit-cli.sh` | Changes a picture with Kroma and a non-commercial edit LoRA, for trying edits by hand (below); hearth doesn't use it. |
-| `run-chroma-cli.sh` | Draws one picture with Chroma1-HD (lodestones' Apache 2.0 fine-tune of FLUX.1 schnell, not safety-aligned), over sd-server's `chroma` recipe; `--negative` and `--cfg` as it isn't distilled. Its first lines say which files it needs (the setup doesn't fetch them). On the GPU laptop it's slow, ~7.5 s a step: the Q6_K doesn't fit in 8 GB beside its working memory, and CFG runs each step twice (20 steps 205 s with the model loading, 40 steps 307 s). hearth doesn't use it. |
 
 The scripts find everything relative to their own folder, but there's one service name and one port per user.
 
