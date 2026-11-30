@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Draws a picture with FLUX.2 klein 4B on the running sd-server (start-sd-cpp.sh), over its job API the way hearth
-# does: the request names klein's recipe and files, then the job is polled until the picture is done.
+# Draws or changes a picture with FLUX.2 klein 4B on the running sd-server (start-sd-cpp.sh), over its job API the way
+# hearth does: the request names klein's recipe and files, then the job is polled until the picture is done.
 #   ./run-klein-cli.sh                                    the prompt below, seed 42, 1024x768
 #   ./run-klein-cli.sh --prompt "..." --seed 7 --shape portrait --open
+#   ./run-klein-cli.sh --in photo.jpg --prompt "Make it a snowy winter evening. Keep everything else the same."
 #   ./run-klein-cli.sh --seed -1                          a random seed (printed, and in the file name)
 #   ./run-klein-cli.sh --server http://<machine>:1234     another machine's sd-server (its key: --key-file <file>)
 #   ./run-klein-cli.sh --steps 2 --out ~/picture.png      fewer steps than the recipe's (klein: 4); where to save it
-# --shape is landscape (1024x768), square (1024x1024) or portrait (768x1024). The picture goes to
+# --in takes up to 10 pictures (anything ImageMagick reads: PNG, JPEG, ...; hearth sends one). Each is turned upright
+# by its orientation tag, shrunk to about one megapixel (each side a multiple of 16) and sent as PNG with its metadata
+# stripped, so a photo's GPS never leaves this machine. The picture comes out the shape of the first one, unless
+# --shape says landscape (1024x768), square (1024x1024) or portrait (768x1024). It goes to
 # out/klein-<date>-<time>-seed<N>.png next to this script unless --out says otherwise, and the key comes from
-# api-key.txt next to it. The same prompt, seed, shape and model draw the same picture again. Ctrl-C cancels the
-# job on the server. The server switches to klein for it (a load the first time), and keeps it until the idle
-# unload. run-kroma-cli.sh is the same script with Kroma's recipe and files. Needs curl and jq.
+# api-key.txt next to it. The same prompt, pictures, seed, shape and model draw the same picture again. Ctrl-C cancels
+# the job on the server. The server switches to klein for it (a load the first time), and keeps it until the idle
+# unload. run-flux3-cli.sh is the same for FLUX.3; run-kroma-cli.sh the same without --in, for Kroma (which can't
+# change one). Needs curl and jq, and ImageMagick for --in.
 set -euo pipefail
 
 # The model: sd-server's recipe and the files' ids under models/ (setup-sd-cpp.sh --models klein).
@@ -21,7 +26,6 @@ files='{"diffusion_model": "diffusion_models/flux-2-klein-4b-Q8_0.gguf",
         "llm": "text_encoders/Qwen3-4B-Q8_0.gguf",
         "vae": "vae/flux2-vae.safetensors"}'
 
-# ---- the rest is the same in run-klein-cli.sh and run-kroma-cli.sh ----
 say() { printf '%s\n' "$*"; }
 die() { printf '%s: %s\n' "$name" "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
@@ -29,13 +33,14 @@ usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 prompt='Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.'
 seed=42 shape=landscape steps=0 out='' server=http://127.0.0.1:1234 key_file=$here/api-key.txt open=0
+ins=() prompted=0 shaped=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --prompt|--seed|--shape|--steps|--out|--server|--key-file)
+    --prompt|--seed|--shape|--steps|--out|--server|--key-file|--in)
       [ $# -ge 2 ] || die "$1 needs a value"
       case $1 in
-        --prompt) prompt=$2 ;; --seed) seed=$2 ;; --shape) shape=$2 ;; --steps) steps=$2 ;;
-        --out) out=$2 ;; --server) server=$2 ;; --key-file) key_file=$2 ;;
+        --prompt) prompt=$2 prompted=1 ;; --seed) seed=$2 ;; --shape) shape=$2 shaped=1 ;; --steps) steps=$2 ;;
+        --out) out=$2 ;; --server) server=$2 ;; --key-file) key_file=$2 ;; --in) ins+=("$2") ;;
       esac
       shift 2 ;;
     --open) open=1; shift ;;
@@ -54,6 +59,16 @@ esac
 if [[ $seed == -* ]]; then seed=$(( $(od -An -N4 -tu4 /dev/urandom) & 0x7FFFFFFF )); else seed=$((10#$seed)); fi
 steps=$((10#$steps))
 for tool in curl jq; do command -v "$tool" >/dev/null || die "needs $tool (sudo apt install $tool)"; done
+[ ${#ins[@]} -le 10 ] || die "at most 10 pictures, not ${#ins[@]}"
+[ ${#ins[@]} -eq 0 ] || [ $prompted -eq 1 ] || die 'say what to change with --prompt'
+im=()
+if [ ${#ins[@]} -gt 0 ]; then
+  if command -v magick >/dev/null; then im=(magick)
+  elif command -v convert >/dev/null; then im=(convert)
+  else die 'needs ImageMagick for --in (sudo apt install imagemagick)'
+  fi
+  for f in "${ins[@]}"; do [ -r "$f" ] || die "no picture at $f"; done
+fi
 server=${server%/}
 # sd-server answers only requests addressed to localhost or an IP address (its guard against DNS rebinding; its
 # --cors-origins can allow a name), so a machine's name is looked up here and the request goes to its address.
@@ -122,6 +137,7 @@ progress='(.progress // {}) as $p
         (if (.queue_position // 0) > 0 then "waiting behind \(.queue_position) picture(s)" else "waiting" end)
       elif ($p.stage | IN("waiting", "preparing", "conditioning")) then "getting ready"
       elif $p.stage == "loading" then "loading the model"
+      elif $p.stage == "vae_encode" then "reading the picture"
       elif $p.stage == "sampling" then
         (if $p.unit == "steps" and ($p.total // 0) > 0 then "step \($p.completed) of \($p.total)" else "getting ready" end)
       elif ($p.stage | IN("vae_decode", "encoding")) then "finishing"
@@ -129,15 +145,34 @@ progress='(.progress // {}) as $p
   | @tsv'
 at() { local ms=$(( $(date +%s%3N) - start )); printf '  %4d.%d s  %s\n' $((ms / 1000)) $((ms % 1000 / 100)) "$1"; }
 
+# The pictures to change: upright, about one megapixel at their own shape (a multiple of 16 a side, never larger), PNG
+# without metadata. The first one's size is the picture's, unless --shape said otherwise.
+changing=()
+for i in "${!ins[@]}"; do
+  f=${ins[$i]}
+  read -r w h < <("${im[@]}" "${f}[0]" -auto-orient -format '%w %h\n' info: 2>/dev/null) || die "$f isn't a picture ImageMagick can read"
+  read -r fw fh < <(awk -v w="$w" -v h="$h" 'BEGIN { s = sqrt(1048576 / (w * h)); if (s > 1) s = 1
+    fw = int(w * s / 16) * 16; fh = int(h * s / 16) * 16; print (fw < 256 ? 256 : fw), (fh < 256 ? 256 : fh) }')
+  "${im[@]}" "${f}[0]" -auto-orient -strip -resize "${fw}x${fh}!" "png:$tmp/in$i.png" || die "couldn't read $f"
+  base64 -w0 "$tmp/in$i.png" >"$tmp/in$i.b64"
+  sent=''
+  [ "${w}x$h" = "${fw}x$fh" ] || sent=", sent as ${fw}x$fh"
+  changing+=("  changing $(basename -- "$f") (${w}x$h$sent)")
+  if [ "$i" -eq 0 ] && [ $shaped -eq 0 ]; then width=$fw height=$fh; fi
+done
+for i in "${!ins[@]}"; do jq -R -s . "$tmp/in$i.b64"; done | jq -s . >"$tmp/refs.json"
+
 jq -n --arg prompt "$prompt" --argjson width "$width" --argjson height "$height" --argjson seed "$seed" \
-  --argjson steps "$steps" --arg recipe "$recipe" --argjson models "$files" '
+  --argjson steps "$steps" --arg recipe "$recipe" --argjson models "$files" --slurpfile refs "$tmp/refs.json" '
   {prompt: $prompt, negative_prompt: "", width: $width, height: $height, seed: $seed, batch_count: 1,
    output_format: "png", model: {recipe: $recipe, models: $models}}
-  + (if $steps > 0 then {sample_params: {sample_steps: $steps}} else {} end)' >"$tmp/request"
+  + (if $steps > 0 then {sample_params: {sample_steps: $steps}} else {} end)
+  + (if ($refs[0] | length) > 0 then {ref_images: $refs[0]} else {} end)' >"$tmp/request"
 
 with_steps=''
 [ "$steps" -eq 0 ] || with_steps=", $steps steps"
 say "$label on $server$via, ${width}x$height, seed $seed$with_steps"
+for line in "${changing[@]}"; do say "$line"; done
 say "  $prompt"
 start=$(date +%s%3N)
 # The recipe and every file first, as hearth checks them: sd-server master-1154 refuses a request naming a file it

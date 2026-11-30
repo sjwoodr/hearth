@@ -7,7 +7,8 @@
 # The picture goes to out\kroma-<date>-<time>-seed<N>.png next to this script, unless -Out says otherwise. The same
 # prompt, seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
 # The server switches to Kroma for it (a load the first time), and keeps it until the idle unload.
-# run-klein-cli.ps1 is the same script with FLUX.2 klein's recipe and files.
+# run-klein-cli.ps1 is the same script with FLUX.2 klein's recipe and files, plus -In: Kroma alone can't change a
+# picture (run-kroma-edit-cli.ps1 can, with a LoRA).
 param(
   [string]$Prompt = 'Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.',
   [long]$Seed = 42,                    # below 0: a random one
@@ -31,7 +32,6 @@ $model = @{
   }
 }
 
-# ---- the rest is the same in run-klein-cli.ps1 and run-kroma-cli.ps1 ----
 $ErrorActionPreference = 'Stop'
 $Server = $Server.TrimEnd('/')
 $size = @{ landscape = 1024, 768; square = 1024, 1024; portrait = 768, 1024 }[$Shape]

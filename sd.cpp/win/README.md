@@ -12,7 +12,7 @@ it, in `C:\sd`.
 | `stop-sd-cpp.ps1` | Stops the task and any sd-server on port 1234. |
 | `logs-sd-cpp.ps1` | Shows the log and follows it (`-Tail 200`, `-NoFollow`, `-Previous`). |
 | `status-sd-cpp.ps1` | Running or not, which build, uptime, priority, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
-| `run-klein-cli.ps1`, `run-kroma-cli.ps1`, `run-flux3-cli.ps1` | Draw one picture on the running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out\` (below); FLUX.3's also changes pictures you give it (`-In`). |
+| `run-klein-cli.ps1`, `run-kroma-cli.ps1`, `run-flux3-cli.ps1` | Draw one picture on the running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out\` (below); klein's and FLUX.3's also change pictures you give them (`-In`). |
 | `run-kroma-edit-cli.ps1` | Changes a picture with Kroma and a non-commercial edit LoRA, for trying edits by hand (below); hearth doesn't use it. |
 
 The scripts find everything relative to their own folder, so a root other than `C:\sd` works too
@@ -92,7 +92,8 @@ C:\sd\run-klein-cli.ps1
 C:\sd\run-kroma-cli.ps1 -Prompt "a lighthouse at dusk, oil painting" -Seed 7 -Shape portrait -Open
 C:\sd\run-klein-cli.ps1 -Seed -1                     # a random seed, printed and in the file name
 C:\sd\run-kroma-cli.ps1 -Server http://<machine>:1234 -KeyFile <its api-key.txt>   # another machine's server
-C:\sd\run-flux3-cli.ps1 -In photo.jpg -Prompt "Make it a snowy evening. Keep everything else the same."
+C:\sd\run-klein-cli.ps1 -In photo.jpg -Prompt "Make it a snowy evening. Keep everything else the same."
+C:\sd\run-flux3-cli.ps1 -In scene.png,person.png -Prompt "Put the person from the second picture into the first."
 ```
 
 | Option | |
@@ -104,11 +105,12 @@ C:\sd\run-flux3-cli.ps1 -In photo.jpg -Prompt "Make it a snowy evening. Keep eve
 | `-Out` | Where to save the PNG. By default `out\<model>-<date>-<time>-seed<N>.png` beside the script. |
 | `-Server`, `-KeyFile` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. A machine's name works: the script looks up its address (see Notes). |
 | `-Open` | Opens the picture when it's done. |
-| `-In` (FLUX.3 only) | Pictures to change, up to 10 (`-In scene.png,person.png`). Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG, so a photo's metadata (GPS included) stays on this machine. The result takes the first one's shape unless `-Shape` says otherwise; with `-In`, `-Prompt` says what to change. |
+| `-In` (klein and FLUX.3) | Pictures to change, up to 10 (`-In scene.png,person.png`). Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG, so a photo's metadata (GPS included) stays on this machine. The result takes the first one's shape unless `-Shape` says otherwise; with `-In`, `-Prompt` says what to change. |
 
 Ctrl-C cancels the job on the server. A refused key, a model the server doesn't have, a server that doesn't answer
-or one that stops answering ends the script with a message and exit code 1. klein's and Kroma's scripts are the same apart from
-the model block at the top, and FLUX.3's adds `-In`, so each works on its own. FLUX.3 on the laptop: a plain picture
+or one that stops answering ends the script with a message and exit code 1. klein's and FLUX.3's scripts are the same apart from
+the model block at the top, and Kroma's is the same without `-In` (Kroma alone can't change a picture), so each works
+on its own. klein on the laptop: a change at 1024x768 ~14 s warm, ~24 s with the model loading first. FLUX.3: a plain picture
 ~31 s, a change at 1168x880 ~69 s (16 steps, ~3.4 s a step with a picture to change). Tested in Windows PowerShell 5.1 against the Linux backup's sd-server (a Radeon 780M):
 48 s with klein and 193 s with Kroma for a 1024x768 picture, both cold, and Ctrl-C stopped the job on the server;
 and on the GPU laptop itself: klein 8.6 s warm, Kroma 65.4 s including the switch from klein. The same request from

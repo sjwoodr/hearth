@@ -13,7 +13,7 @@ in a folder of your choice (`~/src/other/sd.cpp` unless you say otherwise). The 
 | `stop-sd-cpp.sh` | Stops the service and any sd-server of yours on port 1234. |
 | `logs-sd-cpp.sh` | Shows the log and follows it (`--tail 200`, `--no-follow`, `--previous`). |
 | `status-sd-cpp.sh` | Running or not, whether it starts at boot, uptime, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
-| `run-klein-cli.sh`, `run-kroma-cli.sh`, `run-flux3-cli.sh` | Draw one picture on a running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out/` (below); FLUX.3's also changes pictures you give it (`--in`). |
+| `run-klein-cli.sh`, `run-kroma-cli.sh`, `run-flux3-cli.sh` | Draw one picture on a running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out/` (below); klein's and FLUX.3's also change pictures you give them (`--in`). |
 | `run-kroma-edit-cli.sh` | Changes a picture with Kroma and a non-commercial edit LoRA, for trying edits by hand (below); hearth doesn't use it. |
 
 The scripts find everything relative to their own folder, but there's one service name and one port per user.
@@ -73,14 +73,15 @@ with a higher cap: hearth leaves who may use it to the admin, in Settings, and n
 does: they check that the server has the model's recipe and files, send a request naming them (so the server loads
 that model for it), and poll the job until the picture is done, with each stage and its time. With no options they
 draw a test prompt at seed 42, 1024x768, on this machine's server. They need `curl` and `jq` (and ImageMagick for
-FLUX.3's `--in`).
+`--in`).
 
 ```bash
 ~/src/other/sd.cpp/run-klein-cli.sh
 ~/src/other/sd.cpp/run-kroma-cli.sh --prompt "a lighthouse at dusk, oil painting" --seed 7 --shape portrait --open
 ~/src/other/sd.cpp/run-klein-cli.sh --seed -1                 # a random seed, printed and in the file name
 ~/src/other/sd.cpp/run-kroma-cli.sh --server http://<machine>:1234 --key-file <its api-key.txt>   # another machine
-~/src/other/sd.cpp/run-flux3-cli.sh --in photo.jpg --prompt "Make it a snowy evening. Keep everything else the same."
+~/src/other/sd.cpp/run-klein-cli.sh --in photo.jpg --prompt "Make it a snowy evening. Keep everything else the same."
+~/src/other/sd.cpp/run-flux3-cli.sh --in scene.png --in person.png --prompt "Put the person from the second picture into the first."
 ```
 
 | Option | |
@@ -92,13 +93,14 @@ FLUX.3's `--in`).
 | `--out` | Where to save the PNG. By default `out/<model>-<date>-<time>-seed<N>.png` beside the script. |
 | `--server`, `--key-file` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. A machine's name works: the script looks up its address (see Notes). |
 | `--open` | Opens the picture when it's done (`xdg-open`). |
-| `--in` (FLUX.3 only) | A picture to change; give it up to 10 times. Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG with its metadata stripped (GPS included), by ImageMagick. The result takes the first one's shape unless `--shape` says otherwise; with `--in`, `--prompt` says what to change. |
+| `--in` (klein and FLUX.3) | A picture to change; give it up to 10 times. Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG with its metadata stripped (GPS included), by ImageMagick. The result takes the first one's shape unless `--shape` says otherwise; with `--in`, `--prompt` says what to change. |
 
 The key goes to `curl` in a file only you can read, so it never shows in the process list. Ctrl-C cancels the job
 on the server. A refused key, a missing model, a server that doesn't answer or one that stops answering ends the
-script with a message and exit code 1. klein's and Kroma's scripts are the same apart from the model block at the top,
-and FLUX.3's adds `--in`, so each works on its own. Tested against the GPU laptop's server (CUDA, RTX 4060): klein
-20.9 s cold and 8.2 s warm, Kroma 36.4 s; Ctrl-C stopped a job mid-sampling; FLUX.3 changed a sideways 12-megapixel
+script with a message and exit code 1. klein's and FLUX.3's scripts are the same apart from the model block at the top,
+and Kroma's is the same without `--in` (Kroma alone can't change a picture), so each works on its own. Tested against
+the GPU laptop's server (CUDA, RTX 4060): klein 20.9 s cold and 8.2 s warm, a klein change ~24 s with the model
+loading first (the same request from the laptop's PowerShell script drew a byte-identical picture), Kroma 36.4 s; Ctrl-C stopped a job mid-sampling; FLUX.3 changed a sideways 12-megapixel
 phone-style JPEG (sent upright at 1168x880, its GPS tag stripped) in 99.6 s with the model loading first.
 
 ### Changing a picture with Kroma and an edit LoRA

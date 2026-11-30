@@ -10,7 +10,8 @@
 # out/kroma-<date>-<time>-seed<N>.png next to this script unless --out says otherwise, and the key comes from
 # api-key.txt next to it. The same prompt, seed, shape and model draw the same picture again. Ctrl-C cancels the
 # job on the server. The server switches to Kroma for it (a load the first time), and keeps it until the idle
-# unload. run-klein-cli.sh is the same script with FLUX.2 klein's recipe and files. Needs curl and jq.
+# unload. run-klein-cli.sh is the same script with FLUX.2 klein's recipe and files, plus --in: Kroma alone can't
+# change a picture (run-kroma-edit-cli.sh can, with a LoRA). Needs curl and jq.
 set -euo pipefail
 
 # The model: sd-server's recipe and the files' ids under models/ (setup-sd-cpp.sh --models kroma).
@@ -21,7 +22,6 @@ files='{"diffusion_model": "diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf",
         "llm": "text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf",
         "vae": "vae/wan_2.1_vae.safetensors"}'
 
-# ---- the rest is the same in run-klein-cli.sh and run-kroma-cli.sh ----
 say() { printf '%s\n' "$*"; }
 die() { printf '%s: %s\n' "$name" "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }

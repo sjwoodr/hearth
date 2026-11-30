@@ -1,15 +1,20 @@
-# Draws a picture with FLUX.2 klein 4B on the running sd-server (start-sd-cpp.ps1), over its job API the way
-# hearth does: the request names klein's recipe and files, then the job is polled until the picture is done.
+# Draws or changes a picture with FLUX.2 klein 4B on the running sd-server (start-sd-cpp.ps1), over its job API the
+# way hearth does: the request names klein's recipe and files, then the job is polled until the picture is done.
 #   .\run-klein-cli.ps1                                   the prompt below, seed 42, 1024x768
 #   .\run-klein-cli.ps1 -Prompt "..." -Seed 7 -Shape portrait -Open
+#   .\run-klein-cli.ps1 -In photo.jpg -Prompt "Make it a snowy winter evening. Keep everything else the same."
 #   .\run-klein-cli.ps1 -Seed -1                          a random seed (printed, and in the file name)
 #   .\run-klein-cli.ps1 -Server http://<machine>:1234     another machine's sd-server (its key: -KeyFile)
-# The picture goes to out\klein-<date>-<time>-seed<N>.png next to this script, unless -Out says otherwise. The same
-# prompt, seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
+# -In takes up to 10 pictures (PNG or JPEG; hearth sends one). Each is turned upright by its orientation tag, shrunk
+# to about one megapixel and sent as PNG (so a photo's metadata, GPS included, never leaves this machine). The
+# picture comes out the shape of the first one, about one megapixel, unless -Shape says otherwise. It goes to
+# out\klein-<date>-<time>-seed<N>.png next to this script, unless -Out says otherwise. The same prompt, pictures,
+# seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
 # The server switches to klein for it (a load the first time), and keeps it until the idle unload.
-# run-kroma-cli.ps1 is the same script with Kroma's recipe and files.
+# run-flux3-cli.ps1 is the same for FLUX.3; run-kroma-cli.ps1 the same without -In, for Kroma (which can't change one).
 param(
   [string]$Prompt = 'Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.',
+  [string[]]$In = @(),                 # the picture(s) to change; none: text to image
   [long]$Seed = 42,                    # below 0: a random one
   [ValidateSet('landscape', 'square', 'portrait')][string]$Shape = 'landscape',
   [int]$Steps = 0,                     # 0: the recipe's own (klein: 4)
@@ -31,16 +36,50 @@ $model = @{
   }
 }
 
-# ---- the rest is the same in run-klein-cli.ps1 and run-kroma-cli.ps1 ----
 $ErrorActionPreference = 'Stop'
+function Fail([string]$why) { Write-Host "${name}: $why" -ForegroundColor Red; exit 1 }
 $Server = $Server.TrimEnd('/')
-$size = @{ landscape = 1024, 768; square = 1024, 1024; portrait = 768, 1024 }[$Shape]
+$In = @($In | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   # powershell -File passes "a,b" as one string
+if ($In.Count -gt 10) { Fail "at most 10 pictures, not $($In.Count)" }
+if ($In.Count -and -not $PSBoundParameters.ContainsKey('Prompt')) { Fail 'say what to change with -Prompt' }
 if ($Seed -lt 0) { $Seed = Get-Random -Minimum 0 -Maximum 2147483647 }
+
+# About one megapixel at the picture's own shape, each side a multiple of 16 (the recipe's size step); never larger.
+function Fit([int]$w, [int]$h) {
+  $scale = [Math]::Min(1.0, [Math]::Sqrt(1048576.0 / ($w * $h)))
+  return @([Math]::Max(256, [int][Math]::Floor($w * $scale / 16) * 16), [Math]::Max(256, [int][Math]::Floor($h * $scale / 16) * 16))
+}
+
+# A picture to send: upright by its EXIF orientation, fitted to about one megapixel, re-encoded as PNG.
+Add-Type -AssemblyName System.Drawing
+function Prepare([string]$path) {
+  if (-not (Test-Path $path)) { Fail "no picture at $path" }
+  $stream = New-Object IO.MemoryStream (, [IO.File]::ReadAllBytes((Resolve-Path $path).Path))
+  try { $img = [System.Drawing.Image]::FromStream($stream) } catch { Fail "$path isn't a picture this can read (PNG or JPEG)" }
+  try {
+    if ($img.PropertyIdList -contains 0x0112) {
+      $flip = @{ 2 = 'RotateNoneFlipX'; 3 = 'Rotate180FlipNone'; 4 = 'Rotate180FlipX'; 5 = 'Rotate90FlipX'
+                 6 = 'Rotate90FlipNone'; 7 = 'Rotate270FlipX'; 8 = 'Rotate270FlipNone' }[[int][BitConverter]::ToUInt16($img.GetPropertyItem(0x0112).Value, 0)]
+      if ($flip) { $img.RotateFlip([System.Drawing.RotateFlipType]$flip) }
+    }
+    $w, $h = Fit $img.Width $img.Height
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.InterpolationMode = 'HighQualityBicubic'; $g.PixelOffsetMode = 'HighQuality'; $g.CompositingQuality = 'HighQuality'
+    $g.DrawImage($img, 0, 0, $w, $h)
+    $g.Dispose()
+    $png = New-Object IO.MemoryStream
+    $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    return @{ B64 = [Convert]::ToBase64String($png.ToArray()); W = $w; H = $h; From = "$($img.Width)x$($img.Height)"; Name = (Split-Path $path -Leaf) }
+  } finally { $img.Dispose(); $stream.Dispose() }
+}
+$refs = @($In | ForEach-Object { Prepare $_ })
+$shapes = @{ landscape = 1024, 768; square = 1024, 1024; portrait = 768, 1024 }
+$size = if ($refs.Count -and -not $PSBoundParameters.ContainsKey('Shape')) { $refs[0].W, $refs[0].H } else { $shapes[$Shape] }
 if (-not $Out) { $Out = Join-Path $PSScriptRoot ("out\{0}-{1:yyyyMMdd-HHmmss}-seed{2}.png" -f $name, (Get-Date), $Seed) }
 $Out = [IO.Path]::GetFullPath($Out)
 New-Item -ItemType Directory -Force -Path (Split-Path $Out) | Out-Null
-
-function Fail([string]$why) { Write-Host "${name}: $why" -ForegroundColor Red; exit 1 }
 
 # sd-server answers only requests addressed to localhost or an IP address (its guard against DNS rebinding; its
 # --cors-origins can allow a name), so a machine's name is looked up here and the request goes to its address.
@@ -91,6 +130,7 @@ function Stage($job) {
   switch ($p.stage) {
     { $_ -in 'waiting', 'preparing', 'conditioning' } { return 'getting ready' }
     'loading' { return 'loading the model' }
+    'vae_encode' { return 'reading the picture' }
     'sampling' { if ($p.unit -eq 'steps' -and $p.total) { return "step $($p.completed) of $($p.total)" } else { return 'getting ready' } }
     { $_ -in 'vae_decode', 'encoding' } { return 'finishing' }
     default { if ($p.stage) { return $p.stage } else { return $job.status } }
@@ -107,9 +147,11 @@ $request = @{
   output_format   = 'png'
   model           = $model
 }
+if ($refs.Count) { $request.ref_images = @($refs | ForEach-Object { $_.B64 }) }
 if ($Steps -gt 0) { $request.sample_params = @{ sample_steps = $Steps } }
 
 "$label on $Server$via, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })"
+foreach ($r in $refs) { "  changing $($r.Name) ($($r.From)$(if ($r.From -ne "$($r.W)x$($r.H)") { ", sent as $($r.W)x$($r.H)" }))" }
 "  $Prompt"
 $clock = [Diagnostics.Stopwatch]::StartNew()
 # The recipe and every file first, as hearth checks them: sd-server master-1154 refuses a request naming a file it

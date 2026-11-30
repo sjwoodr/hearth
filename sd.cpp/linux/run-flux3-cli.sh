@@ -25,7 +25,7 @@ files='{"diffusion_model": "diffusion_models/flux-3-image-klein-Q8_0.gguf",
         "llm": "text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf",
         "vae": "vae/flux2-vae.safetensors"}'
 
-# run-klein-cli.sh's script, with --in for pictures to change.
+# The same script as run-klein-cli.sh's, with FLUX.3's model.
 say() { printf '%s\n' "$*"; }
 die() { printf '%s: %s\n' "$name" "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }

@@ -11,7 +11,7 @@
 # out\flux3-<date>-<time>-seed<N>.png next to this script unless -Out says otherwise. The same prompt, pictures,
 # seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
 # Needs FLUX.3's files on the server: setup-sd-cpp.ps1 -Models flux3 (its model, Kroma's text encoder, klein's VAE).
-# run-klein-cli.ps1 and run-kroma-cli.ps1 are the same without -In, for their models.
+# run-klein-cli.ps1 is the same for FLUX.2 klein; run-kroma-cli.ps1 the same without -In, for Kroma.
 param(
   [string]$Prompt = 'Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.',
   [string[]]$In = @(),                 # the picture(s) to change; none: text to image
