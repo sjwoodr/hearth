@@ -6,7 +6,7 @@
 #   ./run-flux3-cli.sh --in photo.jpg --prompt "Make it a snowy winter evening. Keep everything else the same."
 #   ./run-flux3-cli.sh --in scene.png --in person.png --prompt "Put the person from the second picture into the first."
 #   ./run-flux3-cli.sh --seed -1                          a random seed (printed, and in the file name)
-#   ./run-flux3-cli.sh --prompt "..." --uncensored        the same with AtomicChat's uncensored text encoder (below)
+#   ./run-flux3-cli.sh --prompt "..." --uncensored        the same with AtomicChat's model and uncensored encoder
 #   ./run-flux3-cli.sh --server http://<machine>:1234     another machine's sd-server (its key: --key-file <file>)
 # --in takes up to 10 pictures (anything ImageMagick reads: PNG, JPEG, ...). Each is turned upright by its orientation
 # tag, shrunk to about one megapixel (each side a multiple of 16) and sent as PNG with its metadata stripped, so a
@@ -16,12 +16,18 @@
 # comes from api-key.txt next to it. The same prompt, pictures, seed, shape and model draw the same picture again.
 # Ctrl-C cancels the job on the server. Needs curl and jq, and ImageMagick for --in; and FLUX.3's files on the
 # server (setup-sd-cpp.sh --models flux3: its model, Kroma's text encoder, klein's VAE).
-# --uncensored swaps the text encoder for AtomicChat's Qwen3-VL-4B-Instruct with its refusal direction projected out
-# of the weights (Apache 2.0), to compare with the stock one: the same prompt and seed with and without it. The
-# setup doesn't fetch it: put text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf (4.28 GB, SHA-256 6440e871...)
-# from https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF in models/, then restart the server
-# (or POST /sdcpp/v1/models/refresh). AtomicChat says the encoder writes no text inside FLUX.3, so it has nothing to
-# refuse there, but the pictures still change a little ("about an eighth of a new seed"). hearth doesn't use it.
+# --uncensored draws with AtomicChat's FLUX.3 files instead, to compare: the same prompt and seed with and without it.
+# Their Q8_0 of the model (FLUX Kommunity License, like the stock one; same weights, quantized by them) and their
+# Qwen3-VL-4B-Instruct with its refusal direction projected out of the weights (Apache 2.0). The setup doesn't fetch
+# them; put in models/, then restart the server (or POST /sdcpp/v1/models/refresh):
+#   diffusion_models/flux-3-image-klein-atomicchat-Q8_0.gguf   FLUX-3-Image-Klein-Q8_0.gguf (5.99 GB, SHA-256
+#     1d61b460...) from https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF, renamed: on Windows its own name
+#     is the same file as the stock flux-3-image-klein-Q8_0.gguf
+#   text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf     (4.28 GB, SHA-256 6440e871...) from
+#     https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF
+# Their VAE is the same file as klein's FLUX.2 VAE. AtomicChat says the encoder writes no text inside FLUX.3, so it has
+# nothing to refuse there, but the pictures still change a little ("about an eighth of a new seed"). hearth doesn't
+# use them.
 set -euo pipefail
 
 # The model: sd-server's recipe and the files' ids under models/ (setup-sd-cpp.sh --models flux3).
@@ -32,7 +38,8 @@ files='{"diffusion_model": "diffusion_models/flux-3-image-klein-Q8_0.gguf",
         "llm": "text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf",
         "vae": "vae/flux2-vae.safetensors"}'
 get="Get it with setup-sd-cpp.sh --models $name."
-uncensored_llm=text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf   # --uncensored
+uncensored_model=diffusion_models/flux-3-image-klein-atomicchat-Q8_0.gguf   # --uncensored
+uncensored_llm=text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf
 
 # The same script as run-klein-cli.sh's, with FLUX.3's model and --uncensored.
 say() { printf '%s\n' "$*"; }
@@ -70,9 +77,10 @@ if [[ $seed == -* ]]; then seed=$(( $(od -An -N4 -tu4 /dev/urandom) & 0x7FFFFFFF
 steps=$((10#$steps))
 for tool in curl jq; do command -v "$tool" >/dev/null || die "needs $tool (sudo apt install $tool)"; done
 if [ $uncensored -eq 1 ]; then
-  files=$(jq -c --arg llm "$uncensored_llm" '.llm = $llm' <<<"$files")
-  label="$label + uncensored encoder" variant=-uncensored
-  get="setup-sd-cpp.sh --models $name gets FLUX.3's own files; for the uncensored encoder see this script's first lines."
+  files=$(jq -c --arg model "$uncensored_model" --arg llm "$uncensored_llm" \
+    '.diffusion_model = $model | .llm = $llm' <<<"$files")
+  label="$label (AtomicChat's Q8_0 + uncensored encoder)" variant=-uncensored
+  get="setup-sd-cpp.sh --models $name gets FLUX.3's own files; for AtomicChat's see this script's first lines."
 fi
 [ ${#ins[@]} -le 10 ] || die "FLUX.3 takes at most 10 pictures, not ${#ins[@]}"
 [ ${#ins[@]} -eq 0 ] || [ $prompted -eq 1 ] || die 'say what to change with --prompt'
