@@ -15,6 +15,7 @@ in a folder of your choice (`~/src/other/sd.cpp` unless you say otherwise). The 
 | `status-sd-cpp.sh` | Running or not, whether it starts at boot, uptime, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
 | `run-klein-cli.sh`, `run-kroma-cli.sh`, `run-flux3-cli.sh` | Draw one picture on a running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out/` (below); klein's and FLUX.3's also change pictures you give them (`--in`). |
 | `run-kroma-edit-cli.sh` | Changes a picture with Kroma and a non-commercial edit LoRA, for trying edits by hand (below); hearth doesn't use it. |
+| `run-klein9b-cli.sh` | Draws one picture with FLUX.2 klein 9B (BFL's non-commercial licence, so for trying by hand; hearth doesn't use it), from a prompt only, with `--lora` for LoRAs made for klein 9B. Its first lines say which files it needs (the setup doesn't fetch them). |
 
 The scripts find everything relative to their own folder, but there's one service name and one port per user.
 
@@ -95,6 +96,7 @@ draw a test prompt at seed 42, 1024x768, on this machine's server. They need `cu
 | `--open` | Opens the picture when it's done (`xdg-open`). |
 | `--uncensored` (FLUX.3 only) | Draws with AtomicChat's FLUX.3 files instead, to compare them with the same prompt and seed: their Q8_0 of the model (the same weights, quantized by them) and their Qwen3-VL-4B-Instruct with its refusal direction projected out of the weights (Apache 2.0). The setup doesn't fetch them: put [their](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF) `FLUX-3-Image-Klein-Q8_0.gguf` in `models/diffusion_models/` as `flux-3-image-klein-atomicchat-Q8_0.gguf` (on Windows its own name is the same file as the stock one) and [the encoder](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF) `Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf` in `models/text_encoders/`, then restart the server. The picture is saved as `flux3-uncensored-...`. hearth doesn't use them. |
 | `--in` (klein and FLUX.3) | A picture to change; give it up to 10 times. Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG with its metadata stripped (GPS included), by ImageMagick. The result takes the first one's shape unless `--shape` says otherwise; with `--in`, `--prompt` says what to change. |
+| `--lora`, `--lora-strength` (klein, klein 9B, FLUX.3) | A LoRA from the server's `models/loras`, named as `GET /sdapi/v1/loras` lists it, at a strength from 0 to 2 (default 1). It must be made for that model (klein 4B, klein 9B or FLUX.3 / Klein Base): one for another won't fit, and nothing checks that. The script checks the server lists it before sending anything. On the laptop, FLUX.3 with a relighting LoRA took ~3.4 s a step instead of ~2.5 (sd.cpp applies a LoRA as it draws). |
 
 The key goes to `curl` in a file only you can read, so it never shows in the process list. Ctrl-C cancels the job
 on the server. A refused key, a missing model, a server that doesn't answer or one that stops answering ends the

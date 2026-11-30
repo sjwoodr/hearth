@@ -6,6 +6,7 @@
 #   .\run-flux3-cli.ps1 -In scene.png,person.png -Prompt "Put the person from the second picture into the first."
 #   .\run-flux3-cli.ps1 -Seed -1                          a random seed (printed, and in the file name)
 #   .\run-flux3-cli.ps1 -Prompt "..." -Uncensored         the same with AtomicChat's model and uncensored encoder
+#   .\run-flux3-cli.ps1 -Prompt "..." -Lora my-lora.safetensors -LoraStrength 0.8      with a LoRA (below)
 # -In takes up to 10 pictures (PNG or JPEG). Each is turned upright by its orientation tag, shrunk to about one
 # megapixel and sent as PNG (so a photo's metadata, GPS included, never leaves this machine). The picture comes out
 # the shape of the first one, about one megapixel, unless -Shape says otherwise. It goes to
@@ -13,6 +14,10 @@
 # pictures, seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
 # Needs FLUX.3's files on the server: setup-sd-cpp.ps1 -Models flux3 (its model, Kroma's text encoder, klein's VAE).
 # run-klein-cli.ps1 is the same for FLUX.2 klein; run-kroma-cli.ps1 the same without -In, for Kroma.
+# -Lora NAME adds a LoRA from the server's models\loras, NAME as GET /sdapi/v1/loras lists it (my-lora.safetensors),
+# at -LoraStrength (0 to 2, default 1). It must be made for FLUX.3 Image Klein or Klein Base: one for FLUX.2 klein or
+# FLUX.1 won't fit. The server lists a LoRA as soon as it's in the folder, and the script checks it's there before
+# sending anything (it names the ones the server has if not). It works with -In and -Uncensored.
 # -Uncensored draws with AtomicChat's FLUX.3 files instead, to compare: the same prompt and seed with and without it.
 # Their Q8_0 of the model (FLUX Kommunity License, like the stock one; same weights, quantized by them) and their
 # Qwen3-VL-4B-Instruct with its refusal direction projected out of the weights (Apache 2.0). The setup doesn't fetch
@@ -35,7 +40,9 @@ param(
   [string]$Server = 'http://127.0.0.1:1234',
   [string]$KeyFile = (Join-Path $PSScriptRoot 'api-key.txt'),
   [switch]$Open,
-  [switch]$Uncensored                  # AtomicChat's model and uncensored encoder in place of the stock ones (above)
+  [switch]$Uncensored,                 # AtomicChat's model and uncensored encoder in place of the stock ones (above)
+  [string]$Lora = '',                  # a LoRA in the server's models\loras, as it lists it (above)
+  [ValidateRange(0.0, 2.0)][double]$LoraStrength = 1.0
 )
 
 # The model: sd-server's recipe and the files' ids under models\.
@@ -56,6 +63,7 @@ $uncensoredLlm = 'text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf'
 $ErrorActionPreference = 'Stop'
 function Fail([string]$why) { Write-Host "${name}: $why" -ForegroundColor Red; exit 1 }
 $Server = $Server.TrimEnd('/')
+if ($PSBoundParameters.ContainsKey('LoraStrength') -and -not $Lora) { Fail '-LoraStrength needs -Lora' }
 if ($Uncensored) {
   $model.models.diffusion_model = $uncensoredModel
   $model.models.llm = $uncensoredLlm
@@ -169,9 +177,10 @@ $request = @{
   model           = $model
 }
 if ($refs.Count) { $request.ref_images = @($refs | ForEach-Object { $_.B64 }) }
+if ($Lora) { $request.lora = @(@{ path = $Lora; multiplier = $LoraStrength }) }
 if ($Steps -gt 0) { $request.sample_params = @{ sample_steps = $Steps } }
 
-"$label on $Server$via, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })"
+"$label on $Server$via, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })$(if ($Lora) { ", LoRA $Lora x$LoraStrength" })"
 foreach ($r in $refs) { "  changing $($r.Name) ($($r.From)$(if ($r.From -ne "$($r.W)x$($r.H)") { ", sent as $($r.W)x$($r.H)" }))" }
 "  $Prompt"
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -183,6 +192,10 @@ if (-not (@((Call 'GET' '/sdcpp/v1/recipes' $null).recipes) | Where-Object { $_.
 $have = @((Call 'GET' '/sdcpp/v1/model-files' $null).files | ForEach-Object { $_.id })
 $missing = @($model.models.Values | Where-Object { $have -notcontains $_ })
 if ($missing) { Fail "the server doesn't list $($missing -join ', ') (added since it started? POST /sdcpp/v1/models/refresh, or restart it$(if ($Uncensored) { '; for AtomicChat''s files see this script''s first lines' }))" }
+if ($Lora) {
+  $loras = @((Call 'GET' '/sdapi/v1/loras' $null) | ForEach-Object { $_.path })
+  if ($loras -notcontains $Lora) { Fail "the server doesn't list the LoRA $Lora (it has: $(if ($loras.Count) { $loras -join ', ' } else { 'none' })). Put it in models\loras on the server." }
+}
 $id = (Call 'POST' '/sdcpp/v1/img_gen' $request).id
 if (-not $id) { Fail 'the server gave no job for the picture' }
 $finished = $false

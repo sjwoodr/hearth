@@ -3,6 +3,7 @@
 #   .\run-klein-cli.ps1                                   the prompt below, seed 42, 1024x768
 #   .\run-klein-cli.ps1 -Prompt "..." -Seed 7 -Shape portrait -Open
 #   .\run-klein-cli.ps1 -In photo.jpg -Prompt "Make it a snowy winter evening. Keep everything else the same."
+#   .\run-klein-cli.ps1 -Prompt "..." -Lora my-lora.safetensors -LoraStrength 0.8      with a LoRA (below)
 #   .\run-klein-cli.ps1 -Seed -1                          a random seed (printed, and in the file name)
 #   .\run-klein-cli.ps1 -Server http://<machine>:1234     another machine's sd-server (its key: -KeyFile)
 # -In takes up to 10 pictures (PNG or JPEG; hearth sends one). Each is turned upright by its orientation tag, shrunk
@@ -11,6 +12,10 @@
 # out\klein-<date>-<time>-seed<N>.png next to this script, unless -Out says otherwise. The same prompt, pictures,
 # seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
 # The server switches to klein for it (a load the first time), and keeps it until the idle unload.
+# -Lora NAME adds a LoRA from the server's models\loras, NAME as GET /sdapi/v1/loras lists it (my-lora.safetensors),
+# at -LoraStrength (0 to 2, default 1). It must be made for FLUX.2 klein 4B, the model this script runs:
+# one for klein 9B, FLUX.3 or FLUX.1 won't fit. The server lists a LoRA as soon as it's in the folder, and the script
+# checks it's there before sending anything (it names the ones the server has if not). It works with -In.
 # run-flux3-cli.ps1 is the same for FLUX.3; run-kroma-cli.ps1 the same without -In, for Kroma (which can't change one).
 param(
   [string]$Prompt = 'Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.',
@@ -21,7 +26,9 @@ param(
   [string]$Out = '',
   [string]$Server = 'http://127.0.0.1:1234',
   [string]$KeyFile = (Join-Path $PSScriptRoot 'api-key.txt'),
-  [switch]$Open
+  [switch]$Open,
+  [string]$Lora = '',                  # a LoRA in the server's models\loras, as it lists it (above)
+  [ValidateRange(0.0, 2.0)][double]$LoraStrength = 1.0
 )
 
 # The model: sd-server's recipe and the files' ids under models\ (setup-sd-cpp.ps1 -Models klein).
@@ -39,6 +46,7 @@ $model = @{
 $ErrorActionPreference = 'Stop'
 function Fail([string]$why) { Write-Host "${name}: $why" -ForegroundColor Red; exit 1 }
 $Server = $Server.TrimEnd('/')
+if ($PSBoundParameters.ContainsKey('LoraStrength') -and -not $Lora) { Fail '-LoraStrength needs -Lora' }
 $In = @($In | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   # powershell -File passes "a,b" as one string
 if ($In.Count -gt 10) { Fail "at most 10 pictures, not $($In.Count)" }
 if ($In.Count -and -not $PSBoundParameters.ContainsKey('Prompt')) { Fail 'say what to change with -Prompt' }
@@ -148,9 +156,10 @@ $request = @{
   model           = $model
 }
 if ($refs.Count) { $request.ref_images = @($refs | ForEach-Object { $_.B64 }) }
+if ($Lora) { $request.lora = @(@{ path = $Lora; multiplier = $LoraStrength }) }
 if ($Steps -gt 0) { $request.sample_params = @{ sample_steps = $Steps } }
 
-"$label on $Server$via, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })"
+"$label on $Server$via, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })$(if ($Lora) { ", LoRA $Lora x$LoraStrength" })"
 foreach ($r in $refs) { "  changing $($r.Name) ($($r.From)$(if ($r.From -ne "$($r.W)x$($r.H)") { ", sent as $($r.W)x$($r.H)" }))" }
 "  $Prompt"
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -162,6 +171,10 @@ if (-not (@((Call 'GET' '/sdcpp/v1/recipes' $null).recipes) | Where-Object { $_.
 $have = @((Call 'GET' '/sdcpp/v1/model-files' $null).files | ForEach-Object { $_.id })
 $missing = @($model.models.Values | Where-Object { $have -notcontains $_ })
 if ($missing) { Fail "the server doesn't have $($missing -join ', '). Get $label with setup-sd-cpp.ps1 -Models $name." }
+if ($Lora) {
+  $loras = @((Call 'GET' '/sdapi/v1/loras' $null) | ForEach-Object { $_.path })
+  if ($loras -notcontains $Lora) { Fail "the server doesn't list the LoRA $Lora (it has: $(if ($loras.Count) { $loras -join ', ' } else { 'none' })). Put it in models\loras on the server." }
+}
 $id = (Call 'POST' '/sdcpp/v1/img_gen' $request).id
 if (-not $id) { Fail 'the server gave no job for the picture' }
 $finished = $false

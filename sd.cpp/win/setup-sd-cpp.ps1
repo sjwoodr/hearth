@@ -254,7 +254,7 @@ if (Same-Path $PSScriptRoot $Root) {
   Say "  running from $Root itself: nothing to copy"
 } else {
   $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-  foreach ($s in 'serve.cmd', 'start-sd-cpp.ps1', 'stop-sd-cpp.ps1', 'logs-sd-cpp.ps1', 'status-sd-cpp.ps1', 'run-klein-cli.ps1', 'run-kroma-cli.ps1', 'run-flux3-cli.ps1', 'run-kroma-edit-cli.ps1') {
+  foreach ($s in 'serve.cmd', 'start-sd-cpp.ps1', 'stop-sd-cpp.ps1', 'logs-sd-cpp.ps1', 'status-sd-cpp.ps1', 'run-klein-cli.ps1', 'run-kroma-cli.ps1', 'run-flux3-cli.ps1', 'run-kroma-edit-cli.ps1', 'run-klein9b-cli.ps1') {
     $src = Join-Path $PSScriptRoot $s
     $dst = Join-Path $Root $s
     if (-not (Test-Path $src)) { throw "$src is missing: run this from the sd.cpp\win folder of a hearth checkout" }

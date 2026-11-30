@@ -7,6 +7,7 @@
 #   ./run-flux3-cli.sh --in scene.png --in person.png --prompt "Put the person from the second picture into the first."
 #   ./run-flux3-cli.sh --seed -1                          a random seed (printed, and in the file name)
 #   ./run-flux3-cli.sh --prompt "..." --uncensored        the same with AtomicChat's model and uncensored encoder
+#   ./run-flux3-cli.sh --prompt "..." --lora my-lora.safetensors --lora-strength 0.8      with a LoRA (below)
 #   ./run-flux3-cli.sh --server http://<machine>:1234     another machine's sd-server (its key: --key-file <file>)
 # --in takes up to 10 pictures (anything ImageMagick reads: PNG, JPEG, ...). Each is turned upright by its orientation
 # tag, shrunk to about one megapixel (each side a multiple of 16) and sent as PNG with its metadata stripped, so a
@@ -16,6 +17,10 @@
 # comes from api-key.txt next to it. The same prompt, pictures, seed, shape and model draw the same picture again.
 # Ctrl-C cancels the job on the server. Needs curl and jq, and ImageMagick for --in; and FLUX.3's files on the
 # server (setup-sd-cpp.sh --models flux3: its model, Kroma's text encoder, klein's VAE).
+# --lora NAME adds a LoRA from the server's models/loras, NAME as GET /sdapi/v1/loras lists it (my-lora.safetensors),
+# at --lora-strength (0 to 2, default 1). It must be made for FLUX.3 Image Klein or Klein Base: one for FLUX.2 klein or
+# FLUX.1 won't fit. The server lists a LoRA as soon as it's in the folder, and the script checks it's there before
+# sending anything (it names the ones the server has if not). It works with --in and --uncensored.
 # --uncensored draws with AtomicChat's FLUX.3 files instead, to compare: the same prompt and seed with and without it.
 # Their Q8_0 of the model (FLUX Kommunity License, like the stock one; same weights, quantized by them) and their
 # Qwen3-VL-4B-Instruct with its refusal direction projected out of the weights (Apache 2.0). The setup doesn't fetch
@@ -49,14 +54,15 @@ usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 prompt='Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.'
 seed=42 shape=landscape steps=0 out='' server=http://127.0.0.1:1234 key_file=$here/api-key.txt open=0
-ins=() prompted=0 shaped=0 uncensored=0 variant=''
+ins=() prompted=0 shaped=0 uncensored=0 variant='' lora='' strength=''
 while [ $# -gt 0 ]; do
   case $1 in
-    --prompt|--seed|--shape|--steps|--out|--server|--key-file|--in)
+    --prompt|--seed|--shape|--steps|--out|--server|--key-file|--in|--lora|--lora-strength)
       [ $# -ge 2 ] || die "$1 needs a value"
       case $1 in
         --prompt) prompt=$2 prompted=1 ;; --seed) seed=$2 ;; --shape) shape=$2 shaped=1 ;; --steps) steps=$2 ;;
         --out) out=$2 ;; --server) server=$2 ;; --key-file) key_file=$2 ;; --in) ins+=("$2") ;;
+        --lora) lora=$2 ;; --lora-strength) strength=$2 ;;
       esac
       shift 2 ;;
     --open) open=1; shift ;;
@@ -73,6 +79,9 @@ case $shape in
 esac
 [[ $seed =~ ^-?[0-9]{1,15}$ ]] || die "--seed is a whole number, not $seed"
 [[ $steps =~ ^[0-9]{1,3}$ ]] || die "--steps is a whole number, not $steps"
+[ -n "$lora" ] || [ -z "$strength" ] || die '--lora-strength needs --lora'
+strength=${strength:-1.0}
+[[ $strength =~ ^([01](\.[0-9]{1,3})?|2(\.0{1,3})?)$ ]] || die "--lora-strength is a number from 0 to 2, not $strength"
 if [[ $seed == -* ]]; then seed=$(( $(od -An -N4 -tu4 /dev/urandom) & 0x7FFFFFFF )); else seed=$((10#$seed)); fi
 steps=$((10#$steps))
 for tool in curl jq; do command -v "$tool" >/dev/null || die "needs $tool (sudo apt install $tool)"; done
@@ -186,14 +195,17 @@ done
 for i in "${!ins[@]}"; do jq -R -s . "$tmp/in$i.b64"; done | jq -s . >"$tmp/refs.json"
 
 jq -n --arg prompt "$prompt" --argjson width "$width" --argjson height "$height" --argjson seed "$seed" \
-  --argjson steps "$steps" --arg recipe "$recipe" --argjson models "$files" --slurpfile refs "$tmp/refs.json" '
+  --argjson steps "$steps" --arg recipe "$recipe" --argjson models "$files" --slurpfile refs "$tmp/refs.json" \
+  --arg lora "$lora" --argjson strength "$strength" '
   {prompt: $prompt, negative_prompt: "", width: $width, height: $height, seed: $seed, batch_count: 1,
    output_format: "png", model: {recipe: $recipe, models: $models}}
   + (if $steps > 0 then {sample_params: {sample_steps: $steps}} else {} end)
-  + (if ($refs[0] | length) > 0 then {ref_images: $refs[0]} else {} end)' >"$tmp/request"
+  + (if ($refs[0] | length) > 0 then {ref_images: $refs[0]} else {} end)
+  + (if $lora != "" then {lora: [{path: $lora, multiplier: $strength}]} else {} end)' >"$tmp/request"
 
 with_steps=''
 [ "$steps" -eq 0 ] || with_steps=", $steps steps"
+[ -z "$lora" ] || with_steps="$with_steps, LoRA $lora x$strength"
 say "$label on $server$via, ${width}x$height, seed $seed$with_steps"
 for line in "${changing[@]}"; do say "$line"; done
 say "  $prompt"
@@ -206,6 +218,11 @@ jq -e --arg recipe "$recipe" 'any(.recipes[]?; .id == $recipe)' "$tmp/body" >/de
 call GET /sdcpp/v1/model-files
 missing=$(jq -r --argjson want "$files" '[.files[]?.id] as $have | [$want[] | select(IN($have[]) | not)] | join(", ")' "$tmp/body")
 [ -z "$missing" ] || die "the server doesn't have $missing. $get"
+if [ -n "$lora" ]; then
+  call GET /sdapi/v1/loras
+  jq -e --arg lora "$lora" 'any(.[]?; .path? == $lora)' "$tmp/body" >/dev/null ||
+    die "the server doesn't list the LoRA $lora (it has: $(jq -r '[.[]?.path?] | if length > 0 then join(", ") else "none" end' "$tmp/body")). Put it in models/loras on the server."
+fi
 call POST /sdcpp/v1/img_gen "$tmp/request"
 job=$(jq -r '.id // empty' "$tmp/body")
 [ -n "$job" ] || die 'the server gave no job for the picture'
