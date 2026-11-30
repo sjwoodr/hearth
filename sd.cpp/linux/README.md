@@ -14,6 +14,7 @@ in a folder of your choice (`~/src/other/sd.cpp` unless you say otherwise). The 
 | `logs-sd-cpp.sh` | Shows the log and follows it (`--tail 200`, `--no-follow`, `--previous`). |
 | `status-sd-cpp.sh` | Running or not, whether it starts at boot, uptime, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
 | `run-klein-cli.sh`, `run-kroma-cli.sh`, `run-flux3-cli.sh` | Draw one picture on a running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out/` (below); FLUX.3's also changes pictures you give it (`--in`). |
+| `run-kroma-edit-cli.sh` | Changes a picture with Kroma and a non-commercial edit LoRA, for trying edits by hand (below); hearth doesn't use it. |
 
 The scripts find everything relative to their own folder, but there's one service name and one port per user.
 
@@ -99,6 +100,35 @@ script with a message and exit code 1. klein's and Kroma's scripts are the same 
 and FLUX.3's adds `--in`, so each works on its own. Tested against the GPU laptop's server (CUDA, RTX 4060): klein
 20.9 s cold and 8.2 s warm, Kroma 36.4 s; Ctrl-C stopped a job mid-sampling; FLUX.3 changed a sideways 12-megapixel
 phone-style JPEG (sent upright at 1168x880, its GPS tag stripped) in 99.6 s with the model loading first.
+
+### Changing a picture with Kroma and an edit LoRA
+
+`run-kroma-edit-cli.sh` changes a picture with Kroma and a community LoRA, the Krea 2 General Edit V2, for trying
+edits by hand. hearth doesn't use it: the LoRA is free for non-commercial use only. It sends sd-server's Krea 2 edit
+recipe (`krea2-turbo-edit`) with Kroma's files, Qwen3-VL-4B's vision projector in the `llm_vision` slot and the LoRA,
+and otherwise works like FLUX.3's script with `--in`, except that `--in` and `--prompt` are required, and `--lora-strength`
+(0 to 2, default 1) sets the LoRA's weight.
+
+```bash
+~/src/other/sd.cpp/run-kroma-edit-cli.sh --in photo.jpg --prompt "Make it a snowy evening. Keep everything else the same."
+~/src/other/sd.cpp/run-kroma-edit-cli.sh --in photo.jpg --prompt "..." --seed 7 --lora-strength 0.8 --open
+```
+
+The setup doesn't fetch its two extra files; put them in `models/` by hand:
+
+| File | From | Licence |
+|---|---|---|
+| `text_encoders/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf` (0.45 GB) | [Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF) | Apache 2.0 |
+| `loras/krea2_general_edit_v2.safetensors` (1.8 GB) | [conradlocke/krea2-identity-edit](https://huggingface.co/conradlocke/krea2-identity-edit) | its own, non-commercial, on top of Krea 2's |
+
+The server reads its model files when it starts, so restart it after adding the projector (or `POST
+/sdcpp/v1/models/refresh`); it lists LoRAs as soon as they're there. The script checks the recipe, the files and the
+LoRA before sending anything. Against the GPU laptop's server, a 1024x768 change took 123 s with the edit setup loading first and 97 s
+warm (8 steps at ~11 s, against ~3 s for Kroma alone), and the same request from `run-kroma-edit-cli.ps1` on the laptop
+drew a byte-identical picture. In the edit trial it kept Kroma's look but redrew more of the scene than FLUX.3 did
+(the camera, people in the background); the LoRA's ComfyUI settings (`ref_boost`, reference placement) have no
+equivalent in sd.cpp. The LoRA doesn't linger: a plain Kroma picture drawn right after came out byte-identical to one
+drawn before, its getting ready taking ~14 s instead of a few (41 s in all).
 
 ## Notes
 

@@ -28,7 +28,7 @@ set -euo pipefail
 repo=leejet/stable-diffusion.cpp
 default_dir=$HOME/src/other/sd.cpp
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-scripts=(serve.sh start-sd-cpp.sh stop-sd-cpp.sh logs-sd-cpp.sh status-sd-cpp.sh run-klein-cli.sh run-kroma-cli.sh run-flux3-cli.sh)
+scripts=(serve.sh start-sd-cpp.sh stop-sd-cpp.sh logs-sd-cpp.sh status-sd-cpp.sh run-klein-cli.sh run-kroma-cli.sh run-flux3-cli.sh run-kroma-edit-cli.sh)
 
 # The models, by set: where each goes under models/, its size and SHA-256 (Hugging Face's own), and its source.
 # Kroma: Krea 2 turbo, a Krea 2 fine-tune (the Krea 2 Community License allows commercial use under a revenue cap and
