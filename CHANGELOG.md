@@ -21,6 +21,12 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.13.0] - 2026-11-29
+
+- **Lock your private chats with a PIN.** Set one in Settings → Private chats, and a private chat locks the moment
+  you leave the page (another app or tab, the home screen, your phone locking) or after 5 minutes untouched, and
+  reading aloud stops. Your PIN, or your password, brings it back; five wrong tries end the chat instead of showing it.
+
 ## [0.12.2] - 2026-11-29
 
 - **A × to close Settings.** On a phone the Settings dialog filled the screen, leaving only its edge to tap. Settings

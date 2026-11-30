@@ -19,7 +19,9 @@ import { ConversationView } from './ConversationView.tsx';
 import { MemoriesView } from './MemoriesView.tsx';
 import { pauseEnd } from './ModelPicker.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
-import { setSpeechRates } from './speech.ts';
+import { PrivateLock } from './PrivateLock.tsx';
+import { hideNow, showAgain, watchForLock } from './private-lock.ts';
+import { setSpeechRates, stopSpeaking } from './speech.ts';
 import { RenameChat } from './RenameChat.tsx';
 import { PAGE_RELEASE, shortBuild } from './ReleaseNotes.tsx';
 
@@ -75,6 +77,10 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   // A private chat in progress: a fresh number per private chat, so starting another starts clean.
   const [privateChat, setPrivateChat] = useState<number | null>(() => (onPrivatePage() ? 1 : null));
   const privateHasMessages = useRef(false);
+  // The same, as state, so the lock below starts watching once the first message is there.
+  const [privateHasAny, setPrivateHasAny] = useState(false);
+  // The private chat is behind the lock screen (PrivateLock.tsx).
+  const [locked, setLocked] = useState(false);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [focusMessageId, setFocusMessageId] = useState<number | undefined>(undefined);
   const [query, setQuery] = useState('');
@@ -196,6 +202,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const mayLeave = () => privateChat === null || !privateHasMessages.current || window.confirm(LEAVE_PRIVATE);
   const leavePrivate = () => {
     privateHasMessages.current = false;
+    setPrivateHasAny(false);
     setPrivateChat(null);
   };
 
@@ -215,6 +222,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     setNewMenuOpen(false);
     if (!mayLeave()) return;
     privateHasMessages.current = false;
+    setPrivateHasAny(false);
     history.pushState(null, '', '#/private');
     setPrivateChat((p) => (p ?? 0) + 1);
     setActiveId(undefined);
@@ -242,7 +250,40 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
 
   const onPrivateMessages = useCallback((has: boolean) => {
     privateHasMessages.current = has;
+    setPrivateHasAny(has);
   }, []);
+
+  // The private-chat lock (server/private-lock.ts): with a PIN set, a private chat with messages goes behind the lock
+  // screen the moment the page is hidden, or after 5 minutes untouched, and reading aloud stops.
+  const lockArmed = privateChat !== null && !!settings.privateLock && privateHasAny && !locked;
+  useEffect(() => {
+    if (!lockArmed) return;
+    return watchForLock(() => {
+      hideNow();
+      stopSpeaking();
+      // A dialog left open in the app (Settings, a confirmation) would sit over the chat once it's unlocked.
+      for (const open of document.querySelectorAll<HTMLDialogElement>('#root dialog[open]')) open.close();
+      setLocked(true);
+    });
+  }, [lockArmed]);
+  // Leaving the private chat some other way (Back), or being signed out, takes the lock with it.
+  useEffect(() => {
+    if (privateChat === null && locked) {
+      setLocked(false);
+      showAgain();
+    }
+  }, [privateChat, locked]);
+  useEffect(() => showAgain, []);
+  const unlock = () => {
+    showAgain();
+    setLocked(false);
+  };
+  const endLockedChat = () => {
+    showAgain();
+    setLocked(false);
+    privateHasMessages.current = false; // so leaving doesn't ask whether to
+    open(undefined);
+  };
 
   const active = conversations.find((c) => c.id === activeId);
   const spanText = span ? chatSpan(span.first, span.last) : '';
@@ -454,12 +495,14 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             )}
           </p>
         )}
+        {locked && privateChat !== null && <PrivateLock onUnlocked={unlock} onEnded={endLockedChat} />}
         {settingsOpen && (
           <SettingsDialog
             assistant={assistantName}
             isAdmin={!!me.isAdmin}
             settings={settings}
             onSettings={saveSettings}
+            onPrivateLock={(on) => setSettings((s) => ({ ...s, privateLock: on }))}
             pausedUntil={pausedUntil}
             onPause={(pause) => setPausedUntil(pause?.until ?? null)}
             onClose={() => setSettingsOpen(false)}

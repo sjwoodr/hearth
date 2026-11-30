@@ -77,8 +77,10 @@ export type Voices = {
   chosen: Record<SpeechLanguage, string>;
   defaults: Record<SpeechLanguage, string>;
 };
-/** This user's own settings (server/user-settings.ts). */
-export type UserSettings = { speechRates: Record<SpeechLanguage, number>; showTimes: boolean };
+/** This user's own settings (server/user-settings.ts); `privateLock`: a PIN is set, so private chats lock. */
+export type UserSettings = { speechRates: Record<SpeechLanguage, number>; showTimes: boolean; privateLock?: boolean };
+/** A try at unlocking a private chat (server/private-lock.ts): a wrong one says how many are left. */
+export type UnlockResult = { unlocked: boolean; triesLeft?: number };
 /** A change to them: any of the languages' speeds, or show times. */
 export type SettingsChange = { speechRates?: Partial<Record<SpeechLanguage, number>>; showTimes?: boolean };
 export type Me = {
@@ -359,6 +361,9 @@ export const api = {
   /** `text` read aloud: a 16-bit PCM WAV, streamed as the model makes it (its length fields are placeholders). */
   speech: (text: string, voice: string, language: SpeechLanguage, signal: AbortSignal) => send('POST', '/api/speech', { text, voice, language }, signal),
   saveSettings: (patch: SettingsChange) => request<UserSettings>('PUT', '/api/settings', patch),
+  setPrivatePin: (pin: string, password: string) => request<{ privateLock: boolean }>('PUT', '/api/private-lock', { pin, password }),
+  removePrivatePin: (password: string) => request<{ privateLock: boolean }>('DELETE', '/api/private-lock', { password }),
+  unlockPrivate: (secret: { pin: string } | { password: string }) => request<UnlockResult>('POST', '/api/private-lock/unlock', secret),
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
   /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. */
   async *draw(

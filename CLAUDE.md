@@ -519,6 +519,26 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   (`endsWithConnection`): nothing can catch up on them. Keys are per user (`private:<user>:<id>`).
   `private-chat.test.ts` diffs every table before and after; keep that test for anything new on
   this path, and never add a log line with message text.
+  **A PIN locks a private chat** (`server/private-lock.ts`, `shared/private-lock.ts`, `client/src/private-lock.ts`,
+  `PrivateLock.tsx`, `users.private_pin_hash`, migration 027; owner's request and calls, 2026-11-29: reading aloud stops
+  on lock, private chats only for now (may extend to the whole app), the PIN in Settings, 5 minutes idle). With a PIN
+  set, a private chat with messages locks on `visibilitychange` to hidden (and `pagehide`), never on blur (a desktop
+  click into another window, dev tools), or after `PRIVATE_IDLE_MS` with no pointerdown, keydown, wheel, touchstart or
+  scroll. `hideNow` puts a class on `<html>` inside the event (the CSS hides `#root`) before React draws the lock,
+  because an iPhone snapshots the app switcher as the page goes. The transcript stays mounted, hidden: it lives only in
+  `ConversationView`'s state, so unmounting would end the chat. The lock is a modal `<dialog>` portalled to `<body>`,
+  outside `#root`, Escape refused; a dialog open in the app is closed first. The server checks the PIN (scrypt, like
+  the password; only `privateLock` ever goes back, in the settings); unlock tries count per user (`unlock:<id>`, 5 in 15
+  minutes, then 429 for 15), a wrong one answers 200 with `triesLeft` (a 401 would sign the page out), and the page
+  ends the chat at 0 (or on a 429 or 401): losing it is the worst a stranger with the phone can do. Setting, changing or
+  removing the PIN needs the account password, counted apart (`password:<id>`): otherwise whoever holds the unlocked
+  phone sets a PIN of their own in another tab and uses it on the locked one. Counts are in memory, like the login
+  throttle. Mutation-checked (27 route and watcher sabotages, then 7 in the page through the browser check, all
+  caught). In WebKit and Chromium at phone width, light and dark, with the reply and speech stubbed: the hide within the
+  event, the reply out of sight, still locked when shown again and on Escape, a wrong PIN counted, the PIN and the
+  password unlocking, reading aloud stopped, 5 minutes idle (fake clock) locking and a key or scroll putting it off,
+  five wrong tries ending the chat, and no lock once it's off. **Not checked on a real iPhone:** whether the app
+  switcher's snapshot lands before the event (the owner's phone is the check).
 - **`[no extraction]` keeps one message and its reply out of everything learned from a chat**
   (`shared/no-extraction.ts`, `messages.no_extraction`, migration 015; owner's request, 2026-11-18:
   something shared that shouldn't be auto-saved as a memory, sensitive or not). The marker is parsed on
@@ -1056,13 +1076,14 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/pocket-tts.ts`, `deploy/pocket-tts/` | Pocket TTS, reading aloud's second engine: `pocketTts` (a client per language server, one request at a time), `pocketVoices`; the image (CPU PyTorch, weights and voices baked in) and the chart's `pocketTts` |
 | `shared/stretch.ts` | the reading-aloud speed: the slider's range and step (`isSpeechRate`, `toSpeechRate`, `SPEECH_RATE_MARKS`), `stretcher` (WSOLA on the stream, pitch kept, the pace asked per frame), `stretchAll` |
 | `CHANGELOG.md`, `shared/release-notes.ts`, `client/src/ReleaseNotes.tsx` | versions and release notes (the rule above): the file, its parser (`releaseNotes`, `releaseLabel`, `compareVersions`; the file's shape and its match with `package.json` are tested in `server/release-notes.test.ts`), the view Settings swaps to (the file is a lazy-loaded chunk, `?raw`; `Dockerfile.prod.dockerignore` lets it into the image build) and `PAGE_RELEASE` (the sidebar's `hearth v0.10.0 · ec05900`); CI's `release` job tags and publishes each new version |
-| `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.english_speech_rate`, `french_speech_rate`, `show_times`, migrations 024-025; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |
+| `server/user-settings.ts`, `client/src/SettingsDialog.tsx` | each user's own settings (`users.english_speech_rate`, `french_speech_rate`, `show_times`, migrations 024-025; `privateLock`, whether a PIN is set; `GET`/`PUT /settings`, also on `/me`); the Settings dialog (gear in the title bar): reading aloud for everyone, Debug and the admin's `ModelControls` (`ModelPicker.tsx`) |
 | `shared/speak-blocks.ts` | `markSpeakBlocks`: which top-level blocks of a reply get a paragraph speaker and the Markdown each reads, marked on the hast tree from a rehype plugin in `client/src/Markdown.tsx` (tested on react-markdown's real trees in `server/speak-blocks.test.ts`) |
 | `server/persona.ts` | who each user's assistant is: name and description (`personas`, `persona_history`, last 20 kept), `assistantNameFor` (used by the prompt, summaries and extraction); routes in `memory-routes.ts` (`GET`/`PUT /persona`, `POST /persona/restore`, `DELETE /persona/history/:id`), page in `client/src/MemoriesView.tsx` (its About <name> tab) |
 | `server/chat-notes.ts` | the model's private per-chat notes: `save_notes` tool and instructions, `getNotes`/`saveNotes` (user-scoped), `PrivateNotes` (in memory); read only by `bin/hearth chats notes` |
 | `shared/memory-budget.ts` | the memory allowance per reply (`MEMORY_BUDGET_TOKENS`), `estimateTokens` (re-exported by `context.ts`), `alwaysUse` for the Memories page's always-remembered counter |
 | `shared/no-extraction.ts` | the `[no extraction]` marker (`parseNoExtraction`) and its label; the flag is `messages.no_extraction`, read by `extract.ts`, `summarize.ts`, `retitle.ts`, `search.ts` and the title logic in `chat.ts` |
 | `server/private-chat.ts` | private chats: history parsing and limits from the browser, `PrivateSearches` (in memory) |
+| `server/private-lock.ts`, `shared/private-lock.ts`, `client/src/private-lock.ts`, `client/src/PrivateLock.tsx` | the private-chat lock: `PUT`/`DELETE /private-lock` (the PIN, with the account password), `POST /private-lock/unlock` (PIN or password; `triesLeft`, then 429), `hasPrivateLock`; the shared rules (`isPin`, `PRIVATE_IDLE_MS`, `MAX_UNLOCK_TRIES`); `watchForLock` (when it locks; tested in `server/private-lock-watch.test.ts`), `hideNow`/`showAgain`; the lock screen; Settings' Private chats section is `PrivateChatLock` in `SettingsDialog.tsx`; the wiring is in `ChatApp.tsx` |
 | `shared/plain-symbols.ts` | LaTeX symbol markup → plain characters, gpt-oss citation marks dropped; imported by server and client |
 | `shared/think-effort.ts` | Think effort levels (Medium/High/Max), labels, `higherEffort` for "Think harder"; budgets from `config.thinkingBudgets` |
 | `shared/time-gap.ts` | a break between two messages in words (3 h or more): the model's pause note (`server/pause.ts`) and the chat's "4 days later" divider |

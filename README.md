@@ -938,3 +938,15 @@ approved on the card), but the waiting request is held in server memory only, fo
 drops it and Retry asks again. "Not saved" means not on disk in hearth: while a reply is being written
 the text passes through Ollama (which keeps it in its cache until other chats push it out) and your
 reverse proxy, and an approved search sends its query out like any other.
+
+**Locking a private chat.** Set a PIN (4 to 8 digits) in **Settings → Private chats**, and a private chat with
+messages locks the moment you leave the page (another app or tab, the home screen, the phone locking, a minimized
+window) or after 5 minutes with no touch, key or scroll; reading aloud stops too. The lock screen covers the whole
+app; your PIN, or your account password (**Forgot it?**), brings the chat back, and **End this chat** ends it. Five
+wrong tries in 15 minutes end the chat instead of showing it (it only lives in the page, so nothing of it is kept),
+and the server refuses further tries for 15 minutes. The PIN is checked by the server and stored as a hash like your
+password, never on the phone; setting, changing or turning it off asks for your password, so someone holding your
+unlocked phone can't set a PIN of their own and use it on a locked chat. It hides the chat from whoever picks up
+the phone or walks past the screen: anyone with your browser's developer tools could still read the page's
+memory, and your saved chats are only as private as your sign-in (`PUT`/`DELETE /api/private-lock`, `POST
+/api/private-lock/unlock`).

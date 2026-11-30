@@ -23,6 +23,16 @@ export class LoginThrottle {
     return Math.max(0, lockedUntil - this.now());
   }
 
+  /** Failures left before the key locks: all of them with none in the current window, 0 while it's locked. */
+  triesLeft(key: string): number {
+    const t = this.now();
+    const e = this.entries.get(key);
+    if (!e) return this.maxFailures;
+    if (e.lockedUntil > t) return 0;
+    if (t - e.windowStart > this.windowMs) return this.maxFailures;
+    return this.maxFailures - e.failures;
+  }
+
   fail(key: string): void {
     const t = this.now();
     let e = this.entries.get(key);

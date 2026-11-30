@@ -4,10 +4,11 @@
 // title's line, swap the dialog over to what changed in each version, and back. The × at the end of that line
 // closes it, and the line stays at the top as the dialog scrolls: on a phone the dialog fills the screen, so the
 // backdrop is a sliver to tap and Close is at the bottom of a long page.
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { isPin, MAX_UNLOCK_TRIES, PIN_MAX_DIGITS, PIN_MIN_DIGITS } from '../../shared/private-lock.ts';
 import { voiceLabel, type SpeechLanguage } from '../../shared/speech.ts';
 import { SPEECH_RATE_MARKS, SPEECH_RATE_MAX, SPEECH_RATE_MIN, SPEECH_RATE_STEP, speechRateLabel } from '../../shared/stretch.ts';
-import { ApiError, type ActiveModel, type ModelPause, type UserSettings } from './api.ts';
+import { api, ApiError, type ActiveModel, type ModelPause, type UserSettings } from './api.ts';
 import { ModelControls } from './ModelPicker.tsx';
 import { ReleaseNotes } from './ReleaseNotes.tsx';
 import { SpeakButton, SpeakerIcon } from './SpeakButton.tsx';
@@ -18,13 +19,15 @@ type Props = {
   isAdmin: boolean;
   settings: UserSettings;
   onSettings: (patch: { showTimes: boolean }) => Promise<void>;
+  /** The private-chat lock was turned on or off here. */
+  onPrivateLock: (on: boolean) => void;
   onClose: () => void;
   pausedUntil: string | null;
   onPause: (pause: ModelPause | null) => void;
   onSwitched: (active: ActiveModel) => void;
 };
 
-export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onClose, pausedUntil, onPause, onSwitched }: Props) {
+export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPrivateLock, onClose, pausedUntil, onPause, onSwitched }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   // A tap or click on the dimmed backdrop closes it, as Escape does: a modal dialog reports those as
   // clicks on itself, outside its box. Only when the press started out there too, so a text selection
@@ -81,6 +84,7 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onClo
           </p>
         )}
         <ReadingAloud assistant={assistant} onError={setError} />
+        <PrivateChatLock on={!!settings.privateLock} onChange={onPrivateLock} />
         {isAdmin && (
           <section className="settings-section" aria-labelledby="settings-debug">
             <h3 id="settings-debug">Debug</h3>
@@ -111,6 +115,112 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onClo
         </button>
       </div>
     </dialog>
+  );
+}
+
+/**
+ * Private chats: a PIN that locks them (server/private-lock.ts; the page's side is private-lock.ts and
+ * PrivateLock.tsx). Setting, changing or turning it off takes the account's password, so whoever is holding an
+ * unlocked phone can't set a PIN of their own and use it on a locked chat.
+ */
+function PrivateChatLock({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  const [form, setForm] = useState<'set' | 'off' | null>(null);
+  const [pin, setPin] = useState('');
+  const [again, setAgain] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+  const close = () => {
+    setForm(null);
+    setPin('');
+    setAgain('');
+    setPassword('');
+    setError('');
+  };
+  const digits = (set: (value: string) => void) => (e: { target: { value: string } }) => set(e.target.value.replace(/\D/g, ''));
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    if (form === 'set' && !isPin(pin)) return setError(`A PIN is ${PIN_MIN_DIGITS} to ${PIN_MAX_DIGITS} digits.`);
+    if (form === 'set' && pin !== again) return setError("The two PINs don't match.");
+    if (!password) return setError("Your password too, to show it's you.");
+    setBusy(true);
+    try {
+      const result = form === 'set' ? await api.setPrivatePin(pin, password) : await api.removePrivatePin(password);
+      onChange(result.privateLock);
+      setDone(result.privateLock ? (on ? 'PIN changed.' : 'PIN set: private chats lock now.') : 'The lock is off.');
+      close();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't save that.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const start = (which: 'set' | 'off') => () => {
+    setDone('');
+    setForm(which);
+  };
+  return (
+    <section className="settings-section" aria-labelledby="private-lock-heading">
+      <h3 id="private-lock-heading">Private chats</h3>
+      <p className="muted small">
+        {on ? 'Your private chats lock with your PIN' : 'Set a PIN, and a private chat locks'} as soon as you leave the page
+        (another app or tab, the home screen, the phone locking) or after 5 minutes untouched, and reading aloud stops. Your PIN,
+        or your password, unlocks it; {MAX_UNLOCK_TRIES} wrong tries end the chat.
+      </p>
+      {done && (
+        <p className="small" role="status">
+          {done}
+        </p>
+      )}
+      {form ? (
+        <form className="private-lock-form" onSubmit={save}>
+          {form === 'set' && (
+            <>
+              <label>
+                {on ? 'New PIN' : 'PIN'} ({PIN_MIN_DIGITS} to {PIN_MAX_DIGITS} digits)
+                <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={PIN_MAX_DIGITS} autoComplete="off" value={pin} onChange={digits(setPin)} />
+              </label>
+              <label>
+                The PIN again
+                <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={PIN_MAX_DIGITS} autoComplete="off" value={again} onChange={digits(setAgain)} />
+              </label>
+            </>
+          )}
+          <label>
+            Your password
+            <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          </label>
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="private-lock-actions">
+            <button type="submit" disabled={busy}>
+              {form === 'off' ? 'Turn the lock off' : on ? 'Change the PIN' : 'Set the PIN'}
+            </button>
+            <button type="button" className="link" onClick={close}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="private-lock-actions">
+          <button type="button" onClick={start('set')}>
+            {on ? 'Change the PIN' : 'Set a PIN'}
+          </button>
+          {on && (
+            <button type="button" className="link" onClick={start('off')}>
+              Turn the lock off
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

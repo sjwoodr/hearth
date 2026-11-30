@@ -87,6 +87,31 @@ button.icon:hover, button.link:hover { color: var(--accent); }
   background: var(--bg); color: var(--text);
 }
 
+/* ── the private-chat lock (PrivateLock.tsx, private-lock.ts) ── */
+/* Set within the event that locks, before React draws the lock screen: the whole app is off the screen at once. */
+.private-locked #root { display: none !important; }
+.private-lock { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; border: 0; padding: 16px;
+  background: var(--bg); color: var(--text); }
+.private-lock[open] { display: grid; place-items: center; grid-template-columns: minmax(0, 1fr); }
+.private-lock::backdrop { background: var(--bg); }
+.private-lock-card { width: 100%; max-width: 360px; display: grid; gap: 1rem; padding: 2rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.private-lock-card h1 { margin: 0; font-size: 1.25rem; text-align: center; }
+.private-lock-card p { margin: 0; }
+.private-lock-card label { display: grid; gap: 0.35rem; font-size: 0.9rem; color: var(--muted); }
+/* 1.25rem: big enough to type on, and over 16 px so an iPhone doesn't zoom in on it. */
+/* width: an input's own width (about 20 characters, wide at this size) would push the card past a phone's edge. */
+.private-lock-card input { width: 100%; min-width: 0; font: inherit; font-size: 1.25rem; letter-spacing: 0.25em; padding: 0.55rem 0.7rem;
+  border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.private-lock-links { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
+.private-lock-links button.link { padding: 0.3rem 0; }
+/* Its settings (SettingsDialog): set, change or turn off the PIN, each with the account's password. */
+.private-lock-form { display: grid; gap: 0.6rem; margin-top: 0.4rem; }
+.private-lock-form label { display: grid; gap: 0.25rem; font-size: 0.9rem; color: var(--muted); }
+.private-lock-form input { font: inherit; font-size: max(1rem, 16px); padding: 0.45rem 0.6rem; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text); width: 100%; max-width: 16rem; min-width: 0; }
+.private-lock-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.3rem; }
+
 /* ── chat layout ── */
 .chat-app { display: grid; grid-template-columns: 280px 1fr; height: 100dvh; }
 .sidebar {

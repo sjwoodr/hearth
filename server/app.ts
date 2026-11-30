@@ -7,6 +7,7 @@ import { registerModelRoutes } from './model-routes.ts';
 import { callsModel } from './model-pause.ts';
 import { assistantNameFor } from './persona.ts';
 import { registerSettingsRoutes, userSettings } from './user-settings.ts';
+import { registerPrivateLockRoutes } from './private-lock.ts';
 import type { DB } from './db.ts';
 import { registerHealthRoutes, type ModelsProbe } from './health.ts';
 import { getDummyHash, verifyPassword } from './passwords.ts';
@@ -150,6 +151,7 @@ export function createApp(opts: AppOptions) {
   registerWordRoutes(authed, opts.lookupWord);
   registerSpeechRoutes(authed, db, opts.speech);
   registerSettingsRoutes(authed, db);
+  registerPrivateLockRoutes(authed, db);
   // The model's eyes on its own pictures: what each shows (background, as photos are described), and a comment when asked.
   const eyes = drawingEyes({
     describeImages: opts.describeImages,

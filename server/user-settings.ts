@@ -1,5 +1,6 @@
 // A user's own settings, from the Settings dialog: how fast replies are read aloud, per language (a
-// learner may want French slower than English), and whether every message shows when it was sent. Both only change what that user sees and hears; the voices themselves
+// learner may want French slower than English), whether every message shows when it was sent, and whether
+// their private chats lock (a PIN is set; private-lock.ts sets it and checks it, and never sends it back). Both only change what that user sees and hears; the voices themselves
 // live with the speech routes (speech.ts), and what only admins may change with the model routes.
 import type { Hono } from 'hono';
 import { SPEECH_LANGUAGES, type SpeechLanguage } from '../shared/speech.ts';
@@ -9,20 +10,23 @@ import type { SessionUser } from './sessions.ts';
 
 type Env = { Variables: { user: SessionUser } };
 
-export type UserSettings = { speechRates: Record<SpeechLanguage, SpeechRate>; showTimes: boolean };
+export type UserSettings = { speechRates: Record<SpeechLanguage, SpeechRate>; showTimes: boolean; privateLock: boolean };
 
 // Fixed column names, so nothing from a request is ever put into the SQL.
 const RATE_COLUMN: Record<SpeechLanguage, string> = { english: 'english_speech_rate', french: 'french_speech_rate' };
 
 export function userSettings(db: DB, userId: number): UserSettings {
-  const row = db.prepare('SELECT english_speech_rate, french_speech_rate, show_times FROM users WHERE id = ?').get(userId) as
-    | { english_speech_rate: number; french_speech_rate: number; show_times: number }
+  const row = db
+    .prepare('SELECT english_speech_rate, french_speech_rate, show_times, private_pin_hash IS NOT NULL AS private_lock FROM users WHERE id = ?')
+    .get(userId) as
+    | { english_speech_rate: number; french_speech_rate: number; show_times: number; private_lock: number }
     | undefined;
   // A rate no longer offered (the list changed) reads as normal speed.
   const rate = (value: number | undefined): SpeechRate => (isSpeechRate(value) ? toSpeechRate(value) : 1);
   return {
     speechRates: { english: rate(row?.english_speech_rate), french: rate(row?.french_speech_rate) },
     showTimes: row?.show_times === 1,
+    privateLock: row?.private_lock === 1,
   };
 }
 
