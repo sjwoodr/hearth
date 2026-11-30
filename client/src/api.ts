@@ -1,5 +1,5 @@
 import type { SpeechLanguage } from '../../shared/speech.ts';
-import type { Drawing, DrawTier, EditSource, Shape, Tier } from '../../shared/drawing.ts';
+import type { Drawing, DrawingRole, DrawTier, EditSource, Shape, Tier } from '../../shared/drawing.ts';
 import type { Effort } from '../../shared/think-effort.ts';
 
 export class ApiError extends Error {
@@ -95,17 +95,22 @@ export type Me = {
   canDraw?: boolean;
   /** The tiers their card offers (Fast, Hi-Res), each with its model's name; none when they can't draw. */
   drawTiers?: DrawTier[];
+  /** The model that changes a picture (the card's Change it), when they may: its name. */
+  drawEdit?: string;
 };
 /** A chat model Ollama has; `capabilities` from Ollama (vision, thinking, tools). */
 /** `aliases`: other tags of the same weights, shown once. */
 export type ModelInfo = { name: string; size: number; parameterSize?: string; quantization?: string; capabilities: string[]; aliases?: string[] };
 export type ActiveModel = { model: string; default: string; isDefault: boolean; since?: string; by?: string; lastUsed?: string };
-/** The card's tiers, for an admin (server/drawing.ts): the catalog to pick from, and each tier's model and who may use it. */
+/**
+ * What an admin sets for drawing (server/drawing.ts): the catalog to pick from (`edits`: it can change a picture), and
+ * the model and users of each tier and of Changes (the model behind the card's Change it).
+ */
 export type DrawingTiers = {
-  catalog: { id: string; label: string; review: boolean }[];
-  tiers: Record<Tier, { model: string | null; users: 'admins' | 'everyone' }>;
+  catalog: { id: string; label: string; review: boolean; edits?: boolean }[];
+  tiers: Record<DrawingRole, { model: string | null; users: 'admins' | 'everyone' }>;
 };
-export type DrawingTierChange = Partial<Record<Tier, { model?: string | null; users?: 'admins' | 'everyone' }>>;
+export type DrawingTierChange = Partial<Record<DrawingRole, { model?: string | null; users?: 'admins' | 'everyone' }>>;
 /** An admin's pause on every model call: until when, since when and who (ISO times). */
 export type ModelPause = { until: string; since: string; by: string };
 export type Conversation = { id: number; title: string | null; created_at: string; updated_at: string };

@@ -2,7 +2,7 @@
 # Sets up stable-diffusion.cpp's sd-server on Linux, the image server hearth draws pictures through. It asks where
 # (default ~/src/other/sd.cpp). Safe to run again: each step checks first and does only what's missing or out of date.
 #   ./setup-sd-cpp.sh                          asks where; then folders, sd.cpp, the scripts and a key
-#   ./setup-sd-cpp.sh --models kroma,klein     the same, plus the models (about 24 GB; --models all is both)
+#   ./setup-sd-cpp.sh --models kroma,klein     the same, plus the models (about 24 GB; flux3 too; all: ~30 GB)
 #   ./setup-sd-cpp.sh --dir ~/sd.cpp           no question: set up there
 #   ./setup-sd-cpp.sh --backend cpu            vulkan (a new install's default, any GPU vendor), rocm or cpu
 #   ./setup-sd-cpp.sh --build                  build from source even when the release's own build runs here
@@ -16,7 +16,7 @@
 #    glibc, as on Ubuntu 24.04) the same release is built from source (git, cmake, a C++ compiler and, for Vulkan,
 #    libvulkan-dev, glslc and spirv-headers). Each build goes in releases/<tag>-<backend>, and bin is a symlink to the current
 #    one; the one before is kept. A running server carries on with the old build until it's restarted.
-# 3. serve.sh, the *-sd-cpp.sh scripts and run-klein-cli.sh/run-kroma-cli.sh from this folder, when they differ
+# 3. serve.sh, the *-sd-cpp.sh scripts and the run-*-cli.sh scripts (klein, kroma, flux3) from this folder, when they differ
 #    (the old copy is kept, dated).
 # 4. api-key.txt: a new random key when there's none (readable by you only). It's never printed.
 # 5. With --models, the model files from Hugging Face, each checked against its SHA-256 once downloaded. A file
@@ -28,12 +28,15 @@ set -euo pipefail
 repo=leejet/stable-diffusion.cpp
 default_dir=$HOME/src/other/sd.cpp
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-scripts=(serve.sh start-sd-cpp.sh stop-sd-cpp.sh logs-sd-cpp.sh status-sd-cpp.sh run-klein-cli.sh run-kroma-cli.sh)
+scripts=(serve.sh start-sd-cpp.sh stop-sd-cpp.sh logs-sd-cpp.sh status-sd-cpp.sh run-klein-cli.sh run-kroma-cli.sh run-flux3-cli.sh)
 
 # The models, by set: where each goes under models/, its size and SHA-256 (Hugging Face's own), and its source.
 # Kroma: Krea 2 turbo, a Krea 2 fine-tune (the Krea 2 Community License allows commercial use under a revenue cap and
 # asks whoever deploys it to filter or review what's drawn), with Qwen3-VL-4B and the Wan 2.1 VAE (both Apache 2.0);
 # sd-server's recipe krea2-turbo. klein: FLUX.2 klein 4B, Qwen3-4B and the FLUX.2 VAE (all Apache 2.0); flux2-klein-4b.
+# flux3: FLUX.3 Image Klein (unsloth's Q8_0; the FLUX Kommunity License: commercial use of what's drawn under a revenue
+# cap, with filters or a review of what's drawn), which draws and changes pictures, with Kroma's text encoder and
+# klein's VAE (so beside those it adds 6.1 GB); flux3-klein. A file in two sets is downloaded once.
 catalog=(
   'kroma|diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf|10519171712|b23a9beb218bd680787119277c1edb2f25c735a0d5d1b657ab41c63eb83e1409|https://huggingface.co/ZeroWw/krea2-kroma-q6k-cpu/resolve/main/kroma-v0.3.1-turbo-opd-Q6_K.gguf'
   'kroma|text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf|4280406144|054721f478bc5fa6beffb7f38eae575d45298f88cbb8d2f83ef675a727863eb1|https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q8_0.gguf'
@@ -41,6 +44,9 @@ catalog=(
   'klein|diffusion_models/flux-2-klein-4b-Q8_0.gguf|4300629440|0bba6951258ec8f92d51114a8fa13e66828297bfff58a738f52729b3ef66fa28|https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q8_0.gguf'
   'klein|text_encoders/Qwen3-4B-Q8_0.gguf|4280405792|eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d|https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q8_0.gguf'
   'klein|vae/flux2-vae.safetensors|336211292|868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3|https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors'
+  'flux3|diffusion_models/flux-3-image-klein-Q8_0.gguf|6092755872|af562de40a975439a0f55340221bf48c951e2fc5ad0e11df0bdd73c8091eefcf|https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/main/flux-3-image-klein-Q8_0.gguf'
+  'flux3|text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf|4280406144|054721f478bc5fa6beffb7f38eae575d45298f88cbb8d2f83ef675a727863eb1|https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q8_0.gguf'
+  'flux3|vae/flux2-vae.safetensors|336211292|868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3|https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors'
 )
 
 say() { printf '%s\n' "$*"; }
@@ -75,9 +81,9 @@ done
 sets=()
 for s in ${models//,/ }; do
   case $s in
-    all) sets=(kroma klein) ;;
-    kroma|klein) [[ " ${sets[*]-} " == *" $s "* ]] || sets+=("$s") ;;
-    *) die "no model set '$s' (there are: kroma, klein, all)" ;;
+    all) sets=(kroma klein flux3) ;;
+    kroma|klein|flux3) [[ " ${sets[*]-} " == *" $s "* ]] || sets+=("$s") ;;
+    *) die "no model set '$s' (there are: kroma, klein, flux3, all)" ;;
   esac
 done
 
@@ -290,12 +296,15 @@ fi
 step '5. Models'
 problems=()
 if [ ${#sets[@]} -eq 0 ]; then
-  say '  none asked for (--models kroma, klein or all)'
+  say '  none asked for (--models kroma, klein, flux3 or all)'
 else
-  todo=() need=0
+  todo=() need=0 seen=' '
   for entry in "${catalog[@]}"; do
     IFS='|' read -r set file size sha url <<<"$entry"
     [[ " ${sets[*]} " == *" $set "* ]] || continue
+    # Sets share files (FLUX.3 uses Kroma's text encoder and klein's VAE): each file once.
+    [[ $seen == *" $file "* ]] && continue
+    seen+="$file "
     dest=$dir/models/$file
     # An older flat layout kept the files straight in models/: move one with the right size into its folder.
     flat=$dir/models/$(basename "$file")
@@ -339,7 +348,7 @@ fi
 
 step 'Done'
 say "  start the server:  $dir/start-sd-cpp.sh   (then status-sd-cpp.sh, logs-sd-cpp.sh, stop-sd-cpp.sh)"
-say "  draw a test picture: $dir/run-klein-cli.sh or run-kroma-cli.sh   (into $dir/out)"
+say "  draw a test picture: $dir/run-klein-cli.sh, run-kroma-cli.sh or run-flux3-cli.sh   (into $dir/out)"
 say "  hearth's settings: HEARTH_DRAWING_URL=http://<this machine>:1234, and the key in $key"
 say '  a firewall, if this machine runs one, must let hearth reach TCP port 1234 (this script never changes it)'
 if [ ${#problems[@]} -gt 0 ]; then

@@ -24,6 +24,15 @@ export const isTier = (value: unknown): value is Tier => value === 'fast' || val
 export type DrawTier = { id: Tier; model: string; edits?: boolean };
 
 /**
+ * What an admin sets in Settings (server/drawing.ts): the card's two tiers, and the model that changes a picture (the
+ * card's Change it, from a photo or a picture drawn here), each with who may use it. Changes default to Fast's model
+ * for Fast's users, which is how they worked before they had their own setting.
+ */
+export const DRAWING_ROLES = ['fast', 'hires', 'edit'] as const;
+export type DrawingRole = (typeof DRAWING_ROLES)[number];
+export const ROLE_LABEL: Record<DrawingRole, string> = { ...TIER_LABEL, edit: 'Changes' };
+
+/**
  * What an offer asks to change instead of drawing something new: the photo the user sent last ("photo"), or the last
  * picture drawn in this chat ("picture"). The page sends that picture with the card's Change it, from what it holds:
  * pictures are never stored, so after a reload there's only drawing it new.

@@ -21,6 +21,14 @@ const KROMA_DRAWING = {
   recipe: 'krea2-turbo',
   models: 'diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors',
 };
+/**
+ * FLUX.3 Image Klein (unsloth's Q8_0 GGUF), which draws and changes pictures: in the catalog beside the others, never a
+ * default, so an admin chooses it for a tier or for changes. It shares Kroma's text encoder and klein's VAE.
+ */
+const FLUX3_DRAWING = {
+  recipe: 'flux3-klein',
+  models: 'diffusion_model=diffusion_models/flux-3-image-klein-Q8_0.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/flux2-vae.safetensors',
+};
 
 export const config = {
   root,
@@ -105,9 +113,10 @@ export const config = {
   // machine with a GPU, started with --model-dir. Empty: the model is never offered draw_picture. Every picture
   // names its recipe and files (ids from the server's /sdcpp/v1/model-files), so another client's model can't
   // be left current under it. The catalog (HEARTH_DRAWING_CATALOG, JSON) lists the models; without it, the
-  // configured model (RECIPE/MODELS/STEPS/CFG_SCALE, default Kroma) and hearth's Kroma beside any other. The card
-  // offers two tiers: Fast (default the first model, for FAST_USERS, else USERS) and Hi-Res (default the second,
-  // admins only; "off" for none); an admin changes both in Settings. A model marked `review` (Kroma: its licence
+  // configured model (RECIPE/MODELS/STEPS/CFG_SCALE, default Kroma), hearth's Kroma beside any other, and FLUX.3. The
+  // card offers two tiers: Fast (default the first model, for FAST_USERS, else USERS) and Hi-Res (default the second,
+  // admins only; "off" for none); Change it uses EDIT's model (default Fast's, if it changes pictures; "off" for none)
+  // for EDIT_USERS (default Fast's). An admin changes all three in Settings. A model marked `review` (Kroma: its licence
   // asks for review of what's drawn) is admins only whatever its tier allows. The API key: sd-server's
   // --api-key-file, sent as a Bearer token. FALLBACK_URL: a second sd-server (slower, e.g. an integrated GPU) that
   // draws when the first is off or lacks the model; its key is FALLBACK_API_KEY, else the same key.
@@ -123,9 +132,11 @@ export const config = {
       ? { url: env('HEARTH_DRAWING_FALLBACK_URL', ''), apiKey: env('HEARTH_DRAWING_FALLBACK_API_KEY', '') || undefined }
       : undefined,
     kroma: KROMA_DRAWING,
+    flux3: FLUX3_DRAWING,
     catalog: env('HEARTH_DRAWING_CATALOG', ''),
     fast: { model: env('HEARTH_DRAWING_FAST', '') || undefined, users: drawingUsers(env('HEARTH_DRAWING_FAST_USERS', '')) },
     hires: { model: env('HEARTH_DRAWING_HIRES', '') || undefined, users: drawingUsers(env('HEARTH_DRAWING_HIRES_USERS', '')) },
+    edit: { model: env('HEARTH_DRAWING_EDIT', '') || undefined, users: drawingUsers(env('HEARTH_DRAWING_EDIT_USERS', '')) },
   },
   memoryIdleMinutes: Number(env('HEARTH_MEMORY_IDLE_MINUTES', '5')),
   systemPromptPath: path.resolve(root, env('HEARTH_SYSTEM_PROMPT', './prompts/system.md')),

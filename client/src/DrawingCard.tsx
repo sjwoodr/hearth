@@ -4,8 +4,8 @@
 // and description make the same picture) and nothing else. Fast or Hi-Res: the tiers this user may use (an admin
 // sets each one's model, and who may use it); the toggle shows only when there's a choice, and the last one picked
 // is remembered in this browser. An offer to change a picture (a photo they sent, or one drawn here) offers both:
-// Change it, with Fast's model and the picture this page still holds (`source`), or Draw a new one from the
-// description, with either tier; without the picture (a reload) there's only drawing it new.
+// Change it, with the Changes model (an admin's setting, `drawEdit`) and the picture this page still holds (`source`),
+// or Draw a new one from the description, with either tier; without the picture (a reload) there's only drawing it new.
 import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SEED,
@@ -159,6 +159,8 @@ type Props = {
   drawing: Drawing;
   /** The tiers this user may draw with (Fast, Hi-Res), each with its model's name; none: they can't draw here. */
   drawTiers: DrawTier[];
+  /** The model that changes pictures (an admin's Changes setting), if this user may change them: its name. */
+  drawEdit?: string;
   /** What became of the card, for the message it belongs to. */
   onChange?: (drawing: Drawing) => void;
   /** For an offer to change a picture: that picture, while this page still has it (a photo's data: URL or a drawn one's blob: URL). */
@@ -167,12 +169,11 @@ type Props = {
   assistant?: string;
 };
 
-export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChange, source, assistant = 'hearth' }: Props) {
+export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdit, onChange, source, assistant = 'hearth' }: Props) {
   const canDraw = drawTiers.length > 0;
   const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
-  const fast = drawTiers.find((t) => t.id === 'fast');
-  // Change it needs an offer to change, the picture on this page, and a Fast model that edits.
-  const canChange = !!drawing.edit && !!source && !!fast?.edits;
+  // Change it needs an offer to change, the picture on this page, and a Changes model this user may use.
+  const canChange = !!drawing.edit && !!source && !!drawEdit;
   const [picked, setPicked] = useState<How | null>(null);
   const how: How = picked ?? (canChange ? 'change' : 'new');
   const [change, setChange] = useState(drawing.change ?? drawing.prompt);
@@ -245,7 +246,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     setCommenting(false);
     setWorking({ since: Date.now(), progress: null, stop });
     try {
-      // A change is always Fast's: the server takes no tier with it.
+      // A change goes to the Changes model (an admin's setting): the server takes no tier with it. Recorded as Fast's.
       const use = mode === 'change' ? 'fast' : again !== undefined ? tierFor(drawTiers, drawnTier) : tierFor(drawTiers, tier);
       let picture: string | undefined;
       if (mode === 'change') {
@@ -511,7 +512,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
     ? null
     : !source
       ? `The ${which} to change isn't on this page (pictures aren't kept), so this draws a new one from the description.`
-      : `Fast's model can't change pictures, so this draws a new one from the description.`;
+      : `Changing pictures isn't open to you here, so this draws a new one from the description.`;
   const text = changing ? change : prompt;
   return (
     <div className="drawing-card" role="group" aria-label={drawing.edit ? `A change to the ${which}` : 'Picture to draw'}>
@@ -526,7 +527,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
               aria-checked={how === h}
               className={`chip${how === h ? ' on' : ''}`}
               disabled={!!working}
-              title={h === 'change' ? `Changes this ${which} with Fast (${fast!.model})` : 'Draws a new picture from the description, with any model'}
+              title={h === 'change' ? `Changes this ${which} with ${drawEdit}` : 'Draws a new picture from the description, with any model'}
               onClick={() => setPicked(h)}
             >
               {h === 'change' ? 'Change it' : 'Draw a new one'}
@@ -606,7 +607,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, onChang
           {!working && (
             <p className="small muted">
               {changing
-                ? `Changes are made with Fast (${fast!.model}). Nothing is sent unless you say so, and the result isn't kept: download it if you want it.`
+                ? `Changes are made with ${drawEdit}. Nothing is sent unless you say so, and the result isn't kept: download it if you want it.`
                 : "Nothing is drawn unless you say so. The picture isn't kept: download it if you want it."}
             </p>
           )}

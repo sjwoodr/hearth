@@ -54,6 +54,8 @@ type Props = {
   showTimes?: boolean;
   /** The tiers this user may draw with (Fast, Hi-Res), on a reply that offered a picture; none: no Draw button. */
   drawTiers?: DrawTier[];
+  /** The model that changes pictures, if this user may (`/me`'s drawEdit): its name. */
+  drawEdit?: string;
 };
 
 /**
@@ -159,7 +161,7 @@ const thinkHelp = (setting: ThinkSetting, assistant: string): string =>
     off: 'Think: Off. Every reply is fast, with no reasoning first.',
   })[setting];
 
-export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan, showTimes = false, drawTiers = NO_TIERS }: Props) {
+export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan, showTimes = false, drawTiers = NO_TIERS, drawEdit }: Props) {
   const id = privateChat ? undefined : storedId;
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   // A private chat's id for the server (its reply, stop and search card), for the life of this view.
@@ -749,6 +751,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
                 highlight={!!highlight?.ids.includes(m.id)}
                 showTime={showTimes}
                 drawTiers={drawTiers}
+                drawEdit={drawEdit}
                 onDrawing={onDrawing}
                 editSource={editSources.get(m.id)}
                 // Their own saved messages (any in a private chat), and not while a reply is being written.
@@ -995,6 +998,7 @@ type BubbleProps = {
   showTime?: boolean;
   /** The tiers this user may draw with on a reply's picture card; none: no Draw button. */
   drawTiers?: DrawTier[];
+  drawEdit?: string;
   /** What became of a reply's picture card (drawn, declined), kept on the message so a private chat sends it back. */
   onDrawing?: (messageId: number, drawing: Drawing) => void;
   /** For a card offering to change a picture: that picture, while this page has it. */
@@ -1023,7 +1027,7 @@ function sentLabel(sqliteUtc: string): { short: string; full: string } {
 /** A fenced code block (``` or ~~~) anywhere in the text: the only replies that get Show raw. */
 const hasCodeFence = (text: string) => /^ {0,3}(`{3,}|~{3,})/m.test(text);
 
-const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, drawTiers = NO_TIERS, onDrawing, editSource, onDelete }: BubbleProps) {
+const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, drawTiers = NO_TIERS, drawEdit, onDrawing, editSource, onDelete }: BubbleProps) {
   const { id, role, content } = message;
   // Raw: a reply's text exactly as stored, Markdown and all, to read or copy as sent.
   const [raw, setRaw] = useState(false);
@@ -1066,6 +1070,7 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
           pictureKey={id}
           drawing={message.drawing}
           drawTiers={drawTiers}
+          drawEdit={drawEdit}
           onChange={(drawing) => id !== undefined && onDrawing?.(id, drawing)}
           {...(editSource ? { source: editSource } : {})}
           {...(assistant ? { assistant } : {})}

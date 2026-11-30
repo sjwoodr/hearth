@@ -16,7 +16,7 @@ placeholders.
 **1. The main server (Windows, NVIDIA).** In an admin PowerShell, in a copy of [`win/`](win/README.md):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12 -Release master-1154-3d0df00 -Models kroma,klein
+powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12 -Release master-1154-3d0df00 -Models kroma,klein,flux3
 powercfg /change standby-timeout-ac 0      # don't sleep while plugged in (the lid stays open)
 powercfg /change hibernate-timeout-ac 0
 C:\sd\start-sd-cpp.ps1                     # when you want pictures; .\stop-sd-cpp.ps1, .\status-sd-cpp.ps1
@@ -66,9 +66,18 @@ drawing:
       recipe: krea2-turbo
       models: {diffusion_model: diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf, llm: text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf, vae: vae/wan_2.1_vae.safetensors}
       review: true                              # Krea 2's licence asks for review of what's drawn: admins only
+    - id: flux3                                 # draws and changes pictures; no tier starts on it
+      label: FLUX.3 Image Klein
+      recipe: flux3-klein
+      models: {diffusion_model: diffusion_models/flux-3-image-klein-Q8_0.gguf, llm: text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf, vae: vae/flux2-vae.safetensors}
   fast: {model: klein, users: everyone}
   hires: {model: kroma, users: admins}
+  edit: {model: klein, users: everyone}         # Changes, the card's Change it (the default: Fast's model and users)
 ```
+
+An admin can then pick FLUX.3 for Fast, Hi-Res or Changes in Settings (For everyone, Drawing), and choose who may
+use it. The backup can draw it only if it has its files too (`--models flux3`); otherwise, with the main server off,
+a picture on FLUX.3 says drawing is off.
 
 With NetworkPolicies, let the api pod reach both on TCP 1234 (an `ipBlock` for each address; the backup on the
 node itself works the same way, as the model gateway on the host network does).

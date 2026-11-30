@@ -64,6 +64,8 @@ export function createApp(opts: AppOptions) {
     // which tiers (Fast, Hi-Res) the card offers them.
     canDraw: !!opts.drawing?.allowed({ id, username, name, role: role as SessionUser['role'] }),
     drawTiers: opts.drawing?.tiersFor({ id, username, name, role: role as SessionUser['role'] }) ?? [],
+    // And the model that changes a picture (the card's Change it), when they may: its name.
+    drawEdit: opts.drawing?.editFor({ id, username, name, role: role as SessionUser['role'] }),
   });
 
   const app = new Hono<Env>();

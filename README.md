@@ -384,11 +384,12 @@ about half a minute, with **Download**. It works in private chats too.
 
 **Changing a picture.** Send a photo and ask for a change ("put a hat on him", "turn it into a watercolor"), or ask
 to change a picture hearth just drew ("make the sky darker"), and the card offers both: **Change it**, which sends
-that picture and the change (an instruction the model wrote, which you can edit) to Fast's model, if it's one that
-edits (FLUX.2 klein does; Kroma doesn't), so the rest of the picture stays as it was; or **Draw a new one**, from a
+that picture and the change (an instruction the model wrote, which you can edit) to the Changes model (an admin's
+setting below: FLUX.2 klein or FLUX.3 Image Klein can; Kroma can't), so the rest of the picture stays as it was; or **Draw a new one**, from a
 description of the whole picture with the change made, on either tier (Hi-Res for the detail, with the same seed for
 a similar composition). The picture to change comes from the page: the photo you sent last, or the last picture drawn
-in the chat, starting in its shape. Changing one took ~23-29 s on the GPU laptop. Pictures and photos are never
+in the chat, starting in its shape. Changing one took ~23-29 s on the GPU laptop with klein, ~53 s with FLUX.3, which
+kept the look of the picture better (a comparison on one picture and seed). Pictures and photos are never
 stored, so after a reload there's only Draw a new one. The model sees a photo you send with your message (as any
 photo), but never a picture it drew: it writes the change from its own description of it. After a picture is drawn,
 your next message carries a note that it's on your screen, so "now make it…" comes as a change to it, not a new
@@ -421,11 +422,11 @@ sd.cpp versions tested, to go back to if pictures start to differ. Set:
 | Setting | |
 |---|---|
 | `HEARTH_DRAWING_URL` | `sd-server`'s address, e.g. `http://192.168.1.20:1234`. Empty: off. |
-| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. `edits`: whether it can change a picture it's given (default: by recipe, true for `flux2-klein-4b`). Empty: the single model below. |
-| `HEARTH_DRAWING_FAST`, `HEARTH_DRAWING_HIRES` | Each tier's starting model, by catalog id. Default: the catalog's first for Fast, its second for Hi-Res (`off`: no Hi-Res). |
-| `HEARTH_DRAWING_FAST_USERS`, `HEARTH_DRAWING_HIRES_USERS` | Who may use each tier to start with: `admins` or `everyone`. Default: `HEARTH_DRAWING_USERS` for Fast, admins for Hi-Res. |
+| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. `edits`: whether it can change a picture it's given (default: by recipe, true for `flux2-klein-4b` and `flux3-klein`). Empty: the single model below, hearth's Kroma and FLUX.3. |
+| `HEARTH_DRAWING_FAST`, `HEARTH_DRAWING_HIRES`, `HEARTH_DRAWING_EDIT` | Each one's starting model, by catalog id: the tiers', and Changes' (the model behind Change it, which must be able to change pictures). Default: the catalog's first for Fast, its second for Hi-Res, Fast's for Changes if it can change pictures (`off`: no Hi-Res, or no Change it). |
+| `HEARTH_DRAWING_FAST_USERS`, `HEARTH_DRAWING_HIRES_USERS`, `HEARTH_DRAWING_EDIT_USERS` | Who may use each to start with: `admins` or `everyone`. Default: `HEARTH_DRAWING_USERS` for Fast, admins for Hi-Res, Fast's for Changes. |
 | `HEARTH_DRAWING_USERS` | Fast's default users when `HEARTH_DRAWING_FAST_USERS` is empty: `admins` (default) or `everyone`. Someone who may use neither tier sees the card without its buttons. |
-| `HEARTH_DRAWING_RECIPE`, `HEARTH_DRAWING_MODELS` | Without a catalog, one model: the recipe and its files as `slot=file id` pairs, with hearth's Kroma beside it as Hi-Res (needing review). Default: Kroma, `krea2-turbo` with `diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors`. |
+| `HEARTH_DRAWING_RECIPE`, `HEARTH_DRAWING_MODELS` | Without a catalog, one model: the recipe and its files as `slot=file id` pairs, with hearth's Kroma beside it as Hi-Res (needing review), and hearth's FLUX.3 Image Klein after it, chosen by no tier until an admin picks it. Default: Kroma, `krea2-turbo` with `diffusion_model=diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf,llm=text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,vae=vae/wan_2.1_vae.safetensors`. |
 | `HEARTH_DRAWING_STEPS`, `HEARTH_DRAWING_CFG_SCALE` | That model's steps and guidance, over the recipe's own. Empty: the recipe's (Kroma turbo: 8 and 1). |
 | `HEARTH_DRAWING_API_KEY` | The key, when `sd-server` runs with `--api-key-file` (it then refuses anyone without one). Sent as `Authorization: Bearer`. |
 | `HEARTH_DRAWING_FALLBACK_URL`, `HEARTH_DRAWING_FALLBACK_API_KEY` | A backup `sd-server`, slower, that draws when the first is off or lacks the model (same catalog). Its key defaults to `HEARTH_DRAWING_API_KEY`. Empty: no backup. |
@@ -440,9 +441,12 @@ moved. The backup is asked nothing while the main server is up, and gets 15 minu
 same seed draws the same composition on either, with some details different: another GPU and backend (CUDA on
 one, Vulkan on the other) works the numbers out a little differently, even on the same model and sd.cpp version.
 
-**Fast and Hi-Res.** The card offers two tiers, and remembers the one you picked last in this browser. An admin
-sets each tier's model (from the catalog) and who may use it (everyone, or admins only) in Settings, under For
-everyone → Drawing, for everyone at once and kept across restarts; the settings above are the starting point.
+**Fast, Hi-Res and Changes.** The card offers two tiers for a new picture, and remembers the one you picked last in
+this browser; Change it uses a third setting, Changes. An admin sets each one's model (from the catalog; Changes only
+lists models that can change pictures, and can be off) and who may use it (everyone, or admins only) in Settings, under
+For everyone → Drawing, for everyone at once and kept across restarts; the settings above are the starting point.
+Changes starts as Fast's model for Fast's users, how changes worked before they had their own setting; switching Fast
+afterwards doesn't move it.
 A model marked `review` is for admins only in any tier, whatever the tier allows, so opening a tier to everyone
 only takes effect with a model that doesn't need review. Someone who may use one tier sees no toggle. Each
 drawing keeps its tier with its seed, so Draw it again uses the same model (a seed repeats a picture only on
@@ -458,7 +462,12 @@ key is also said once in the log). The server draws one picture at a time; other
 The owner's setup: Fast is FLUX.2 klein 4B (`flux2-klein-4b`, Apache 2.0) with Qwen3-4B as its text encoder and
 the FLUX.2 VAE, for everyone; it fits the laptop's 8 GB and draws in 4 steps (an edit of a 1024x768 picture took
 ~25 s; plain pictures not timed yet). Hi-Res is Kroma (a Krea 2 fine-tune) with Qwen3-VL-4B and the Wan 2.1 VAE,
-for admins, for more detail. The server runs with `--flash-attn off,diffusion=on --vae-tiling` and
+for admins, for more detail. FLUX.3 Image Klein (`flux3-klein`, unsloth's Q8_0 GGUF, 5.6B, 16 steps; Kroma's
+Qwen3-VL-4B and klein's FLUX.2 VAE) is in the catalog for an admin to pick for Fast, Hi-Res or Changes: on the laptop a
+plain 1024x768 picture took ~31 s and a change ~53 s (76 s cold), and in a side-by-side on one picture its changes
+kept the scene exactly, as klein's do, with nearer Kroma's look; it isn't anyone's default. Its licence, the FLUX
+Kommunity License, allows commercial use of what's drawn under a revenue cap and asks for filters or a review of what's
+drawn, so whether everyone may use it is the admin's call (it isn't marked `review`). The server runs with `--flash-attn off,diffusion=on --vae-tiling` and
 `--weight-residency-ttl 1800`, which unloads an idle model after 30 minutes (the next picture reloads it).
 Check your model's licence before you share an install: Krea 2's community licence allows commercial use
 under a revenue cap and asks whoever deploys it to filter or review what's drawn, which is why hearth keeps

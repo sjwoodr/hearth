@@ -527,6 +527,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             assistant={assistantName}
             showTimes={settings.showTimes}
             drawTiers={me.drawTiers ?? []}
+            drawEdit={me.drawEdit}
             onCreated={(id) => {
               history.pushState(null, '', `#/c/${id}`);
               setActiveId(id);

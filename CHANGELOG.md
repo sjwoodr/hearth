@@ -21,6 +21,14 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.14.0] - 2026-11-29
+
+- **FLUX.3 Image Klein, when an admin chooses it.** Admins can pick FLUX.3 Image Klein for Fast, Hi-Res or for
+  changing pictures, in Settings → For everyone → Drawing, and choose whether everyone may use it. Its changes keep the
+  picture as it was while looking more like a Hi-Res picture. Nothing switches to it on its own.
+- **Admins choose the model that changes pictures.** Change it has its own setting now, Changes, with its own model and
+  who may use it. It starts as Fast's model, as before, and the card says which model makes the change.
+
 ## [0.13.0] - 2026-11-29
 
 - **Lock your private chats with a PIN.** Set one in Settings → Private chats, and a private chat locks the moment

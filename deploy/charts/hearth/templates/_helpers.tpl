@@ -105,7 +105,7 @@ capabilities:
 - name: HEARTH_DRAWING_CATALOG
   value: {{ toJson . | quote }}
 {{- end }}
-{{- range $tier := list "fast" "hires" }}
+{{- range $tier := list "fast" "hires" "edit" }}
 {{- with (index $.Values.drawing $tier) }}
 {{- if .model }}
 - name: HEARTH_DRAWING_{{ upper $tier }}

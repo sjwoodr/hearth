@@ -12,7 +12,7 @@ it, in `C:\sd`.
 | `stop-sd-cpp.ps1` | Stops the task and any sd-server on port 1234. |
 | `logs-sd-cpp.ps1` | Shows the log and follows it (`-Tail 200`, `-NoFollow`, `-Previous`). |
 | `status-sd-cpp.ps1` | Running or not, which build, uptime, priority, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
-| `run-klein-cli.ps1`, `run-kroma-cli.ps1` | Draw one picture on the running server with FLUX.2 klein or Kroma, over the same API as hearth, into `out\` (below). |
+| `run-klein-cli.ps1`, `run-kroma-cli.ps1`, `run-flux3-cli.ps1` | Draw one picture on the running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out\` (below); FLUX.3's also changes pictures you give it (`-In`). |
 
 The scripts find everything relative to their own folder, so a root other than `C:\sd` works too
 (`-Root`), but there's one task name and one port per machine.
@@ -43,7 +43,7 @@ server first if it runs from that one (`stop-sd-cpp.ps1`); the setup checks and 
 
 | Option | |
 |---|---|
-| `-Models kroma,klein` | Download those model sets (`all`: both). A file already there with the right size is kept, and a stopped download resumes. Each new file is checked against its SHA-256. |
+| `-Models kroma,klein` | Download those model sets (`kroma`, `klein`, `flux3`; `all`: every one). A file already there with the right size is kept, a file two sets share is downloaded once, and a stopped download resumes. Each new file is checked against its SHA-256. |
 | `-Verify` | Also check every model file that's already there against its SHA-256 (it reads all ~24 GB). A wrong file is reported, never replaced: move it away and run again. |
 | `-Backend cuda12,vulkan` | Which builds (`cuda12`, `vulkan`, `rocm`, `cpu`; one or more). A new install gets `cuda12` when NVIDIA's driver is there, else `vulkan`. A re-run keeps every build that's installed and brings them all to the same release; this adds others. `cuda12` is NVIDIA's (it also downloads the CUDA runtime, ~540 MB). |
 | `-Release <tag>` | A given release (e.g. `master-1154-3d0df00`) instead of the latest. |
@@ -70,25 +70,28 @@ moves it to `bin-<backend>` (the old `bin.prev`, if any, is left for you to dele
 |---|---|---|---|---|
 | `klein` | FLUX.2 klein 4B Q8_0, Qwen3-4B Q8_0 (text encoder), FLUX.2 VAE | 8.9 GB | `flux2-klein-4b` | Apache 2.0 |
 | `kroma` | Kroma turbo Q6_K (a Krea 2 fine-tune), Qwen3-VL-4B Q8_0 (text encoder), Wan 2.1 VAE | 15.1 GB | `krea2-turbo` | Krea 2 Community License; Apache 2.0 for the other two |
+| `flux3` | FLUX.3 Image Klein Q8_0 (unsloth's GGUF), with Kroma's Qwen3-VL-4B and klein's FLUX.2 VAE | 10.7 GB (6.1 GB beside the other two) | `flux3-klein` | FLUX Kommunity License; Apache 2.0 for the other two |
 
 hearth names a model by its recipe and its files' ids under `models\` (e.g.
 `diffusion_models/flux-2-klein-4b-Q8_0.gguf`), in `HEARTH_DRAWING_CATALOG` or the chart's `drawing.catalog`.
 `serve.cmd` starts on Kroma, so a request that names no model gets it; with only klein, change the start model
 there. Krea 2's licence allows commercial use under a revenue cap and asks whoever deploys it to filter or
-review what's drawn, which is why hearth keeps Kroma to admins.
+review what's drawn, which is why hearth keeps Kroma to admins. FLUX.3 Image Klein's (the FLUX Kommunity License) is
+much the same, with a higher cap: hearth leaves who may use it to the admin, in Settings, and no tier starts on it.
 
 ## Drawing a picture from the command line
 
-`run-klein-cli.ps1` and `run-kroma-cli.ps1` draw one picture on the running server (`start-sd-cpp.ps1`), the way
-hearth does: they check that the server has the model's recipe and files, send a request naming them (so the
-server loads that model for it), and poll the job until the picture is done, with each stage and its time. With no options they draw a test prompt at
-seed 42, 1024x768.
+`run-klein-cli.ps1`, `run-kroma-cli.ps1` and `run-flux3-cli.ps1` draw one picture on the running server
+(`start-sd-cpp.ps1`), the way hearth does: they check that the server has the model's recipe and files, send a request
+naming them (so the server loads that model for it), and poll the job until the picture is done, with each stage and
+its time. With no options they draw a test prompt at seed 42, 1024x768.
 
 ```powershell
 C:\sd\run-klein-cli.ps1
 C:\sd\run-kroma-cli.ps1 -Prompt "a lighthouse at dusk, oil painting" -Seed 7 -Shape portrait -Open
 C:\sd\run-klein-cli.ps1 -Seed -1                     # a random seed, printed and in the file name
 C:\sd\run-kroma-cli.ps1 -Server http://<machine>:1234 -KeyFile <its api-key.txt>   # another machine's server
+C:\sd\run-flux3-cli.ps1 -In photo.jpg -Prompt "Make it a snowy evening. Keep everything else the same."
 ```
 
 | Option | |
@@ -100,10 +103,12 @@ C:\sd\run-kroma-cli.ps1 -Server http://<machine>:1234 -KeyFile <its api-key.txt>
 | `-Out` | Where to save the PNG. By default `out\<model>-<date>-<time>-seed<N>.png` beside the script. |
 | `-Server`, `-KeyFile` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. A machine's name works: the script looks up its address (see Notes). |
 | `-Open` | Opens the picture when it's done. |
+| `-In` (FLUX.3 only) | Pictures to change, up to 10 (`-In scene.png,person.png`). Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG, so a photo's metadata (GPS included) stays on this machine. The result takes the first one's shape unless `-Shape` says otherwise; with `-In`, `-Prompt` says what to change. |
 
 Ctrl-C cancels the job on the server. A refused key, a model the server doesn't have, a server that doesn't answer
-or one that stops answering ends the script with a message and exit code 1. The two scripts are the same apart from the model block at the top,
-so each works on its own. Tested in Windows PowerShell 5.1 against the Linux backup's sd-server (a Radeon 780M):
+or one that stops answering ends the script with a message and exit code 1. klein's and Kroma's scripts are the same apart from
+the model block at the top, and FLUX.3's adds `-In`, so each works on its own. FLUX.3 on the laptop: a plain picture
+~31 s, a change at 1168x880 ~69 s (16 steps, ~3.4 s a step with a picture to change). Tested in Windows PowerShell 5.1 against the Linux backup's sd-server (a Radeon 780M):
 48 s with klein and 193 s with Kroma for a 1024x768 picture, both cold, and Ctrl-C stopped the job on the server;
 and on the GPU laptop itself: klein 8.6 s warm, Kroma 65.4 s including the switch from klein. The same request from
 `run-klein-cli.sh` on Linux drew a byte-identical picture.

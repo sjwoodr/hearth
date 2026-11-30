@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { TIER_LABEL, TIERS, type Tier } from '../../shared/drawing.ts';
+import { DRAWING_ROLES, ROLE_LABEL, type DrawingRole } from '../../shared/drawing.ts';
 import { api, type ActiveModel, type DrawingTierChange, type DrawingTiers, type ModelInfo, type ModelPause } from './api.ts';
 
 const CAPABILITIES = ['vision', 'thinking', 'tools'] as const;
@@ -33,7 +33,7 @@ export function ModelControls({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  // The card's tiers (server/drawing.ts): absent when there's no image server.
+  // The card's tiers and Changes (server/drawing.ts): absent when there's no image server.
   const [drawing, setDrawing] = useState<DrawingTiers | null>(null);
 
   useEffect(() => {
@@ -41,7 +41,7 @@ export function ModelControls({
     api.drawingTiers().then(setDrawing, () => setDrawing(null));
   }, []);
 
-  async function changeTier(tier: Tier, change: NonNullable<DrawingTierChange[Tier]>) {
+  async function changeTier(tier: DrawingRole, change: NonNullable<DrawingTierChange[DrawingRole]>) {
     setBusy(true);
     setError('');
     try {
@@ -156,21 +156,25 @@ export function ModelControls({
         <section className="drawing-tier-settings" aria-labelledby="drawing-tiers-title">
           <h4 id="drawing-tiers-title">Drawing</h4>
           <p className="muted">
-            A picture's card offers Fast and Hi-Res. Choose each one's model and who may use it, for everyone. A model whose
-            licence asks for a review of what's drawn is for admins only, whatever this says. The first picture after the
-            server switches models waits up to a minute while it loads. Others see a change the next time they open hearth.
+            A picture's card offers Fast and Hi-Res for a new picture, and Change it for a photo or a picture drawn here
+            (Changes, which only lists models that can change pictures). Choose each one's model and who may use it, for
+            everyone. A model whose licence asks for a review of what's drawn is for admins only, whatever this says. The
+            first picture after the server switches models waits up to a minute while it loads. Others see a change the next
+            time they open hearth.
           </p>
-          {TIERS.map((t) => {
+          {DRAWING_ROLES.map((t) => {
             const setting = drawing.tiers[t];
+            if (!setting) return null; // a server from before Changes had a setting
             const model = drawing.catalog.find((m) => m.id === setting.model);
+            const choices = t === 'edit' ? drawing.catalog.filter((m) => m.edits) : drawing.catalog;
             return (
               <div className="voice-row tier-row" key={t}>
                 <label htmlFor={`tier-${t}`} className="voice-language">
-                  {TIER_LABEL[t]}
+                  {ROLE_LABEL[t]}
                 </label>
                 <select id={`tier-${t}`} value={setting.model ?? ''} disabled={busy} onChange={(e) => void changeTier(t, { model: e.target.value || null })}>
-                  {t === 'hires' && <option value="">Off</option>}
-                  {drawing.catalog.map((m) => (
+                  {t !== 'fast' && <option value="">Off</option>}
+                  {choices.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label}
                       {m.review ? ' (needs review)' : ''}
@@ -178,7 +182,7 @@ export function ModelControls({
                   ))}
                 </select>
                 <select
-                  aria-label={`Who may use ${TIER_LABEL[t]}`}
+                  aria-label={`Who may use ${ROLE_LABEL[t]}`}
                   value={setting.users}
                   disabled={busy || !model}
                   onChange={(e) => void changeTier(t, { users: e.target.value as 'admins' | 'everyone' })}

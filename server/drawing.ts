@@ -27,6 +27,7 @@ import type { SessionUser } from './sessions.ts';
 type Env = { Variables: { user: SessionUser } };
 
 import {
+  DRAWING_ROLES,
   isEditSource,
   isSeed,
   isShape,
@@ -36,10 +37,12 @@ import {
   MAX_SEED,
   MAX_SEEN_CHARS,
   randomSeed,
+  ROLE_LABEL,
   SHAPES,
   TIER_LABEL,
   TIERS,
   type Drawing,
+  type DrawingRole,
   type DrawingState,
   type DrawTier,
   type EditSource,
@@ -69,9 +72,10 @@ export type DrawingModel = {
   /** It can change a picture it's given (sd-server's ref_images): FLUX.2 klein can, Kroma can't. */
   edits: boolean;
 };
-/** A tier's model (none: the tier is off; Hi-Res only) and who may use it. */
+/** A tier's model, or the model that changes pictures (none: off; Hi-Res and Changes only), and who may use it. */
 export type TierSetting = { model: string | null; users: DrawingUsers };
-export type Tiers = Record<Tier, TierSetting>;
+/** What an admin sets: Fast, Hi-Res and Changes (shared/drawing.ts, DRAWING_ROLES). */
+export type Tiers = Record<DrawingRole, TierSetting>;
 export type DrawingRequest = { prompt: string; shape: Shape; edit?: EditSource; change?: string };
 
 export const DRAW_PICTURE_TOOL = {
@@ -349,8 +353,10 @@ export type DrawingService = {
   allowed: (user: SessionUser) => boolean;
   /** The tiers this user may draw with, Fast first, each with its model's name. */
   tiersFor: (user: SessionUser) => DrawTier[];
-  /** Whether this user may draw with `tier`. */
-  mayUse: (user: SessionUser, tier: Tier) => boolean;
+  /** Whether this user may draw with `role`'s model (a tier, or Changes for changing a picture). */
+  mayUse: (user: SessionUser, role: DrawingRole) => boolean;
+  /** The name of the model that changes pictures, if this user may change them; undefined otherwise. */
+  editFor: (user: SessionUser) => string | undefined;
   /** The catalog an admin picks from. */
   catalog: DrawingModel[];
   /** Each tier's model and who may use it: the defaults, with an admin's choice over them. */
@@ -389,11 +395,15 @@ export type DrawingConfig = {
   fallback?: { url: string; apiKey?: string };
   /** hearth's own Kroma (config.ts), in the catalog beside a configured model that isn't it. Absent: only the configured one. */
   kroma?: { recipe: string; models: string };
-  /** HEARTH_DRAWING_CATALOG: a JSON list of models (id, label, recipe, models, review, edits, steps, cfgScale). Empty: the configured model above, and hearth's Kroma. */
+  /** hearth's FLUX.3 Image Klein (config.ts), in the catalog the same way: never a default, an admin's choice. */
+  flux3?: { recipe: string; models: string };
+  /** HEARTH_DRAWING_CATALOG: a JSON list of models (id, label, recipe, models, review, edits, steps, cfgScale). Empty: the configured model above, hearth's Kroma and FLUX.3. */
   catalog?: string;
   /** Each tier's default model id and who may use it (HEARTH_DRAWING_FAST, _FAST_USERS, _HIRES, _HIRES_USERS; "off" turns Hi-Res off). */
   fast?: { model?: string; users?: DrawingUsers };
   hires?: { model?: string; users?: DrawingUsers };
+  /** The model that changes pictures, and who may (HEARTH_DRAWING_EDIT, _EDIT_USERS; "off" for none). Default: Fast's, if it can, for Fast's users. */
+  edit?: { model?: string; users?: DrawingUsers };
 };
 
 /** "diffusion_model=diffusion_models/x.gguf,llm=text_encoders/y.gguf" as {slot: file id}; throws on anything else. */
@@ -410,9 +420,9 @@ export function parseDrawingModels(text: string): Record<string, string> {
   return models;
 }
 
-const LABELS: Record<string, string> = { 'flux2-klein-4b': 'FLUX.2 klein 4B', 'krea2-turbo': 'Kroma (Krea 2 turbo)' };
+const LABELS: Record<string, string> = { 'flux2-klein-4b': 'FLUX.2 klein 4B', 'krea2-turbo': 'Kroma (Krea 2 turbo)', 'flux3-klein': 'FLUX.3 Image Klein' };
 /** Recipes whose models change a picture they're given; a catalog entry's `edits` says otherwise for its own. */
-const EDIT_RECIPES = new Set(['flux2-klein-4b']);
+const EDIT_RECIPES = new Set(['flux2-klein-4b', 'flux3-klein']);
 const labelFor = (recipe: string) => LABELS[recipe] ?? recipe;
 
 /** One catalog entry from HEARTH_DRAWING_CATALOG; throws on anything malformed, so a bad setting stops the start. */
@@ -445,8 +455,8 @@ function catalogEntry(raw: unknown, at: number): DrawingModel {
 
 /**
  * The models on offer. With HEARTH_DRAWING_CATALOG, its list; without, the configured model (HEARTH_DRAWING_RECIPE and
- * _MODELS, drawn as configured) and hearth's Kroma beside it unless that's what's configured, needing review. Throws
- * on anything malformed.
+ * _MODELS, drawn as configured), hearth's Kroma beside it unless that's what's configured, needing review, and then
+ * hearth's FLUX.3 the same way (no review: an admin decides who may use it). Throws on anything malformed.
  */
 export function drawingCatalog(config: DrawingConfig): DrawingModel[] {
   if (config.catalog?.trim()) {
@@ -473,18 +483,19 @@ export function drawingCatalog(config: DrawingConfig): DrawingModel[] {
     review: false,
     edits: EDIT_RECIPES.has(config.recipe),
   };
-  const kroma = config.kroma;
-  if (!kroma || kroma.recipe === config.recipe) return [configured];
-  return [
-    configured,
-    { id: kroma.recipe, label: labelFor(kroma.recipe), recipe: kroma.recipe, models: parseDrawingModels(kroma.models), review: true, edits: EDIT_RECIPES.has(kroma.recipe) },
-  ];
+  const builtIn = (m: { recipe: string; models: string } | undefined, review: boolean): DrawingModel[] =>
+    m && m.recipe !== config.recipe
+      ? [{ id: m.recipe, label: labelFor(m.recipe), recipe: m.recipe, models: parseDrawingModels(m.models), review, edits: EDIT_RECIPES.has(m.recipe) }]
+      : [];
+  return [configured, ...builtIn(config.kroma, true), ...builtIn(config.flux3, false)];
 }
 
 /**
  * The tiers before an admin changes them: Fast is HEARTH_DRAWING_FAST's model (default the catalog's first) for
  * HEARTH_DRAWING_FAST_USERS (default HEARTH_DRAWING_USERS); Hi-Res is HEARTH_DRAWING_HIRES's ("off" for none;
- * default the catalog's second, if any) for HEARTH_DRAWING_HIRES_USERS (default admins). Throws on an unknown id.
+ * default the catalog's second, if any) for HEARTH_DRAWING_HIRES_USERS (default admins); Changes is
+ * HEARTH_DRAWING_EDIT's ("off" for none; default Fast's model if it changes pictures, else none) for
+ * HEARTH_DRAWING_EDIT_USERS (default Fast's). Throws on an unknown id, or a Changes model that can't change pictures.
  */
 export function defaultTiers(config: DrawingConfig, catalog: DrawingModel[]): Tiers {
   const known = (id: string | undefined, setting: string) => {
@@ -494,13 +505,23 @@ export function defaultTiers(config: DrawingConfig, catalog: DrawingModel[]): Ti
   const fast = known(config.fast?.model, 'HEARTH_DRAWING_FAST') ?? catalog[0]!.id;
   const hiresSetting = config.hires?.model;
   const hires = hiresSetting === 'off' ? null : (known(hiresSetting, 'HEARTH_DRAWING_HIRES') ?? catalog[1]?.id ?? null);
-  return { fast: { model: fast, users: config.fast?.users ?? config.users }, hires: { model: hires, users: config.hires?.users ?? 'admins' } };
+  const editSetting = config.edit?.model;
+  const editing = (id: string | null | undefined) => !!id && !!catalog.find((m) => m.id === id)?.edits;
+  if (editSetting && editSetting !== 'off' && known(editSetting, 'HEARTH_DRAWING_EDIT') && !editing(editSetting))
+    throw new Error(`HEARTH_DRAWING_EDIT names ${editSetting}, which can't change pictures.`);
+  const edit = editSetting === 'off' ? null : (editSetting ?? (editing(fast) ? fast : null));
+  const fastUsers = config.fast?.users ?? config.users;
+  return {
+    fast: { model: fast, users: fastUsers },
+    hires: { model: hires, users: config.hires?.users ?? 'admins' },
+    edit: { model: edit, users: config.edit?.users ?? fastUsers },
+  };
 }
 
 // An admin's tiers live in `settings`, like the chat model's choice (active-model.ts): they survive a restart, and
 // only what was changed is kept over the defaults, so a deploy that changes a default still shows through.
 const TIERS_KEY = 'drawing_tiers';
-type StoredTiers = { [T in Tier]?: Partial<TierSetting> } & { by?: string; since?: string };
+type StoredTiers = { [R in DrawingRole]?: Partial<TierSetting> } & { by?: string; since?: string };
 
 function tierStore(db: DB | undefined) {
   let held: StoredTiers = {}; // without a database (the service on its own, in tests)
@@ -721,21 +742,25 @@ export function drawingService(
   const defaults = defaultTiers(config, catalog);
   const store = tierStore(db);
   const byId = (id: string | null | undefined) => (id ? catalog.find((m) => m.id === id) : undefined);
-  // An admin's setting over the default, field by field; a stored model no longer in the catalog is ignored.
+  // Off is a choice for Hi-Res and Changes; Changes only takes a model that changes pictures.
+  const mayBeOff = (r: DrawingRole) => r !== 'fast';
+  const fits = (r: DrawingRole, id: unknown): id is string => typeof id === 'string' && !!byId(id) && (r !== 'edit' || byId(id)!.edits);
+  // An admin's setting over the default, field by field; a stored model no longer in the catalog (or no longer able to
+  // change pictures, for Changes) is ignored.
   const tiers = (): Tiers => {
     const stored = store.get();
-    const one = (t: Tier): TierSetting => {
-      const s = stored[t] ?? {};
-      const model = s.model === null && t === 'hires' ? null : byId(s.model) ? s.model! : defaults[t].model;
-      return { model, users: isUsers(s.users) ? s.users : defaults[t].users };
+    const one = (r: DrawingRole): TierSetting => {
+      const s = stored[r] ?? {};
+      const model = s.model === null && mayBeOff(r) ? null : fits(r, s.model) ? s.model : defaults[r].model;
+      return { model, users: isUsers(s.users) ? s.users : defaults[r].users };
     };
-    return { fast: one('fast'), hires: one('hires') };
+    return { fast: one('fast'), hires: one('hires'), edit: one('edit') };
   };
-  const modelOf = (t: Tier) => byId(tiers()[t].model);
-  const mayUse = (user: SessionUser, t: Tier) => {
-    const setting = tiers()[t];
+  const modelOf = (r: DrawingRole) => byId(tiers()[r].model);
+  const mayUse = (user: SessionUser, r: DrawingRole) => {
+    const setting = tiers()[r];
     const model = byId(setting.model);
-    return !!model && (user.role === 'admin' || (setting.users === 'everyone' && !model.review));
+    return !!model && (r !== 'edit' || model.edits) && (user.role === 'admin' || (setting.users === 'everyone' && !model.review));
   };
   const tiersFor = (user: SessionUser): DrawTier[] =>
     TIERS.filter((t) => mayUse(user, t)).map((t) => {
@@ -749,30 +774,33 @@ export function drawingService(
   const canDraw = async (m: DrawingModel) => (await main.available(m)) || (backup ? await backup.available(m) : false);
 
   return {
+    // Drawing a new picture is what lets them draw at all; Changes comes on top (a card with only Change it isn't offered).
     allowed: (user) => TIERS.some((t) => mayUse(user, t)),
     tiersFor,
     mayUse,
+    editFor: (user) => (mayUse(user, 'edit') ? modelOf('edit')!.label : undefined),
     catalog,
     tiers,
     setTiers(change, by) {
-      const c = change as { [T in Tier]?: { model?: unknown; users?: unknown } } | null;
+      const c = change as { [R in DrawingRole]?: { model?: unknown; users?: unknown } } | null;
       if (!c || typeof c !== 'object') return 'Say what to change.';
       const next: StoredTiers = { ...store.get() };
-      for (const t of TIERS) {
-        const asked = c[t];
+      for (const r of DRAWING_ROLES) {
+        const asked = c[r];
         if (asked === undefined) continue;
-        if (!asked || typeof asked !== 'object') return `Say what to change for ${TIER_LABEL[t]}.`;
-        const kept: Partial<TierSetting> = { ...next[t] };
+        if (!asked || typeof asked !== 'object') return `Say what to change for ${ROLE_LABEL[r]}.`;
+        const kept: Partial<TierSetting> = { ...next[r] };
         if ('model' in asked) {
-          if (asked.model === null && t === 'hires') kept.model = null;
-          else if (typeof asked.model === 'string' && byId(asked.model)) kept.model = asked.model;
-          else return `${TIER_LABEL[t]} needs one of the catalog's models${t === 'hires' ? ', or none' : ''}.`;
+          if (asked.model === null && mayBeOff(r)) kept.model = null;
+          else if (fits(r, asked.model)) kept.model = asked.model;
+          else if (r === 'edit') return 'Changes needs one of the catalog\'s models that can change pictures, or none.';
+          else return `${ROLE_LABEL[r]} needs one of the catalog's models${mayBeOff(r) ? ', or none' : ''}.`;
         }
         if ('users' in asked) {
           if (!isUsers(asked.users)) return 'Who may use it: admins or everyone.';
           kept.users = asked.users;
         }
-        next[t] = kept;
+        next[r] = kept;
       }
       store.set({ ...next, by, since: new Date(now()).toISOString() });
       return undefined;
@@ -782,8 +810,10 @@ export function drawingService(
       return canDraw(modelOf(first ?? 'fast') ?? catalog[0]!);
     },
     async draw(job, events = {}) {
-      const m = modelOf(job.tier ?? 'fast');
-      if (!m) throw new Error(`${TIER_LABEL[job.tier ?? 'fast']} is switched off.`);
+      // A change goes to the Changes model; a new picture to its tier's.
+      const role: DrawingRole = job.source ? 'edit' : (job.tier ?? 'fast');
+      const m = modelOf(role);
+      if (!m) throw new Error(`${ROLE_LABEL[role]} is switched off.`);
       if (job.source && !m.edits) throw new Error(`${m.label} can't change pictures.`);
       // The main server, unless it can't draw this model and the backup can. One that turns out to be switched off
       // when the picture is handed over passes it to the backup; a picture that fails later on the way fails.
@@ -813,7 +843,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
   // The tiers, for an admin (Settings, "For everyone"): the catalog to pick from, and each tier's model and who
   // may use it. A change applies to everyone at once.
   const tiersView = () => ({
-    catalog: service.catalog.map(({ id, label, review }) => ({ id, label, review })),
+    catalog: service.catalog.map(({ id, label, review, edits }) => ({ id, label, review, edits })),
     tiers: service.tiers(),
   });
   api.get('/drawing/tiers', requireAdmin, (c) => c.json(tiersView()));
@@ -900,11 +930,13 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       change = typeof body.change === 'string' ? body.change.trim() : '';
       if (!change || change.length > MAX_DRAWING_PROMPT_CHARS) return c.json({ error: `Say what to change in 1 to ${MAX_DRAWING_PROMPT_CHARS} characters.` }, 400);
     }
-    // Fast unless the card says otherwise, and always Fast for a change; each tier is checked on its own (Hi-Res may be
-    // admins only), and a change needs Fast's model to be one that edits.
-    const tier: Tier = source ? 'fast' : (body.tier ?? service.tiersFor(user)[0]!.id);
-    if (!service.mayUse(user, tier)) return c.json({ error: `${TIER_LABEL[tier]} is only for admins here.` }, 403);
-    if (source && !service.tiersFor(user).find((t) => t.id === 'fast')?.edits) return c.json({ error: "Fast's model can't change pictures." }, 400);
+    // A change goes to the Changes model, checked on its own (it may be admins only, or off); a new picture to Fast unless
+    // the card says otherwise, each tier checked on its own (Hi-Res may be admins only). A change is still recorded as
+    // Fast's, as it always was: its seed is drawn again by changing the picture again, not by a tier.
+    const tier: Tier = source ? 'fast' : (body.tier ?? service.tiersFor(user)[0]?.id ?? 'fast');
+    if (source && !service.editFor(user))
+      return c.json({ error: service.tiers().edit.model ? 'Changing pictures is only for admins here.' : 'Changing pictures is switched off.' }, 403);
+    if (!source && !service.mayUse(user, tier)) return c.json({ error: `${TIER_LABEL[tier]} is only for admins here.` }, 403);
     const messageId = body.messageId === undefined ? undefined : parseMessageId(body.messageId);
     if (body.messageId !== undefined && !messageId) return c.json({ error: 'Not found' }, 404);
     const offered = messageId ? getDrawing(db, user.id, messageId) : undefined;

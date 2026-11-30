@@ -1,7 +1,7 @@
 # Sets up stable-diffusion.cpp's sd-server on Windows, the image server hearth draws pictures through, in C:\sd
 # (or -Root). Safe to run again: each step checks first and does only what's missing or out of date.
 #   .\setup-sd-cpp.ps1                         folders, the latest sd.cpp build, the scripts, a key, a firewall rule
-#   .\setup-sd-cpp.ps1 -Models kroma,klein     the same, plus the models (about 24 GB; -Models all is both)
+#   .\setup-sd-cpp.ps1 -Models kroma,klein     the same, plus the models (about 24 GB; flux3 too; all: ~30 GB)
 #   .\setup-sd-cpp.ps1 -Backend cuda12,vulkan  these builds, side by side (cuda12, vulkan, rocm or cpu)
 #   .\setup-sd-cpp.ps1 -Release master-1154-3d0df00    a given release instead of the latest
 #   .\setup-sd-cpp.ps1 -Models all -Verify     also check every model file's SHA-256 (slow: reads every byte)
@@ -16,8 +16,8 @@
 #    GitHub's SHA-256, and a replaced build is kept as bin-<backend>.prev. A running sd-server or sd-cli holds its
 #    build's files, so the script stops and asks for that first (stop-sd-cpp.ps1). The old layout's one build, in
 #    bin, moves to bin-<its backend>. To remove a build, delete its folder.
-# 3. serve.cmd, the *-sd-cpp.ps1 scripts and run-klein-cli.ps1/run-kroma-cli.ps1 from this folder, when they
-#    differ (the old copy is kept, dated).
+# 3. serve.cmd, the *-sd-cpp.ps1 scripts and the run-*-cli.ps1 scripts (klein, kroma, flux3) from this folder, when
+#    they differ (the old copy is kept, dated).
 # 4. api-key.txt: a new random key when there's none. It's never printed: copy it into hearth's settings.
 # 5. A firewall rule, sd-server: TCP 1234 in, on Private networks (an admin shell only).
 # 6. With -Models, the model files from Hugging Face, each checked against its SHA-256 once downloaded. A file
@@ -60,6 +60,21 @@ $catalog = [ordered]@{
     @{ File = 'text_encoders\Qwen3-4B-Q8_0.gguf'; Size = 4280405792
        Sha256 = 'eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d'
        Url = 'https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q8_0.gguf' }
+    @{ File = 'vae\flux2-vae.safetensors'; Size = 336211292
+       Sha256 = '868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3'
+       Url = 'https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors' }
+  )
+  # FLUX.3 Image Klein (unsloth's Q8_0 GGUF; the FLUX Kommunity License: free, with commercial use of what's drawn
+  # under a revenue cap, and filters or a review of what's drawn asked of whoever offers it). It draws and changes
+  # pictures, and shares Kroma's text encoder and klein's VAE, so with those it adds only its 6.1 GB. sd-server's
+  # recipe: flux3-klein.
+  flux3 = @(
+    @{ File = 'diffusion_models\flux-3-image-klein-Q8_0.gguf'; Size = 6092755872
+       Sha256 = 'af562de40a975439a0f55340221bf48c951e2fc5ad0e11df0bdd73c8091eefcf'
+       Url = 'https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/main/flux-3-image-klein-Q8_0.gguf' }
+    @{ File = 'text_encoders\Qwen3VL-4B-Instruct-Q8_0.gguf'; Size = 4280406144
+       Sha256 = '054721f478bc5fa6beffb7f38eae575d45298f88cbb8d2f83ef675a727863eb1'
+       Url = 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q8_0.gguf' }
     @{ File = 'vae\flux2-vae.safetensors'; Size = 336211292
        Sha256 = '868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3'
        Url = 'https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors' }
@@ -239,7 +254,7 @@ if (Same-Path $PSScriptRoot $Root) {
   Say "  running from $Root itself: nothing to copy"
 } else {
   $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-  foreach ($s in 'serve.cmd', 'start-sd-cpp.ps1', 'stop-sd-cpp.ps1', 'logs-sd-cpp.ps1', 'status-sd-cpp.ps1', 'run-klein-cli.ps1', 'run-kroma-cli.ps1') {
+  foreach ($s in 'serve.cmd', 'start-sd-cpp.ps1', 'stop-sd-cpp.ps1', 'logs-sd-cpp.ps1', 'status-sd-cpp.ps1', 'run-klein-cli.ps1', 'run-kroma-cli.ps1', 'run-flux3-cli.ps1') {
     $src = Join-Path $PSScriptRoot $s
     $dst = Join-Path $Root $s
     if (-not (Test-Path $src)) { throw "$src is missing: run this from the sd.cpp\win folder of a hearth checkout" }
@@ -278,11 +293,15 @@ if (Get-NetFirewallRule -DisplayName 'sd-server' -ErrorAction SilentlyContinue) 
 Step '6. Models'
 $problems = @()
 if (-not $sets) {
-  Say "  none asked for (-Models kroma, klein or all)"
+  Say "  none asked for (-Models kroma, klein, flux3 or all)"
 } else {
   $todo = @()
+  # Sets share files (FLUX.3 uses Kroma's text encoder and klein's VAE): each file once.
+  $seen = @{}
   foreach ($s in $sets) {
     foreach ($m in $catalog[$s]) {
+      if ($seen.ContainsKey($m.File)) { continue }
+      $seen[$m.File] = $true
       $dest = Join-Path $modelDir $m.File
       if (-not (Test-Path $dest)) { $todo += $m; continue }
       $length = (Get-Item $dest).Length
@@ -327,7 +346,7 @@ if (@($catalog['kroma'] | Where-Object { -not (Test-Path (Join-Path $modelDir $_
 $builds = @($backends | Where-Object { Test-Path (Join-Path $Root "bin-$_\sd-server.exe") })
 $others = @($builds | Select-Object -Skip 1)
 Say "  start the server:  $Root\start-sd-cpp.ps1   (the $($builds[0]) build$(if ($others) { "; -Backend $($others -join ' or ') for another" }); then status-sd-cpp.ps1, logs-sd-cpp.ps1, stop-sd-cpp.ps1)"
-Say "  draw a test picture: $Root\run-klein-cli.ps1 or run-kroma-cli.ps1   (into $Root\out)"
+Say "  draw a test picture: $Root\run-klein-cli.ps1, run-kroma-cli.ps1 or run-flux3-cli.ps1   (into $Root\out)"
 Say "  hearth's settings: HEARTH_DRAWING_URL=http://<this machine>:1234, and the key in $keyFile"
 if ($problems) { foreach ($p in $problems) { Write-Warning $p }; exit 2 }
 exit 0

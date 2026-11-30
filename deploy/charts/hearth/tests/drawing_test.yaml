@@ -93,7 +93,7 @@ tests:
       - failedTemplate:
           errorMessage: "drawing.models must name the files of drawing.recipe (slot: file id)"
         template: api.yaml
-  - it: passes the catalog as JSON and each tier's model and users
+  - it: passes the catalog as JSON and each tier's model and users, and Changes'
     documentSelector: {path: kind, value: Deployment}
     set:
       drawing.url: "http://192.0.2.20:1234"
@@ -102,6 +102,7 @@ tests:
         - {id: kroma, recipe: krea2-turbo, models: {diffusion_model: diffusion_models/kroma.gguf, llm: text_encoders/qwen3vl.gguf, vae: vae/wan.safetensors}, review: true}
       drawing.fast: {model: klein, users: everyone}
       drawing.hires: {model: kroma, users: admins}
+      drawing.edit: {model: klein, users: admins}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -125,6 +126,14 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: HEARTH_DRAWING_HIRES_USERS, value: admins}
         template: api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_EDIT, value: klein}
+        template: api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_EDIT_USERS, value: admins}
+        template: api.yaml
   - it: leaves the catalog and tiers to hearth when they're not set
     documentSelector: {path: kind, value: Deployment}
     set: {drawing.url: "http://192.0.2.20:1234"}
@@ -137,6 +146,11 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].env
           content: {name: HEARTH_DRAWING_HIRES}
+          any: true
+        template: api.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_DRAWING_EDIT}
           any: true
         template: api.yaml
   - it: refuses a catalog entry without its files
@@ -152,6 +166,13 @@ tests:
       drawing.hires: {users: some}
     asserts:
       - failedTemplate: {errorPattern: "drawing.hires.users must be admins or everyone"}
+        template: api.yaml
+  - it: refuses Changes' users that aren't admins or everyone
+    set:
+      drawing.url: "http://192.0.2.20:1234"
+      drawing.edit: {users: some}
+    asserts:
+      - failedTemplate: {errorPattern: "drawing.edit.users must be admins or everyone"}
         template: api.yaml
   - it: points the api at a backup image server, with its own key or none (hearth then sends the main one)
     documentSelector: {path: kind, value: Deployment}

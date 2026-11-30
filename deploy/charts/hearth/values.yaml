@@ -95,8 +95,14 @@ pocketTts:
 # server's /sdcpp/v1/model-files lists it}, review, steps, cfgScale}; `review: true` marks a model whose licence
 # asks whoever deploys it to review what's drawn (Kroma's Krea 2 licence does): only admins draw with it, in any
 # tier. A picture's card offers two tiers: `fast` (default model: the catalog's first; users: everyone or admins,
-# default `users` below) and `hires` (default: the catalog's second, or "off"; users default admins). An admin
-# changes each tier's model and users in Settings without a deploy; these are the starting point.
+# default `users` below) and `hires` (default: the catalog's second, or "off"; users default admins); its Change it
+# (a photo, or a picture drawn here) uses `edit`'s model, which must be able to change pictures (default: fast's, if
+# it can; or "off"; users default fast's). An admin changes each one's model and users in Settings without a deploy;
+# these are the starting point. A catalog entry's `edits` says whether it changes pictures; by default its recipe
+# decides (flux2-klein-4b and flux3-klein do). FLUX.3 Image Klein: recipe flux3-klein, models
+# {diffusion_model: diffusion_models/flux-3-image-klein-Q8_0.gguf, llm: text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf,
+# vae: vae/flux2-vae.safetensors} (its licence, the FLUX Kommunity License, allows commercial use of what's drawn
+# under a revenue cap, with filters or a review; hearth leaves who may use it to the admin).
 # Without a catalog, the older single model below still works: empty `recipe` and `models` use hearth's (Kroma: krea2-turbo with
 # diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf, text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf and
 # vae/wan_2.1_vae.safetensors). For another, set both: `models` maps each slot to a file id, as the server's
@@ -113,6 +119,7 @@ drawing:
   catalog: []
   fast: {model: "", users: ""}
   hires: {model: "", users: ""}
+  edit: {model: "", users: ""}
   users: admins
   recipe: ""
   models: {}
