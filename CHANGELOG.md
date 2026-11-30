@@ -21,6 +21,18 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.15.0] - 2026-11-30
+
+- **Locked chats: a private chat you can pick up on another device.** Start one from New chat ▾ → New locked chat, or
+  tap "Keep it as a locked chat" in a private chat. It's saved, but sealed with your PIN: nothing in hearth can read it
+  without you, it's never searched or remembered, and it locks like a private chat when you leave the page or stop
+  using it. Your PIN (or your password) opens it again, on any device.
+- **Type "locked" in Search chats to find them.** Locked chats never show in your chat list. Their names show once
+  you've unlocked them.
+- **Your PIN now matters for more.** Locked chats need a PIN; if you set yours before today, change it once (the same PIN
+  is fine) to start using them. Turning the PIN off deletes your locked chats, and hearth asks first. If you forget both
+  your PIN and your password, nobody can open them.
+
 ## [0.14.0] - 2026-11-29
 
 - **FLUX.3 Image Klein, when an admin chooses it.** Admins can pick FLUX.3 Image Klein for Fast, Hi-Res or for

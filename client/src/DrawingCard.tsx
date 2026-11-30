@@ -25,12 +25,13 @@ import { api, ApiError, type DrawProgress } from './api.ts';
 import { pictureToChange, shapeOf } from './images.ts';
 
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
-// A private chat's replies have their own (negative) ids here, so they're kept the same way, until a reload.
+// A private chat's replies have their own (negative) ids here, so they're kept the same way, until a reload; a locked
+// chat's are numbered within that chat, so their keys say which (`locked:<chat>:<id>`) to stay apart from stored ones.
 // With its seed and tier, so a card rebuilt from a record that never heard of the picture (a private chat stores none)
 // still knows it was drawn, and with what; how long it took, for the caption; and whether it was a change.
-const drawn = new Map<number, { url: string; type: string; seed?: number; tier?: Tier; took?: number; backup?: boolean; edited?: boolean; comment?: string }>();
+const drawn = new Map<PictureKey, { url: string; type: string; seed?: number; tier?: Tier; took?: number; backup?: boolean; edited?: boolean; comment?: string }>();
 // Pictures folded away on this page (the ▸ on their bar), by reply, so a folded one stays folded when you come back.
-const folded = new Set<number>();
+const folded = new Set<PictureKey>();
 
 // The chat watches the pictures on this page (useSyncExternalStore): a card offering to change "the last picture"
 // finds it among them, and loses it when it's removed or drawn again.
@@ -46,7 +47,10 @@ export const watchPictures = (watcher: () => void) => {
 };
 export const picturesVersion = () => picturesSeen;
 /** The picture drawn on this page for a reply, while it's still here. */
-export const pictureOf = (key: number): string | undefined => drawn.get(key)?.url;
+export const pictureOf = (key: PictureKey): string | undefined => drawn.get(key)?.url;
+
+/** A reply's place in the page's picture memory: its id, or for a locked chat `locked:<chat>:<id>`. */
+export type PictureKey = number | string;
 
 /** Change it (Fast's model, from the picture) or draw a new one (from the description). */
 type How = 'change' | 'new';
@@ -154,8 +158,8 @@ function fileName(type: string): string {
 type Props = {
   /** The saved reply the card belongs to; its outcome and seed are recorded there. None in a private chat. */
   messageId?: number;
-  /** Where this page keeps the picture while it's open: the reply's id, saved or not. */
-  pictureKey?: number;
+  /** Where this page keeps the picture while it's open: the reply's id, saved or not (a locked chat's, with its chat). */
+  pictureKey?: PictureKey;
   drawing: Drawing;
   /** The tiers this user may draw with (Fast, Hi-Res), each with its model's name; none: they can't draw here. */
   drawTiers: DrawTier[];

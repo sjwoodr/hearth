@@ -111,16 +111,7 @@ export function listMessages(db: DB, userId: number, conversationId: number): Me
   const recalledOf = (json: string | null) =>
     json ? (JSON.parse(json) as (number | Recalled)[]).map((r) => (typeof r === 'number' ? { start: r, best: r, said: [] } : r)) : [];
   // The memories behind the "Remembered" and "For now" lines, read now and only from this user's own.
-  const wanted = [...new Set(rows.flatMap((m) => [...ids(m.remembered), ...ids(m.for_now)]))];
-  const memories = new Map(
-    wanted.length
-      ? (
-          db
-            .prepare(`SELECT id, content FROM memories WHERE user_id = ? AND id IN (${wanted.map(() => '?').join(',')})`)
-            .all(userId, ...wanted) as { id: number; content: string }[]
-        ).map((r) => [r.id, r.content])
-      : [],
-  );
+  const memories = currentMemories(db, userId, rows.flatMap((m) => [...ids(m.remembered), ...ids(m.for_now)]));
   return rows.map((m) => ({
     ...m,
     sources: m.sources ? (JSON.parse(m.sources) as Source[]) : null,
@@ -131,6 +122,16 @@ export function listMessages(db: DB, userId: number, conversationId: number): Me
     for_now: ids(m.for_now).flatMap((id) => (memories.has(id) ? [{ id, content: memories.get(id)! }] : [])),
     drawing: parseDrawing(m.drawing),
   }));
+}
+
+/** These memories of the user's as they read now, by id: deleted ones and anyone else's are left out. */
+export function currentMemories(db: DB, userId: number, ids: number[]): Map<number, string> {
+  const wanted = [...new Set(ids)];
+  if (!wanted.length) return new Map();
+  const rows = db
+    .prepare(`SELECT id, content FROM memories WHERE user_id = ? AND id IN (${wanted.map(() => '?').join(',')})`)
+    .all(userId, ...wanted) as { id: number; content: string }[];
+  return new Map(rows.map((r) => [r.id, r.content]));
 }
 
 /** Caller must already have checked the conversation belongs to the user. */

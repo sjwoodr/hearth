@@ -48,7 +48,11 @@ function parseSources(value: unknown): Source[] | null {
  * user and assistant turns (never a system message), bounded sizes, and ending with the user's
  * message to answer. Faking an assistant turn only fools the sender's own chat.
  */
-export function parsePrivateHistory(value: unknown, maxUserChars: number): { messages: PrivateMessage[] } | { error: string } {
+export function parsePrivateHistory(
+  value: unknown,
+  maxUserChars: number,
+  opts: { endsWithUser?: boolean } = {},
+): { messages: PrivateMessage[] } | { error: string } {
   if (!Array.isArray(value) || value.length === 0) return { error: 'A private chat needs its messages.' };
   if (value.length > MAX_PRIVATE_MESSAGES) return { error: `A private chat can send at most ${MAX_PRIVATE_MESSAGES} messages.` };
   const messages: PrivateMessage[] = [];
@@ -65,7 +69,8 @@ export function parsePrivateHistory(value: unknown, maxUserChars: number): { mes
     messages.push({ role: m.role, content: m.content, imageCount, sources: assistant ? parseSources(m.sources) : null, at, drawing: assistant ? readDrawing(m.drawing) : null });
   }
   if (total > MAX_HISTORY_CHARS) return { error: 'This private chat is too long to send. Start a new one.' };
-  if (messages.at(-1)!.role !== 'user') return { error: 'The last message must be yours.' };
+  // A turn ends with the message to answer; a private chat being kept as a locked one may end with a reply.
+  if (opts.endsWithUser !== false && messages.at(-1)!.role !== 'user') return { error: 'The last message must be yours.' };
   return { messages };
 }
 
@@ -126,6 +131,13 @@ export class PrivateSearches {
 
   forget(key: string) {
     this.#waiting.delete(key);
+  }
+
+  /** The query of the chat's waiting request, without taking it: for a page opening the chat. */
+  peek(key: string, userId: number): string | undefined {
+    this.#expire();
+    const search = this.#waiting.get(key);
+    return search?.userId === userId ? search.query : undefined;
   }
 
   #expire() {

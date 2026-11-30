@@ -5,12 +5,18 @@ import type { Effort } from '../../shared/think-effort.ts';
 export class ApiError extends Error {
   status: number;
   retryAfterSeconds?: number;
-  constructor(status: number, message: string, retryAfterSeconds?: number) {
+  /** The rest of the answer, for refusals that say more (a locked chat locked again, a PIN that needs the current one). */
+  data: Record<string, unknown>;
+  constructor(status: number, message: string, retryAfterSeconds?: number, data: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.data = data;
   }
 }
+
+/** A refusal saying the locked chats' key the page holds is no good any more (server/chat.ts): ask for the PIN again. */
+export const isLockedAgain = (err: unknown) => err instanceof ApiError && err.status === 403 && err.data.locked === true;
 
 /** The model every answer says is in use (X-Hearth-Model): an admin can switch it for everyone. */
 export type ModelHeader = { model: string; isDefault: boolean };
@@ -57,7 +63,7 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
   if (version) for (const listener of versionListeners) listener(version);
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`, data.retryAfterSeconds);
+    throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`, data.retryAfterSeconds, data);
   }
   return res;
 }
@@ -77,10 +83,25 @@ export type Voices = {
   chosen: Record<SpeechLanguage, string>;
   defaults: Record<SpeechLanguage, string>;
 };
-/** This user's own settings (server/user-settings.ts); `privateLock`: a PIN is set, so private chats lock. */
-export type UserSettings = { speechRates: Record<SpeechLanguage, number>; showTimes: boolean; privateLock?: boolean };
+/**
+ * This user's own settings (server/user-settings.ts); `privateLock`: a PIN is set, so private chats lock; `lockedChats`:
+ * whether locked chats are off on this server, need the PIN set (again), or are ready.
+ */
+export type UserSettings = {
+  speechRates: Record<SpeechLanguage, number>;
+  showTimes: boolean;
+  privateLock?: boolean;
+  lockedChats?: LockedStatus;
+};
+export type LockedStatus = 'off' | 'setup' | 'ready';
 /** A try at unlocking a private chat (server/private-lock.ts): a wrong one says how many are left. */
 export type UnlockResult = { unlocked: boolean; triesLeft?: number };
+/** A try at unlocking locked chats: their key when it's right. */
+export type LockedUnlockResult = UnlockResult & { key?: string };
+/** A locked chat in the list (typing "locked" in Search chats): its title only when the page holds the key. */
+export type LockedChatItem = { id: number; title?: string | null; created_at: string; updated_at: string };
+/** What the PIN routes answer: whether a PIN is set, and what that means for locked chats. */
+export type PinResult = { privateLock: boolean; lockedChats?: LockedStatus };
 /** A change to them: any of the languages' speeds, or show times. */
 export type SettingsChange = { speechRates?: Partial<Record<SpeechLanguage, number>>; showTimes?: boolean };
 export type Me = {
@@ -366,9 +387,46 @@ export const api = {
   /** `text` read aloud: a 16-bit PCM WAV, streamed as the model makes it (its length fields are placeholders). */
   speech: (text: string, voice: string, language: SpeechLanguage, signal: AbortSignal) => send('POST', '/api/speech', { text, voice, language }, signal),
   saveSettings: (patch: SettingsChange) => request<UserSettings>('PUT', '/api/settings', patch),
-  setPrivatePin: (pin: string, password: string) => request<{ privateLock: boolean }>('PUT', '/api/private-lock', { pin, password }),
-  removePrivatePin: (password: string) => request<{ privateLock: boolean }>('DELETE', '/api/private-lock', { password }),
+  /** `currentPin`: needed only when the server asks (an admin reset the password since the locked chats' key was made). */
+  setPrivatePin: (pin: string, password: string, currentPin?: string) =>
+    request<PinResult>('PUT', '/api/private-lock', { pin, password, ...(currentPin ? { currentPin } : {}) }),
+  /** `deleteLockedChats`: turn it off even though locked chats need it, deleting them. */
+  removePrivatePin: (password: string, deleteLockedChats = false) =>
+    request<PinResult>('DELETE', '/api/private-lock', { password, ...(deleteLockedChats ? { deleteLockedChats } : {}) }),
   unlockPrivate: (secret: { pin: string } | { password: string }) => request<UnlockResult>('POST', '/api/private-lock/unlock', secret),
+
+  // Locked chats (server/locked-chats.ts): every request but stop carries the key, in the body, never in the URL.
+  unlockLocked: (secret: { pin: string } | { password: string }) => request<LockedUnlockResult>('POST', '/api/locked/unlock', secret),
+  lockedList: (key: string | null) => request<LockedChatItem[]>('POST', '/api/locked/list', key ? { key } : {}),
+  /** A new locked chat: empty, or from a private chat's messages. */
+  lockedCreate: (key: string, messages?: PrivateMessage[]) =>
+    request<{ id: number; title: string | null }>('POST', '/api/locked', { key, ...(messages ? { messages } : {}) }),
+  lockedOpen: (id: number, key: string) =>
+    request<{
+      id: number;
+      title: string | null;
+      messages: Message[];
+      pendingSearch: { query: string } | null;
+      replying: boolean;
+      context: ContextUse;
+      folds: SummaryFold[];
+    }>('POST', `/api/locked/${id}/open`, { key }),
+  lockedMessage: async function* (id: number, key: string, content: string, images: string[], think: boolean | 'auto', effort: Effort, signal: AbortSignal) {
+    yield* readEvents(await send('POST', `/api/locked/${id}/messages`, { key, content, images, think, effort }, signal));
+  },
+  /** `images`: the question's, sent again if this page still has them (they were never kept). */
+  lockedRetry: async function* (id: number, key: string, images: string[], think: boolean | 'auto', effort: Effort, signal: AbortSignal) {
+    yield* readEvents(await send('POST', `/api/locked/${id}/retry`, { key, images, think, effort }, signal));
+  },
+  lockedSearch: async function* (id: number, key: string, approve: boolean, signal: AbortSignal) {
+    yield* readEvents(await send('POST', `/api/locked/${id}/search`, { key, approve }, signal));
+  },
+  lockedStop: (id: number) => request<{ stopped: boolean }>('POST', `/api/locked/${id}/stop`),
+  lockedSetDrawing: (id: number, key: string, messageId: number, drawing: Drawing) =>
+    request<{ ok: true }>('POST', `/api/locked/${id}/drawing`, { key, messageId, drawing }),
+  lockedDeleteMessage: (id: number, key: string, messageId: number, withReply: boolean) =>
+    request<{ deleted: number[] }>('POST', `/api/locked/${id}/delete-message`, { key, messageId, withReply }),
+  lockedDelete: (id: number, key: string) => request<{ ok: true }>('POST', `/api/locked/${id}/delete`, { key }),
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
   /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. */
   async *draw(

@@ -28,7 +28,7 @@ describe('the private-chat lock', () => {
 
     expect(await json(await call(ctx.app, alice, 'PUT', '/private-lock', { pin: '2468', password: PASSWORD }))).toEqual({
       status: 200,
-      body: { privateLock: true },
+      body: { privateLock: true, lockedChats: 'ready' },
     });
     const stored = ctx.db.prepare("SELECT private_pin_hash AS h FROM users WHERE username = 'alice'").get() as { h: string };
     expect(stored.h).toMatch(/^scrypt\$/);
@@ -81,7 +81,7 @@ describe('the private-chat lock', () => {
     expect((await call(ctx.app, alice, 'DELETE', '/private-lock', { password: 'not it at all' })).status).toBe(403);
     expect((await call(ctx.app, alice, 'DELETE', '/private-lock', {})).status).toBe(403);
     expect((await json(await call(ctx.app, alice, 'GET', '/settings'))).body.privateLock).toBe(true);
-    expect(await json(await call(ctx.app, alice, 'DELETE', '/private-lock', { password: PASSWORD }))).toEqual({ status: 200, body: { privateLock: false } });
+    expect(await json(await call(ctx.app, alice, 'DELETE', '/private-lock', { password: PASSWORD }))).toEqual({ status: 200, body: { privateLock: false, lockedChats: 'setup' } });
     expect((await json(await call(ctx.app, alice, 'GET', '/settings'))).body.privateLock).toBe(false);
     expect(ctx.db.prepare("SELECT private_pin_hash AS h FROM users WHERE username = 'alice'").get()).toEqual({ h: null });
     expect((await json(await call(ctx.app, alice, 'POST', '/private-lock/unlock', { pin: '0000' }))).body).toEqual({ unlocked: true });

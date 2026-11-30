@@ -2,24 +2,28 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   ApiError,
+  isLockedAgain,
   onModelHeader,
   onPauseHeader,
   onServerVersion,
   PAGE_VERSION,
   type ContextUse,
   type Conversation,
+  type LockedChatItem,
   type Me,
+  type PrivateMessage,
   type ModelHeader,
   type SearchHit,
   type UserSettings,
 } from './api.ts';
-import { chatSpan } from '../../shared/chat-span.ts';
+import { chatSpan, saidAt } from '../../shared/chat-span.ts';
 import { ContextMeter } from './ContextMeter.tsx';
 import { ConversationView } from './ConversationView.tsx';
 import { MemoriesView } from './MemoriesView.tsx';
 import { pauseEnd } from './ModelPicker.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
 import { PrivateLock } from './PrivateLock.tsx';
+import { LockedUnlock } from './LockedUnlock.tsx';
 import { hideNow, showAgain, watchForLock } from './private-lock.ts';
 import { setSpeechRates, stopSpeaking } from './speech.ts';
 import { RenameChat } from './RenameChat.tsx';
@@ -33,6 +37,13 @@ const readHash = (): number | undefined => {
 const onMemoriesPage = () => location.hash === '#/memories' || location.hash === '#/memories/assistant';
 const onPrivatePage = () => location.hash === '#/private';
 const LEAVE_PRIVATE = "Leave this private chat? It isn't saved anywhere, so it will be gone.";
+/** The locked chat in the hash (#/locked/<id>, or #/locked/new for one not started yet), or null. */
+const readLocked = (): number | 'new' | null => {
+  const match = /^#\/locked\/(\d+|new)$/.exec(location.hash);
+  return match ? (match[1] === 'new' ? 'new' : Number(match[1])) : null;
+};
+/** Typed in Search chats, this lists locked chats instead (they're never in the chat list or searched). */
+const isLockedWord = (query: string) => query.trim().toLowerCase() === 'locked';
 
 /** A search snippet with its \u0002…\u0003 matches as <mark>, never as HTML. */
 function Snippet({ text }: { text: string }) {
@@ -81,6 +92,19 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const [privateHasAny, setPrivateHasAny] = useState(false);
   // The private chat is behind the lock screen (PrivateLock.tsx).
   const [locked, setLocked] = useState(false);
+  // A locked chat open (server/locked-chats.ts): its id, 'new' before its first message, or null.
+  const [lockedChat, setLockedChat] = useState(readLocked);
+  // The key to this user's locked chats, from their PIN: held in this page only, and only while it's in use (it goes
+  // when the page is hidden or idle, as a private chat locks). Never stored anywhere in the browser.
+  const [lockedKey, setLockedKey] = useState<string | null>(null);
+  const [lockedTitle, setLockedTitle] = useState<string | null>(null);
+  // Asking for the PIN before opening or starting a locked chat: what to do with the key.
+  const [askingPin, setAskingPin] = useState<{ then: (key: string) => void } | null>(null);
+  // Their locked chats, while "locked" is in Search chats; and a count bumped to fetch them again.
+  const [lockedItems, setLockedItems] = useState<LockedChatItem[] | null>(null);
+  const [lockedListVersion, setLockedListVersion] = useState(0);
+  // Settings opened to the PIN, with why (locked chats need one).
+  const [settingsNotice, setSettingsNotice] = useState('');
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [focusMessageId, setFocusMessageId] = useState<number | undefined>(undefined);
   const [query, setQuery] = useState('');
@@ -163,14 +187,17 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
 
   const refresh = useCallback(() => {
     api.conversations().then(setConversations, handleError);
+    setLockedListVersion((v) => v + 1);
   }, [handleError]);
 
   useEffect(refresh, [refresh]);
 
-  // Search as you type, a moment after the last keystroke.
+  const lockedOn = !!settings.lockedChats && settings.lockedChats !== 'off';
+  const lockedSearch = lockedOn && isLockedWord(query);
+  // Search as you type, a moment after the last keystroke. "locked" lists locked chats instead (below).
   useEffect(() => {
     const q = query.trim();
-    if (!q) {
+    if (!q || lockedSearch) {
       setHits(null);
       return;
     }
@@ -182,13 +209,34 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, handleError]);
+  }, [query, lockedSearch, handleError]);
+
+  // The locked chats, for "locked" in Search chats: with their titles while this page holds the key.
+  useEffect(() => {
+    if (!lockedSearch) {
+      setLockedItems(null);
+      return;
+    }
+    let cancelled = false;
+    api.lockedList(lockedKey).then(
+      (items) => !cancelled && setLockedItems(items),
+      (err) => {
+        if (cancelled) return;
+        if (isLockedAgain(err)) setLockedKey(null);
+        else handleError(err);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [lockedSearch, lockedKey, lockedListVersion, handleError]);
 
   useEffect(() => {
     const onHash = () => {
       setActiveId(readHash());
       setShowMemories(onMemoriesPage());
       setPrivateChat((p) => (onPrivatePage() ? (p ?? 1) : null));
+      setLockedChat(readLocked());
     };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('popstate', onHash);
@@ -206,10 +254,16 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     setPrivateChat(null);
   };
 
+  const leaveLocked = () => {
+    setLockedChat(null);
+    setLockedTitle(null);
+  };
+
   const open = (id: number | undefined, messageId?: number) => {
     setNewMenuOpen(false);
     if (!mayLeave()) return;
     leavePrivate();
+    leaveLocked();
     history.pushState(null, '', id ? `#/c/${id}` : location.pathname);
     setActiveId(id);
     setFocusMessageId(messageId);
@@ -223,6 +277,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     if (!mayLeave()) return;
     privateHasMessages.current = false;
     setPrivateHasAny(false);
+    leaveLocked();
     history.pushState(null, '', '#/private');
     setPrivateChat((p) => (p ?? 0) + 1);
     setActiveId(undefined);
@@ -234,12 +289,81 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const openMemories = () => {
     if (!mayLeave()) return;
     leavePrivate();
+    leaveLocked();
     if (!onMemoriesPage()) history.pushState(null, '', '#/memories');
     setActiveId(undefined);
     setShowMemories(true);
     setSidebarOpen(false);
     setError('');
   };
+
+  /** Settings, at the PIN, saying why: locked chats need one (set again once, if it was set before they existed). */
+  const openPinSettings = () => {
+    setNewMenuOpen(false);
+    setAskingPin(null);
+    setSettingsNotice(
+      settings.privateLock
+        ? 'Locked chats need your PIN set once more: choose Change the PIN and enter it (the same one is fine).'
+        : 'Locked chats open with a PIN: set one here first.',
+    );
+    setSettingsOpen(true);
+  };
+
+  /** Runs `then` with the locked chats' key, asking for the PIN first if this page doesn't hold it. */
+  const withLockedKey = (then: (key: string) => void) => {
+    if (settings.lockedChats !== 'ready') return openPinSettings();
+    if (lockedKey) return then(lockedKey);
+    setAskingPin({ then });
+  };
+
+  /** Opens a locked chat, or a new one ('new': made by its first message). */
+  const openLocked = (target: number | 'new') => {
+    setNewMenuOpen(false);
+    withLockedKey(() => {
+      if (!mayLeave()) return;
+      leavePrivate();
+      history.pushState(null, '', `#/locked/${target}`);
+      setLockedChat(target);
+      setLockedTitle(null);
+      setActiveId(undefined);
+      setShowMemories(false);
+      setSidebarOpen(false);
+      setError('');
+    });
+  };
+
+  /** "Keep it as a locked chat" in a private chat: saved, sealed, and opened in its place. */
+  const keepLocked = (messages: PrivateMessage[]) =>
+    withLockedKey(async (key) => {
+      try {
+        const made = await api.lockedCreate(key, messages);
+        // Kept now, so leaving the private chat loses nothing: no need to ask.
+        privateHasMessages.current = false;
+        setPrivateHasAny(false);
+        setPrivateChat(null);
+        history.pushState(null, '', `#/locked/${made.id}`);
+        setLockedChat(made.id);
+        setLockedTitle(made.title);
+        setLockedListVersion((v) => v + 1);
+      } catch (err) {
+        if (isLockedAgain(err)) setLockedKey(null);
+        else handleError(err);
+      }
+    });
+
+  async function removeLocked(item: LockedChatItem) {
+    withLockedKey(async (key) => {
+      if (!window.confirm(`Delete the locked chat "${item.title ?? 'Locked chat'}"? This can't be undone.`)) return;
+      try {
+        await api.lockedDelete(item.id, key);
+        if (item.id === lockedChat) open(undefined);
+        setLockedListVersion((v) => v + 1);
+      } catch (err) {
+        if (isLockedAgain(err)) setLockedKey(null);
+        else handleError(err);
+      }
+    });
+  }
 
   async function remove(c: Conversation) {
     if (!window.confirm(`Delete "${c.title ?? 'New chat'}"? This can't be undone.`)) return;
@@ -274,6 +398,29 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     }
   }, [privateChat, locked]);
   useEffect(() => showAgain, []);
+
+  // The locked chats' key goes when the page is hidden or idle, as a private chat locks. In a locked chat the lock
+  // screen comes up in its place (the transcript goes with the key); elsewhere the page only forgets it, and the
+  // list of locked chats loses its titles: hidden at once, shown again once it has redrawn without them, unless a
+  // private chat's lock is taking over the screen.
+  const inLockedChat = useRef(false);
+  inLockedChat.current = lockedChat !== null && !showMemories;
+  const privateLockComing = useRef(false);
+  privateLockComing.current = lockArmed;
+  useEffect(() => {
+    if (!lockedKey) return;
+    return watchForLock(() => {
+      hideNow();
+      stopSpeaking();
+      for (const open of document.querySelectorAll<HTMLDialogElement>('#root dialog[open]')) open.close();
+      setLockedKey(null);
+      if (!inLockedChat.current && !privateLockComing.current) requestAnimationFrame(() => showAgain());
+    });
+  }, [lockedKey]);
+  const unlockedLocked = (key: string) => {
+    showAgain();
+    setLockedKey(key);
+  };
   const unlock = () => {
     showAgain();
     setLocked(false);
@@ -325,6 +472,12 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
                   New private chat
                   <span className="small muted">Not saved, not remembered</span>
                 </button>
+                {lockedOn && (
+                  <button type="button" role="menuitem" onClick={() => openLocked('new')}>
+                    New locked chat
+                    <span className="small muted">Saved for any device, opens with your PIN</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -343,7 +496,16 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           />
         </div>
         <nav>
-          {hits !== null ? (
+          {lockedItems !== null ? (
+            <LockedList
+              items={lockedItems}
+              unlocked={!!lockedKey}
+              current={typeof lockedChat === 'number' ? lockedChat : undefined}
+              onOpen={(id) => openLocked(id)}
+              onUnlock={() => withLockedKey(() => undefined)}
+              onDelete={removeLocked}
+            />
+          ) : hits !== null ? (
             hits.length === 0 ? (
               <p className="muted">No matches.</p>
             ) : (
@@ -369,7 +531,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           ) : (
             conversations.length === 0 && <p className="muted">No chats yet.</p>
           )}
-          <ul hidden={hits !== null}>
+          <ul hidden={hits !== null || lockedItems !== null}>
             {conversations.map((c) =>
               c.id === renaming ? (
                 <li key={c.id} className="renaming">
@@ -433,7 +595,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
       </aside>
       <button type="button" className="scrim" aria-label="Close chat list" tabIndex={-1} onClick={() => setSidebarOpen(false)} />
 
-      <main className={`chat-main${privateChat !== null && !showMemories ? ' private' : ''}`}>
+      <main className={`chat-main${privateChat !== null && !showMemories ? ' private' : ''}${lockedChat !== null && !showMemories ? ' locked' : ''}`}>
         <header className="chat-top">
           <button
             type="button"
@@ -446,7 +608,13 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           </button>
           <span className="chat-title">
             <span className="chat-name">
-              {showMemories ? 'Memories' : privateChat !== null ? 'Private chat' : (active?.title ?? 'New chat')}
+              {showMemories
+                ? 'Memories'
+                : privateChat !== null
+                  ? 'Private chat'
+                  : lockedChat !== null
+                    ? (lockedTitle ?? 'Locked chat')
+                    : (active?.title ?? 'New chat')}
             </span>
             {/* The chat's number, the one bin/hearth takes: a Home Screen app has no address bar to show
                 #/c/<id>. "chat 63", not "#63", which is how the Memories page numbers memories. */}
@@ -496,16 +664,51 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           </p>
         )}
         {locked && privateChat !== null && <PrivateLock onUnlocked={unlock} onEnded={endLockedChat} />}
+        {/* A locked chat without the key (it locked itself, or the page opened on one): only the PIN brings it back. */}
+        {lockedChat !== null && !lockedKey && !showMemories && !askingPin && (
+          <LockedUnlock
+            mode="lock"
+            onUnlocked={unlockedLocked}
+            onCancel={() => {
+              showAgain();
+              open(undefined);
+            }}
+            onSetup={() => {
+              showAgain();
+              open(undefined);
+              openPinSettings();
+            }}
+          />
+        )}
+        {askingPin && (
+          <LockedUnlock
+            mode="open"
+            onUnlocked={(key) => {
+              const { then } = askingPin;
+              setAskingPin(null);
+              unlockedLocked(key);
+              then(key);
+            }}
+            onCancel={() => setAskingPin(null)}
+            onSetup={openPinSettings}
+          />
+        )}
         {settingsOpen && (
           <SettingsDialog
             assistant={assistantName}
             isAdmin={!!me.isAdmin}
             settings={settings}
             onSettings={saveSettings}
-            onPrivateLock={(on) => setSettings((s) => ({ ...s, privateLock: on }))}
+            notice={settingsNotice}
+            onPrivateLock={(result) =>
+              setSettings((s) => ({ ...s, privateLock: result.privateLock, ...(result.lockedChats ? { lockedChats: result.lockedChats } : {}) }))
+            }
             pausedUntil={pausedUntil}
             onPause={(pause) => setPausedUntil(pause?.until ?? null)}
-            onClose={() => setSettingsOpen(false)}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsNotice('');
+            }}
             onSwitched={(active) => {
               // This browser made the switch, so the next header showing it isn't news.
               seenModel.current = active.model;
@@ -516,11 +719,20 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
         )}
         {showMemories ? (
           <MemoriesView onOpenChat={open} onError={handleError} onAssistantName={setAssistantName} />
-        ) : (
+        ) : lockedChat !== null && !lockedKey ? null : (
           <ConversationView
-            key={privateChat !== null ? `private-${privateChat}` : 'stored'}
+            key={privateChat !== null ? `private-${privateChat}` : lockedChat !== null ? 'locked' : 'stored'}
             privateChat={privateChat !== null}
             onPrivateMessages={onPrivateMessages}
+            onKeepLocked={lockedOn ? keepLocked : undefined}
+            locked={lockedChat !== null && lockedKey ? { id: lockedChat === 'new' ? undefined : lockedChat, key: lockedKey } : undefined}
+            onLockedCreated={(id) => {
+              history.replaceState(null, '', `#/locked/${id}`);
+              setLockedChat(id);
+              setLockedListVersion((v) => v + 1);
+            }}
+            onLockedAgain={() => setLockedKey(null)}
+            onTitle={setLockedTitle}
             id={activeId}
             focusMessageId={focusMessageId}
             name={me.name}
@@ -539,6 +751,69 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           />
         )}
       </main>
+    </div>
+  );
+}
+
+/**
+ * Their locked chats, listed when "locked" is typed in Search chats (the only place they show): titles while the page
+ * holds the key, otherwise just when each was last used.
+ */
+function LockedList({
+  items,
+  unlocked,
+  current,
+  onOpen,
+  onUnlock,
+  onDelete,
+}: {
+  items: LockedChatItem[];
+  unlocked: boolean;
+  current?: number;
+  onOpen: (id: number) => void;
+  onUnlock: () => void;
+  onDelete: (item: LockedChatItem) => void;
+}) {
+  return (
+    <div className="locked-list">
+      <p className="muted small">
+        Locked chats{unlocked ? '' : ': their names show once you unlock them'}.
+        {!unlocked && items.length > 0 && (
+          <>
+            {' '}
+            <button type="button" className="link" onClick={onUnlock}>
+              Unlock
+            </button>
+          </>
+        )}
+      </p>
+      {items.length === 0 ? (
+        <p className="muted">No locked chats yet. Start one from the ▾ beside New chat.</p>
+      ) : (
+        <ul>
+          {items.map((item) => {
+            const name = item.title ?? 'Locked chat';
+            return (
+              <li key={item.id} className={item.id === current ? 'active' : undefined}>
+                <a
+                  href={`#/locked/${item.id}`}
+                  aria-current={item.id === current ? 'page' : undefined}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpen(item.id);
+                  }}
+                >
+                  <span className="locked-name">{name}</span>
+                  <span className="locked-when muted small">{saidAt(item.updated_at)}</span>
+                </a>
+                <button type="button" className="icon" title="Delete" aria-label={`Delete ${name}`} onClick={() => onDelete(item)}>
+                  ✕
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }

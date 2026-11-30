@@ -2,6 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import {
   api,
   ApiError,
+  isLockedAgain,
   type ContextUse,
   type Message,
   type PrivateMessage,
@@ -15,7 +16,7 @@ import { imageFiles, MAX_ATTACHMENTS, shrinkImage } from './images.ts';
 import { MessageMarkdown } from './Markdown.tsx';
 import { WordLookup } from './WordLookup.tsx';
 import { SpeakButton } from './SpeakButton.tsx';
-import { DrawingCard, pictureOf, picturesVersion, watchPictures } from './DrawingCard.tsx';
+import { DrawingCard, pictureOf, picturesVersion, watchPictures, type PictureKey } from './DrawingCard.tsx';
 import { DeleteMessageDialog } from './DeleteMessageDialog.tsx';
 import type { Drawing, DrawTier } from '../../shared/drawing.ts';
 import { speechText } from '../../shared/speech.ts';
@@ -48,6 +49,19 @@ type Props = {
   privateChat?: boolean;
   /** A private chat reports whether it has messages, so leaving it can ask first. */
   onPrivateMessages?: (has: boolean) => void;
+  /** A private chat kept as a locked one ("Keep it"): its messages, as a private turn sends them. */
+  onKeepLocked?: (messages: PrivateMessage[]) => void;
+  /**
+   * A locked chat (server/locked-chats.ts): saved, sealed with the key this page holds, which goes with every request.
+   * `id` is undefined until the first message makes the chat. `id` (the stored chat's) is ignored.
+   */
+  locked?: { id: number | undefined; key: string };
+  /** A locked chat was made by this view's first message. */
+  onLockedCreated?: (id: number) => void;
+  /** The server no longer takes the key this page holds: ask for the PIN again. */
+  onLockedAgain?: () => void;
+  /** A locked chat's title, when it's opened or hearth names it. */
+  onTitle?: (title: string | null) => void;
   /** When the chat ran (its first and last message, SQLite UTC), for the title bar; null when empty. */
   onSpan?: (span: { first: string; last: string } | null) => void;
   /** Show when each message was sent (Settings, Debug). */
@@ -161,8 +175,43 @@ const thinkHelp = (setting: ThinkSetting, assistant: string): string =>
     off: 'Think: Off. Every reply is fast, with no reasoning first.',
   })[setting];
 
-export function ConversationView({ id: storedId, name, assistant, focusMessageId, onCreated, onChanged, onError, onContext, privateChat = false, onPrivateMessages, onSpan, showTimes = false, drawTiers = NO_TIERS, drawEdit }: Props) {
-  const id = privateChat ? undefined : storedId;
+export function ConversationView({
+  id: storedId,
+  name,
+  assistant,
+  focusMessageId,
+  onCreated,
+  onChanged,
+  onError,
+  onContext,
+  privateChat = false,
+  onPrivateMessages,
+  onKeepLocked,
+  locked,
+  onLockedCreated,
+  onLockedAgain,
+  onTitle,
+  onSpan,
+  showTimes = false,
+  drawTiers = NO_TIERS,
+  drawEdit,
+}: Props) {
+  // The chat on the server: a stored chat's id, or a locked chat's (numbered apart, in its own table).
+  const id = privateChat ? undefined : locked ? locked.id : storedId;
+  // The locked chat's key, for the callbacks below that outlive a render.
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
+  // Where the page keeps a reply's picture: a locked chat's replies are numbered within the chat, so its id goes too.
+  const pictureKeyOf = (messageId: number): PictureKey => (locked ? `locked:${locked.id ?? 'new'}:${messageId}` : messageId);
+  // Opens the chat on the server: a stored one, or a locked one with the key.
+  const fetchChat = (chatId: number) =>
+    locked ? api.lockedOpen(chatId, locked.key) : api.conversation(chatId).then((r) => ({ ...r, title: r.conversation.title }));
+  /** A refusal of the locked chats' key: the page asks for the PIN again. True if it was one. */
+  const lockedAgain = (err: unknown) => {
+    if (!isLockedAgain(err)) return false;
+    onLockedAgain?.();
+    return true;
+  };
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   // A private chat's id for the server (its reply, stop and search card), for the life of this view.
   const [privateId] = useState(newPrivateId);
@@ -206,9 +255,10 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
         if (source) found.set(m.id, source);
       }
       if (m.role === 'user' && m.previews?.length) photo = m.previews.at(-1);
-      if (m.role === 'assistant' && m.drawing) picture = pictureOf(m.id) ?? picture;
+      if (m.role === 'assistant' && m.drawing) picture = pictureOf(pictureKeyOf(m.id)) ?? picture;
     }
     return found;
+    // pictureKeyOf changes only with the chat, and the messages change with it.
   }, [messages, picturesSeen]);
   const timeOf = useCallback(
     (id: number) => {
@@ -229,10 +279,13 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     [messages],
   );
   // A picture card's outcome, kept on its message: a private chat sends it back, so the model knows what it offered.
-  const onDrawing = useCallback(
-    (messageId: number, drawing: Drawing) => setMessages((ms) => ms.map((m) => (m.id === messageId ? { ...m, drawing } : m))),
-    [],
-  );
+  // A locked chat keeps it on the server too (the drawing routes keep nothing for one), sealed with the rest.
+  const onDrawing = useCallback((messageId: number, drawing: Drawing) => {
+    setMessages((ms) => ms.map((m) => (m.id === messageId ? { ...m, drawing } : m)));
+    const chat = lockedRef.current;
+    const chatId = chat?.id ?? createdRef.current;
+    if (chat && chatId !== undefined && messageId > 0) api.lockedSetDrawing(chatId, chat.key, messageId, drawing).catch(() => undefined);
+  }, []);
   // A web search the model asked for, waiting on the user's answer; and the one running now.
   const [searchRequest, setSearchRequest] = useState<string | null>(null);
   // One of the user's messages they've asked to delete (the × beside it), while the dialog is open.
@@ -281,19 +334,24 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     onContext(null);
     if (id === undefined) return;
     let cancelled = false;
-    api.conversation(id).then((r) => {
-      if (cancelled) return;
-      setMessages(r.messages);
-      setSearchRequest(r.pendingSearch?.query ?? null);
-      onContext(r.context);
-      setFolds(r.folds);
-      if (focusMessageId !== undefined) setHighlight({ focus: focusMessageId, ids: [focusMessageId] });
-      // Opened (or reloaded) while a reply is still being written: wait for it.
-      if (r.replying) void catchUp(id);
-    }, onError);
+    fetchChat(id).then(
+      (r) => {
+        if (cancelled) return;
+        setMessages(r.messages);
+        setSearchRequest(r.pendingSearch?.query ?? null);
+        onContext(r.context);
+        setFolds(r.folds);
+        if (locked) onTitle?.(r.title);
+        if (focusMessageId !== undefined) setHighlight({ focus: focusMessageId, ids: [focusMessageId] });
+        // Opened (or reloaded) while a reply is still being written: wait for it.
+        if (r.replying) void catchUp(id);
+      },
+      (err) => lockedAgain(err) || onError(err),
+    );
     return () => {
       cancelled = true;
     };
+    // fetchChat and the locked chat's key go with `id`: a view is made for one kind of chat.
   }, [id, focusMessageId, onError, onContext]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -388,7 +446,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
       for (;;) {
         if (document.hidden) await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true }));
         if (viewRef.current !== view) return;
-        const r = await api.conversation(conversationId);
+        const r = await fetchChat(conversationId);
         if (viewRef.current !== view) return;
         if (!r.replying) {
           setMessages(r.messages);
@@ -402,6 +460,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
       }
     } catch (err) {
       if (viewRef.current !== view) return;
+      if (lockedAgain(err)) return;
       if (err instanceof ApiError && err.status === 401) onError(err);
       else setError(DROPPED);
     } finally {
@@ -418,7 +477,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     const conversationId = id ?? createdRef.current;
     if (conversationId === undefined) return abortRef.current?.abort();
     try {
-      await api.stop(conversationId);
+      await (locked ? api.lockedStop(conversationId) : api.stop(conversationId));
     } catch {
       abortRef.current?.abort();
     }
@@ -521,6 +580,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
           setStreamText(null);
           setError(event.error);
         } else if (event.type === 'title') {
+          if (locked) onTitle?.(event.title);
           onChanged();
         }
       }
@@ -529,6 +589,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
       return true;
     } catch (err) {
       if (controller.signal.aborted) keepReply(undefined, `Stopped after ${elapsed()} seconds`);
+      else if (lockedAgain(err)) return false;
       else if (err instanceof ApiError && err.status !== 401) {
         setError(err.message);
         return false;
@@ -606,7 +667,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     // Shown as the server will store it: without "[no extraction]", labelled instead. A private chat
     // keeps nothing anyway, so there it's only dropped.
     const marked = parseNoExtraction(text);
-    const pending = { ...localMessage('user', marked.content, images), no_extraction: marked.noExtraction && !privateChat };
+    const pending = { ...localMessage('user', marked.content, images), no_extraction: marked.noExtraction && !privateChat && !locked };
     setMessages((m) => [...m, pending]);
     const controller = begin();
     if (privateChat) {
@@ -622,19 +683,29 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     let conversationId = id ?? createdRef.current;
     try {
       if (conversationId === undefined) {
-        conversationId = (await api.createConversation()).id;
-        createdRef.current = conversationId;
-        onCreated(conversationId);
+        if (locked) {
+          const made = await api.lockedCreate(locked.key);
+          conversationId = made.id;
+          createdRef.current = conversationId;
+          onLockedCreated?.(conversationId);
+        } else {
+          conversationId = (await api.createConversation()).id;
+          createdRef.current = conversationId;
+          onCreated(conversationId);
+        }
       }
     } catch (err) {
       setStreamText(null);
       setMessages((m) => m.filter((msg) => msg !== pending));
       setDraft(text);
       setAttachments(images);
-      onError(err);
+      if (!lockedAgain(err)) onError(err);
       return;
     }
-    if (!(await readReply(api.sendMessage(conversationId, text, images, wire(think), effort, controller.signal), controller, conversationId))) {
+    const events = locked
+      ? api.lockedMessage(conversationId, locked.key, text, images, wire(think), effort, controller.signal)
+      : api.sendMessage(conversationId, text, images, wire(think), effort, controller.signal);
+    if (!(await readReply(events, controller, conversationId))) {
       // Refused before it was saved: take the message back out and restore the draft.
       setMessages((m) => m.filter((msg) => msg !== pending));
       setDraft(text);
@@ -663,10 +734,16 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     }
     const conversationId = id ?? createdRef.current;
     if (conversationId === undefined || busy) return;
+    // A locked chat's question gets its images again if this page still has them: they were never kept.
+    const question = messages.at(-1)?.role === 'assistant' ? messages.at(-2) : messages.at(-1);
     setMessages((m) => (m.at(-1)?.role === 'assistant' ? m.slice(0, -1) : m));
     setSearchRequest(null);
     const controller = begin();
-    const events = thinkAt ? api.retry(conversationId, true, thinkAt, controller.signal) : api.retry(conversationId, wire(think), effort, controller.signal);
+    const events = locked
+      ? api.lockedRetry(conversationId, locked.key, question?.previews ?? [], thinkAt ? true : wire(think), thinkAt ?? effort, controller.signal)
+      : thinkAt
+        ? api.retry(conversationId, true, thinkAt, controller.signal)
+        : api.retry(conversationId, wire(think), effort, controller.signal);
     await readReply(events, controller, conversationId);
   }
 
@@ -680,8 +757,9 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
       const conversationId = id ?? createdRef.current;
       if (conversationId === undefined) return "Couldn't find this chat.";
       try {
-        gone = (await api.deleteMessage(conversationId, target.id, withReply)).deleted;
+        gone = (locked ? await api.lockedDeleteMessage(conversationId, locked.key, target.id, withReply) : await api.deleteMessage(conversationId, target.id, withReply)).deleted;
       } catch (err) {
+        if (lockedAgain(err)) return undefined;
         return err instanceof ApiError ? err.message : "Couldn't reach hearth to delete it.";
       }
     }
@@ -702,7 +780,8 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
     if (conversationId === undefined || busy) return;
     setSearchRequest(null);
     const controller = begin();
-    await readReply(api.answerSearch(conversationId, approve, controller.signal), controller, conversationId);
+    const events = locked ? api.lockedSearch(conversationId, locked.key, approve, controller.signal) : api.answerSearch(conversationId, approve, controller.signal);
+    await readReply(events, controller, conversationId);
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -713,7 +792,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
   }
 
   return (
-    <div className={`conversation${privateChat ? ' private' : ''}`}>
+    <div className={`conversation${privateChat ? ' private' : ''}${locked ? ' locked' : ''}`}>
       <div
         className="messages"
         ref={scrollRef}
@@ -731,9 +810,23 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
           <p className="private-note" role="note">
             Private chat: not saved and not remembered. {assistant} still knows what it remembers about you, but
             nothing from here is kept. It ends when you leave or reload this page.
+            {onKeepLocked && messages.length > 0 && (
+              <>
+                {' '}
+                <button type="button" className="link" disabled={busy} onClick={() => onKeepLocked(privateHistory(messages))}>
+                  Keep it as a locked chat
+                </button>
+              </>
+            )}
           </p>
         )}
-        {messages.length === 0 && !streaming && <p className="empty">{privateChat ? `Just between us, ${name}.` : `What's on your mind, ${name}?`}</p>}
+        {locked && (
+          <p className="private-note locked-note" role="note">
+            Locked chat: saved so you can pick it up on any device, but sealed with your PIN. It&apos;s never searched or
+            remembered; {assistant} still knows what it remembers about you. Type “locked” in Search chats to find it again.
+          </p>
+        )}
+        {messages.length === 0 && !streaming && <p className="empty">{privateChat || locked ? `Just between us, ${name}.` : `What's on your mind, ${name}?`}</p>}
         {messages.map((m, i) => {
           // A break in the chat ("3 days later"): the model is told the same about the newest message.
           const gap = i > 0 ? timeGap(messages[i - 1]!.created_at, m.created_at) : '';
@@ -753,6 +846,8 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
                 drawTiers={drawTiers}
                 drawEdit={drawEdit}
                 onDrawing={onDrawing}
+                pictureKey={pictureKeyOf(m.id)}
+                recordsDrawing={!privateChat && !locked}
                 editSource={editSources.get(m.id)}
                 // Their own saved messages (any in a private chat), and not while a reply is being written.
                 onDelete={m.role === 'user' && !busy && (privateChat || m.id > 0) ? askDelete : undefined}
@@ -887,7 +982,7 @@ export function ConversationView({ id: storedId, name, assistant, focusMessageId
       )}
 
       <form className="composer" onSubmit={submit} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
-        {!privateChat && parseNoExtraction(draft).noExtraction && (
+        {!privateChat && !locked && parseNoExtraction(draft).noExtraction && (
           <p className="composer-hint" role="status">
             {NO_EXTRACTION_LABEL}: {NO_EXTRACTION_HELP}
           </p>
@@ -1001,6 +1096,10 @@ type BubbleProps = {
   drawEdit?: string;
   /** What became of a reply's picture card (drawn, declined), kept on the message so a private chat sends it back. */
   onDrawing?: (messageId: number, drawing: Drawing) => void;
+  /** Where the page keeps this reply's picture (its id; a locked chat's says which chat). */
+  pictureKey?: PictureKey;
+  /** The drawing routes record the card's outcome on this reply (a stored chat's); otherwise the chat keeps it. */
+  recordsDrawing?: boolean;
   /** For a card offering to change a picture: that picture, while this page has it. */
   editSource?: string;
   /** For their own messages: the × beside it, to delete it (and the reply after it), by its id. */
@@ -1027,7 +1126,22 @@ function sentLabel(sqliteUtc: string): { short: string; full: string } {
 /** A fenced code block (``` or ~~~) anywhere in the text: the only replies that get Show raw. */
 const hasCodeFence = (text: string) => /^ {0,3}(`{3,}|~{3,})/m.test(text);
 
-const MessageBubble = memo(function MessageBubble({ message, highlight, streaming = false, timeOf, onJump, assistant, showTime = false, drawTiers = NO_TIERS, drawEdit, onDrawing, editSource, onDelete }: BubbleProps) {
+const MessageBubble = memo(function MessageBubble({
+  message,
+  highlight,
+  streaming = false,
+  timeOf,
+  onJump,
+  assistant,
+  showTime = false,
+  drawTiers = NO_TIERS,
+  drawEdit,
+  onDrawing,
+  pictureKey,
+  recordsDrawing = false,
+  editSource,
+  onDelete,
+}: BubbleProps) {
   const { id, role, content } = message;
   // Raw: a reply's text exactly as stored, Markdown and all, to read or copy as sent.
   const [raw, setRaw] = useState(false);
@@ -1066,8 +1180,8 @@ const MessageBubble = memo(function MessageBubble({ message, highlight, streamin
       {role === 'assistant' && message.sources?.length ? <Sources sources={message.sources} /> : null}
       {role === 'assistant' && !streaming && message.drawing ? (
         <DrawingCard
-          messageId={id !== undefined && id > 0 ? id : undefined}
-          pictureKey={id}
+          messageId={recordsDrawing && id !== undefined && id > 0 ? id : undefined}
+          pictureKey={pictureKey ?? id}
           drawing={message.drawing}
           drawTiers={drawTiers}
           drawEdit={drawEdit}

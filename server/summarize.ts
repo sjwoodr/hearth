@@ -31,7 +31,7 @@ const unsummarized = (db: DB, conversationId: number, through: number) =>
     .prepare(
       'SELECT id, role, content, image_count, image_note, no_extraction FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id',
     )
-    .all(conversationId, through) as (MessageRow & { no_extraction: number })[];
+    .all(conversationId, through) as FoldMessage[];
 const messageText = (m: MessageRow) => withImageText(m.content, m.image_count, m.image_note);
 
 /** For the chat's context meter. Counted the way `summarizeIfLong` counts, so 100% is where it folds. */
@@ -39,8 +39,40 @@ export function contextUse(db: DB, conversationId: number, budget = 8192): Conte
   const row = db.prepare('SELECT summary_through_message_id AS through FROM conversations WHERE id = ?').get(conversationId) as
     | { through: number }
     | undefined;
-  const messages = row ? unsummarized(db, conversationId, row.through) : [];
-  return { used: messages.reduce((n, m) => n + estimateTokens(messageText(m)), 0), foldAt: summaryThresholds(budget).above };
+  return contextUseOf(row ? unsummarized(db, conversationId, row.through) : [], budget);
+}
+
+/** The context meter for a chat's unsummarized messages, wherever they're kept (a locked chat's are sealed). */
+export const contextUseOf = (messages: MessageRow[], budget = 8192): ContextUse => ({
+  used: messages.reduce((n, m) => n + estimateTokens(messageText(m)), 0),
+  foldAt: summaryThresholds(budget).above,
+});
+
+/** A message as folding reads it. */
+export type FoldMessage = MessageRow & { id: number; no_extraction: number };
+
+/**
+ * The oldest of a chat's unsummarized messages to fold into its summary now, or undefined while the chat is
+ * short enough. Keeps the newest messages verbatim; everything older gets folded in, at most `above` tokens per
+ * pass (and at least one message) so the request always fits the window. A chat with more than that to fold
+ * (one rebuilt from scratch) is folded over several passes, oldest first.
+ */
+export function planFold(messages: FoldMessage[], budget = 8192): FoldMessage[] | undefined {
+  const { above, keep } = summaryThresholds(budget);
+  const text = messageText;
+  const total = messages.reduce((n, m) => n + estimateTokens(text(m)), 0);
+  if (total <= above) return undefined;
+  let kept = 0;
+  let cut = messages.length;
+  while (cut > 0 && kept + estimateTokens(text(messages[cut - 1]!)) <= keep) {
+    kept += estimateTokens(text(messages[--cut]!));
+  }
+  let folding = 0;
+  let end = 0;
+  while (end < cut && (end === 0 || folding + estimateTokens(text(messages[end]!)) <= above)) {
+    folding += estimateTokens(text(messages[end++]!));
+  }
+  return messages.slice(0, Math.max(end, 1));
 }
 
 /** The topic lines of a stored summary. A chat folded before topics existed has prose: that's one line. */
@@ -78,7 +110,6 @@ export async function summarizeIfLong(
   budget = 8192,
   assistant = 'hearth',
 ): Promise<boolean> {
-  const { above, keep } = summaryThresholds(budget);
   const chat = db
     .prepare(
       `SELECT c.summary, c.summary_through_message_id AS through, c.user_id, coalesce(u.display_name, u.username) AS name
@@ -90,24 +121,8 @@ export async function summarizeIfLong(
   assistant = assistantNameFor(db, chat.user_id, assistant);
 
   const messages = unsummarized(db, conversationId, chat.through);
-  const text = messageText;
-  const total = messages.reduce((n, m) => n + estimateTokens(text(m)), 0);
-  if (total <= above) return false;
-
-  // Keep the newest messages verbatim; everything older gets folded in, at most `above` tokens per
-  // pass (and at least one message) so the request always fits the window. A chat with more than
-  // that to fold (one rebuilt from scratch) is folded over several passes, oldest first.
-  let kept = 0;
-  let cut = messages.length;
-  while (cut > 0 && kept + estimateTokens(text(messages[cut - 1]!)) <= keep) {
-    kept += estimateTokens(text(messages[--cut]!));
-  }
-  let folding = 0;
-  let end = 0;
-  while (end < cut && (end === 0 || folding + estimateTokens(text(messages[end]!)) <= above)) {
-    folding += estimateTokens(text(messages[end++]!));
-  }
-  const fold = messages.slice(0, Math.max(end, 1));
+  const fold = planFold(messages, budget);
+  if (!fold) return false;
   // A "[no extraction]" message and its reply fold out of the chat like the rest but never go into
   // the summary, so from here on the chat has forgotten them. A fold of only those needs no model.
   const told = fold.filter((m) => m.no_extraction === 0);
@@ -134,7 +149,7 @@ export async function summarizeIfLong(
 }
 
 /** The summary after folding `told` (the oldest messages being folded) into `previous`. */
-async function foldIn(
+export async function foldIn(
   json: JsonFn,
   previous: string | null,
   name: string,

@@ -959,3 +959,28 @@ unlocked phone can't set a PIN of their own and use it on a locked chat. It hide
 the phone or walks past the screen: anyone with your browser's developer tools could still read the page's
 memory, and your saved chats are only as private as your sign-in (`PUT`/`DELETE /api/private-lock`, `POST
 /api/private-lock/unlock`).
+
+**Locked chats.** A private chat you can pick up on another device. **New chat ▾ → New locked chat** starts one, or
+**Keep it as a locked chat** in a private chat's note keeps that one (the page sends its transcript once). It's saved,
+but only sealed: the whole chat (title, messages, its summary, the model's notes) is one AES-256-GCM ciphertext in
+`locked_chats`, under a random key per user that's stored only wrapped, once under your PIN and once under your
+password, each stretched with scrypt and mixed with a server secret (`HEARTH_LOCKED_CHATS_SECRET`, at least 32
+characters; without it locked chats are off) that never goes in the database. Locked chats aren't in the chat list
+and are never searched: type **locked** in Search chats and only they are listed, by name once you've unlocked them,
+otherwise by when you last used them. Opening or starting one asks for your PIN (or password), and the server hands
+the page the key, which it keeps in memory only and sends in the body of every locked-chat request; when the page is
+hidden or idle for 5 minutes it forgets the key and the transcript, and the lock screen comes up in their place. Five
+wrong tries make you wait 15 minutes (they count with the private-chat lock's); nothing is lost, since the chat is
+saved. A turn works like a private chat's (images on their own message only and never described, a search card held
+in memory, nothing learned, your memories still read), from the history the server keeps, and a long chat still
+folds into a summary: the api writes it right after a reply, while it has the key, then drops it (a missed fold
+happens after a later reply; trimming only starts at twice the fold point). Nothing that runs without you (memory
+extraction, the worker, retitling, look-back, search, `bin/hearth`) can read them. Changing your PIN keeps the same
+key; turning the PIN off is refused while you have locked chats, unless you ask for them to be deleted with it. If
+an admin resets your password, only your PIN opens them until you next change the PIN (which then asks for the
+current one too). Forget both your PIN and your password and they can't be opened by anyone. The limits: it guards
+against copies of the database and its backups, and anything that reads them; someone with both the database and
+the server secret can guess a short PIN offline (4 digits in minutes, 6 in about a day of one CPU core). While a reply
+is being written the text passes through the server and Ollama, as any chat's does. Only who owns each chat, and when
+it was made and last changed, are readable (`POST /api/locked`, `/api/locked/list`, `/api/locked/unlock`,
+`/api/locked/:id/open|messages|retry|search|stop|drawing|delete-message|delete`).

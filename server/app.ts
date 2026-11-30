@@ -59,7 +59,7 @@ export function createApp(opts: AppOptions) {
     isAdmin: role === 'admin',
     assistantName: assistantNameFor(db, id, opts.assistantName ?? 'hearth'),
     // Their own settings (user-settings.ts), so the page has them before it draws a message.
-    settings: userSettings(db, id),
+    settings: userSettings(db, id, opts.locked),
     // Whether their Draw button works (drawing.ts): an image server is set up and at least one tier is theirs; and
     // which tiers (Fast, Hi-Res) the card offers them.
     canDraw: !!opts.drawing?.allowed({ id, username, name, role: role as SessionUser['role'] }),
@@ -152,8 +152,8 @@ export function createApp(opts: AppOptions) {
   registerModelRoutes(authed, opts);
   registerWordRoutes(authed, opts.lookupWord);
   registerSpeechRoutes(authed, db, opts.speech);
-  registerSettingsRoutes(authed, db);
-  registerPrivateLockRoutes(authed, db);
+  registerSettingsRoutes(authed, db, opts.locked);
+  registerPrivateLockRoutes(authed, db, { locked: opts.locked });
   // The model's eyes on its own pictures: what each shows (background, as photos are described), and a comment when asked.
   const eyes = drawingEyes({
     describeImages: opts.describeImages,

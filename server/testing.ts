@@ -14,6 +14,7 @@ import type { SpeechDeps } from './speech.ts';
 import type { DrawingService } from './drawing.ts';
 import type { LookupWord } from './word-lookup.ts';
 import type { LookedBack } from './lookback.ts';
+import { createLockedSummarizer, lockedStore } from './locked-chats.ts';
 import type { Effort } from '../shared/think-effort.ts';
 
 export const ORIGIN = 'https://hearth.example.com';
@@ -73,6 +74,11 @@ export type FakeModel = {
   /** Queries the search engine actually ran, and what it returns; an Error makes it fail. */
   searched: string[];
   results: SearchResult[] | Error;
+  /** Summary requests for locked chats (each prompt), and what the next one answers; an Error makes it fail. */
+  foldCalls: ChatMessage[][];
+  fold: string | Error;
+  /** While set, every locked chat's fold waits for it: how a test holds one open. */
+  foldGate?: Promise<unknown>;
 };
 
 /** Pinned so the date in the search instructions is predictable. */
@@ -84,6 +90,9 @@ export const unstamp = (content: string) => content.replace(/^\[(?:[A-Z][a-z]{2}
 export const unstamped = <T extends { content: string }>(message: T): T => ({ ...message, content: unstamp(message.content) });
 
 export const THINKING_TOKENS = 25;
+
+/** The locked chats' server secret in tests: 32+ characters, as HEARTH_LOCKED_CHATS_SECRET must be. */
+export const TEST_LOCKED_SECRET = 'test-secret-for-locked-chats-0123456789';
 
 /**
  * `db` reuses another app's database: a second app on it behaves like hearth after a restart (or
@@ -138,6 +147,8 @@ export function setupApp(
     modelPause?: ModelPause;
     /** An image server for draw_picture (drawing.ts). */
     drawing?: DrawingService;
+    /** The locked chats' server secret (locked-crypto.ts); null turns them off. Default: a fixed test secret. */
+    lockedSecret?: string | null;
   } = {},
 ) {
   const db = opts.db ?? openDb(':memory:');
@@ -170,7 +181,22 @@ export function setupApp(
     loadedChecks: [],
     searched: [],
     results: [{ title: 'Fishbach tour', url: 'https://example.com/tour', snippet: 'Le Havre, 16 October.' }],
+    foldCalls: [],
+    fold: 'Latest: they talked.\n\nNew topics:\n- a test subject',
   };
+  const locked = lockedStore(db, opts.lockedSecret === null ? undefined : (opts.lockedSecret ?? TEST_LOCKED_SECRET));
+  const lockedSummaries = createLockedSummarizer(
+    db,
+    locked,
+    async (messages) => {
+      model.foldCalls.push(messages);
+      await model.foldGate;
+      if (model.fold instanceof Error) throw model.fold;
+      return model.fold;
+    },
+    opts.contextBudget ?? 8192,
+    opts.assistantName,
+  );
   // A scripted search request stands in for the reply, as Ollama sends a tool call with no text.
   const offers = (o: ChatOptions | undefined, name: string) =>
     !!o?.tools?.some((t) => (t as { function?: { name?: string } }).function?.name === name);
@@ -260,6 +286,8 @@ export function setupApp(
     modelChoice: opts.modelChoice,
     modelPause: opts.modelPause,
     drawing: opts.drawing,
+    locked,
+    lockedSummaries,
     ...(opts.models
       ? {
           modelCatalog: {
@@ -280,7 +308,7 @@ export function setupApp(
       : {}),
     now: opts.now ?? (() => NOW),
   });
-  return { db, app, model, scheduler };
+  return { db, app, model, scheduler, locked, lockedSummaries };
 }
 
 export type TestApp = ReturnType<typeof setupApp>['app'];

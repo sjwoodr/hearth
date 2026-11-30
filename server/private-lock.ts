@@ -11,9 +11,14 @@
 // - Setting, changing or removing the PIN needs the account's password: otherwise anyone holding the unlocked
 //   phone could set a new PIN in another tab and use it on the locked one. Those checks have their own count, so
 //   a run of wrong PINs doesn't also block the owner from Settings.
+// - The same PIN opens locked chats (locked-chats.ts): POST /locked/unlock hands the page their key, and its wrong
+//   tries count with these. Setting or changing the PIN wraps that key again under the new PIN and the password (the
+//   one moment both are here); turning the PIN off would leave locked chats that nothing opens, so it's refused while
+//   there are any, unless the user asks for them to be deleted with it.
 import type { Context, Hono } from 'hono';
 import { isPin, MAX_UNLOCK_TRIES, PIN_MAX_DIGITS, PIN_MIN_DIGITS } from '../shared/private-lock.ts';
 import type { DB } from './db.ts';
+import type { LockedStore } from './locked-chats.ts';
 import { hashPassword, verifyPassword } from './passwords.ts';
 import type { SessionUser } from './sessions.ts';
 import { LoginThrottle } from './throttle.ts';
@@ -33,8 +38,10 @@ export const hasPrivateLock = (db: DB, userId: number) => !!hashes(db, userId)?.
 export function registerPrivateLockRoutes(
   api: Hono<Env>,
   db: DB,
-  checks = new LoginThrottle(MAX_UNLOCK_TRIES, 15 * MINUTE, 15 * MINUTE),
+  opts: { checks?: LoginThrottle; locked?: LockedStore } = {},
 ): void {
+  const checks = opts.checks ?? new LoginThrottle(MAX_UNLOCK_TRIES, 15 * MINUTE, 15 * MINUTE);
+  const locked = opts.locked;
   const refused = (c: Context<Env>, key: string) => {
     const wait = checks.retryAfter(key);
     if (!wait) return undefined;
@@ -59,9 +66,26 @@ export function registerPrivateLockRoutes(
       checks.fail(key);
       return wrongPassword(c);
     }
+    // Locked chats' key, wrapped again under the new PIN. If an admin reset the password since it was made, the
+    // password no longer opens it, and the current PIN has to.
+    if (locked?.enabled) {
+      const currentPin = isPin(body.currentPin) ? body.currentPin : undefined;
+      if ((await locked.setPin(id, body.pin, body.password as string, currentPin)) === 'needs-current-pin') {
+        if (currentPin) checks.fail(key);
+        return c.json(
+          {
+            error: currentPin
+              ? "That isn't your current PIN."
+              : 'Your password was reset since your locked chats were made, so changing the PIN needs your current PIN too.',
+            needsCurrentPin: true,
+          },
+          409,
+        );
+      }
+    }
     checks.succeed(key);
     db.prepare('UPDATE users SET private_pin_hash = ? WHERE id = ?').run(await hashPassword(body.pin), id);
-    return c.json({ privateLock: true });
+    return c.json({ privateLock: true, lockedChats: locked?.status(id) ?? 'off' });
   });
 
   // Turns the lock off.
@@ -76,8 +100,20 @@ export function registerPrivateLockRoutes(
       return wrongPassword(c);
     }
     checks.succeed(key);
+    // Without the PIN nothing would open their locked chats: only with them deleted, when they say so.
+    const lockedChats = locked?.count(id) ?? 0;
+    if (lockedChats > 0 && body?.deleteLockedChats !== true) {
+      return c.json(
+        {
+          error: `You have ${lockedChats} locked chat${lockedChats === 1 ? '' : 's'}, which only your PIN opens. Turning the lock off deletes ${lockedChats === 1 ? 'it' : 'them'}.`,
+          lockedChats,
+        },
+        409,
+      );
+    }
+    locked?.removeAll(id);
     db.prepare('UPDATE users SET private_pin_hash = NULL WHERE id = ?').run(id);
-    return c.json({ privateLock: false });
+    return c.json({ privateLock: false, lockedChats: locked?.status(id) ?? 'off' });
   });
 
   // Unlocks a locked private chat with the PIN, or the account's password. A wrong one answers 200 with the tries
@@ -99,6 +135,37 @@ export function registerPrivateLockRoutes(
     if (ok) {
       checks.succeed(key);
       return c.json({ unlocked: true });
+    }
+    checks.fail(key);
+    return c.json({ unlocked: false, triesLeft: checks.triesLeft(key) });
+  });
+
+  // The key to their locked chats, for the page to hold while it's in use, from the PIN or the password. Wrong tries
+  // count with the private-chat lock's; at the limit nothing is lost (the chats are saved), they just wait.
+  api.post('/locked/unlock', async (c) => {
+    if (!locked?.enabled) return c.json({ error: 'Not found' }, 404);
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const id = c.get('user').id;
+    const key = `unlock:${id}`;
+    const wait = refused(c, key);
+    if (wait) return wait;
+    if (!locked.hasKey(id) || !hashes(db, id)?.private_pin_hash) {
+      return c.json({ error: 'Locked chats need your PIN: set it (again) in Settings, under Private chats.', setup: true }, 409);
+    }
+    const { pin, password } = body ?? {};
+    let opened: string | undefined;
+    if (typeof pin === 'string' && pin !== '') opened = isPin(pin) ? await locked.unlock(id, 'pin', pin) : undefined;
+    else if (typeof password === 'string' && password !== '') {
+      if (await verifyPassword(password, hashes(db, id)?.password_hash ?? '')) {
+        checks.succeed(key);
+        opened = await locked.unlock(id, 'password', password);
+        // The right password that no longer opens the key: an admin reset it after the key was made.
+        if (!opened) return c.json({ error: 'Your password was reset since your locked chats were made, so only your PIN opens them.', stale: true }, 409);
+      }
+    } else return c.json({ error: 'Send the PIN, or your password.' }, 400);
+    if (opened) {
+      checks.succeed(key);
+      return c.json({ unlocked: true, key: opened });
     }
     checks.fail(key);
     return c.json({ unlocked: false, triesLeft: checks.triesLeft(key) });

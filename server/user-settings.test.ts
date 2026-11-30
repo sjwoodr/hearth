@@ -11,19 +11,21 @@ describe("a user's own settings", () => {
     const ctx = setupApp();
     const alice = await signIn(ctx, 'alice');
     const bob = await signIn(ctx, 'bob');
-    expect(await (await call(ctx.app, alice, 'GET', '/settings')).json()).toEqual({ speechRates: NORMAL, showTimes: false, privateLock: false });
+    expect(await (await call(ctx.app, alice, 'GET', '/settings')).json()).toEqual({ speechRates: NORMAL, showTimes: false, privateLock: false, lockedChats: 'setup' });
     expect(await (await call(ctx.app, alice, 'PUT', '/settings', { speechRates: { french: 0.75 } })).json()).toEqual({
       speechRates: { english: 1, french: 0.75 },
       showTimes: false,
     privateLock: false,
+      lockedChats: 'setup',
     });
     expect(await (await call(ctx.app, alice, 'PUT', '/settings', { speechRates: { english: 1.25 }, showTimes: true, privateLock: false })).json()).toEqual({
       speechRates: { english: 1.25, french: 0.75 },
       showTimes: true,
     privateLock: false,
+      lockedChats: 'setup',
     });
-    expect((await (await call(ctx.app, alice, 'GET', '/me')).json()).settings).toEqual({ speechRates: { english: 1.25, french: 0.75 }, showTimes: true, privateLock: false });
-    expect(await (await call(ctx.app, bob, 'GET', '/settings')).json()).toEqual({ speechRates: NORMAL, showTimes: false, privateLock: false });
+    expect((await (await call(ctx.app, alice, 'GET', '/me')).json()).settings).toEqual({ speechRates: { english: 1.25, french: 0.75 }, showTimes: true, privateLock: false, lockedChats: 'setup' });
+    expect(await (await call(ctx.app, bob, 'GET', '/settings')).json()).toEqual({ speechRates: NORMAL, showTimes: false, privateLock: false, lockedChats: 'setup' });
   });
 
   it('takes any speed on the slider, and keeps it tidy', async () => {
@@ -62,7 +64,7 @@ describe("a user's own settings", () => {
     ];
     for (const body of bad) expect((await call(ctx.app, alice, 'PUT', '/settings', body)).status, JSON.stringify(body)).toBe(400);
     expect((await call(ctx.app, alice, 'PUT', '/settings', 'nonsense')).status).toBe(400);
-    expect(await (await call(ctx.app, alice, 'GET', '/settings')).json()).toEqual({ speechRates: NORMAL, showTimes: false, privateLock: false });
+    expect(await (await call(ctx.app, alice, 'GET', '/settings')).json()).toEqual({ speechRates: NORMAL, showTimes: false, privateLock: false, lockedChats: 'setup' });
     // Something else in the body is ignored, and so can't be written anywhere.
     expect((await (await call(ctx.app, alice, 'PUT', '/settings', { speechRates: { english: 1.25 }, role: 'admin' })).json()).speechRates).toEqual({
       english: 1.25,

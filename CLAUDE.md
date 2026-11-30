@@ -539,6 +539,42 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   password unlocking, reading aloud stopped, 5 minutes idle (fake clock) locking and a key or scroll putting it off,
   five wrong tries ending the chat, and no lock once it's off. **Not checked on a real iPhone:** whether the app
   switcher's snapshot lands before the event (the owner's phone is the check).
+- **Locked chats: a private chat that's saved, sealed, for any device** (`server/locked-chats.ts`, `locked-crypto.ts`,
+  `client/src/LockedUnlock.tsx`, tables `locked_chats`/`locked_keys`, migration 028; owner's request and calls,
+  2026-11-30: start one from New chat ▾ or keep a private chat as one; never read by workers, never searched, the CLI
+  can't read them; listed only when "locked" is typed in Search chats; never turned back into a normal chat; a PIN
+  must be set first, else Settings; forgetting both the PIN and the password loses them). **The whole chat is one
+  AES-256-GCM ciphertext** (title, messages, summary, folds, the model's notes) with additional data tying it to its
+  user and chat, under a random 256-bit key per user stored only wrapped: under the PIN and under the password, each
+  scrypt-stretched (N=2^15, ~75 ms) then HKDF-mixed with `HEARTH_LOCKED_CHATS_SECRET` (32+ characters, never in the
+  database; the chart gives it to the api only). Why the server secret: the PIN's hash is in the database, and a 4-8
+  digit PIN alone is guessable offline in minutes to a day; with the secret, a copy of the database or a backup opens
+  nothing. With both, a short PIN still falls: it guards copies and accidents, not a determined admin (said in the
+  README). **The key lives in plain form only in the page and in a request**: `POST /locked/unlock` (in
+  `private-lock.ts`, counted with the private lock's tries, `unlock:<id>`) hands it over; the page keeps it in React
+  state, sends it in every locked route's body (never a URL or header), and drops it, with the transcript, when the page
+  is hidden or idle (`watchForLock`, the lock screen in its place); `keyFor` checks it against a sealed `key_check`.
+  **A separate table, not a flag on conversations**: `[no extraction]` needed a guard in six readers; here nothing
+  that reads `conversations`/`messages` can reach them, and the worker never has the key. Turns run like a private
+  chat's (`lockedPrompt` → `assemble`; images on their own turn, never described; the search card in `PrivateSearches`;
+  memories read, none written) from the sealed history, saved through `LockedStore.update` (read, change, seal, write,
+  synchronous). **Summaries: the api folds a locked chat right after a reply while it still has the key**
+  (`createLockedSummarizer`, one at a time, a zeroed copy of the key, given up after `LOCKED_SUMMARY_WAIT_MS` = 10
+  minutes waiting; `summarize.ts` split into `planFold`/`foldIn` for it): a fold is due at half the budget and trimming
+  starts at all of it, so a missed one waits for a later reply harmlessly. No look-back yet (its index would have to be
+  sealed too; it's also what cross-chat recall between locked chats would need, the owner's open question). The PIN:
+  setting or changing it re-wraps the key under both (`setPin`; a password an admin reset no longer opens the key, so
+  the change then needs `currentPin`, 409 `needsCurrentPin`; with no locked chats a new key is made); turning it off is
+  refused (409 with the count) unless `deleteLockedChats`; a PIN set before this release has no key (status `setup`:
+  New locked chat sends them to Settings to set it once more). **Checked:** 21 route and crypto tests (nothing said in a
+  chat appears anywhere in the database; every other table unchanged by a turn; wrong, missing and other users' keys
+  refused; a body moved to another row won't open); 28 server sabotages all caught (after the fold test learned to
+  check the prompt, and the user id is bound twice, in the key derivation and the AAD, so only removing both fails);
+  in WebKit and Chromium at phone width, light and dark, a scratch server with the real model and made-up users, 54
+  checks (Settings first, the PIN asked, a reply and its title, "locked" listing it, hidden within the event and the
+  transcript gone, a second device without titles until unlocked, a turn there seen after the first device reloads, a
+  private chat kept, PIN off refused), with the database file holding none of the chats' words; 3 page sabotages
+  through that check, all caught. **Not checked on a real iPhone.**
 - **`[no extraction]` keeps one message and its reply out of everything learned from a chat**
   (`shared/no-extraction.ts`, `messages.no_extraction`, migration 015; owner's request, 2026-11-18:
   something shared that shouldn't be auto-saved as a memory, sensitive or not). The marker is parsed on
@@ -1069,7 +1105,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 |---|---|
 | `server/index.ts` | wiring: config, scheduler, Ollama functions, sweeper, static files |
 | `server/app.ts` | Hono app, CSRF, login + throttle, session auth for `/api` |
-| `server/chat.ts` | chat routes (stored and `/private`), `buildPrompt` + `assemble`, `ReplyTarget` (where a reply is saved, or not), NDJSON stream (`start`/`searching`/`queued`/`loading`/`thinking`/`notes`/`recall`/`drawing`/`delta`/`done`/`stopped`/`search`/`error`/`title`), search approval route, `POST /stop` |
+| `server/chat.ts` | chat routes (stored, `/private` and `/locked`), `buildPrompt` + `assemble`, `ReplyTarget` (where a reply is saved, or not), NDJSON stream (`start`/`searching`/`queued`/`loading`/`thinking`/`notes`/`recall`/`drawing`/`delta`/`done`/`stopped`/`search`/`error`/`title`), search approval route, `POST /stop` |
 | `server/active-replies.ts` | replies being written, per chat (in memory): a reply outlives its connection, so Stop, the 409 busy check and `replying` (catch-up after a dropped stream) go through it |
 | `server/ollama.ts` | `ollamaChat`, `ollamaThinkingChat`, `ollamaJson`, `ollamaEmbed`, `ollamaModelLoaded` (its `/api/ps`, for the loading notice); each takes an `Endpoint` (Ollama's URL, or the gateway's URL + token) and turns gateway queue lines into `onQueued`, its 409 into `PreemptedError` |
 | `server/think-router.ts` | Think: Auto rules and `SELF_CORRECTION` |
@@ -1104,6 +1140,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `shared/memory-budget.ts` | the memory allowance per reply (`MEMORY_BUDGET_TOKENS`), `estimateTokens` (re-exported by `context.ts`), `alwaysUse` for the Memories page's always-remembered counter |
 | `shared/no-extraction.ts` | the `[no extraction]` marker (`parseNoExtraction`) and its label; the flag is `messages.no_extraction`, read by `extract.ts`, `summarize.ts`, `retitle.ts`, `search.ts` and the title logic in `chat.ts` |
 | `server/private-chat.ts` | private chats: history parsing and limits from the browser, `PrivateSearches` (in memory) |
+| `server/locked-chats.ts`, `server/locked-crypto.ts`, `client/src/LockedUnlock.tsx` | locked chats: `lockedStore` (keys wrapped under PIN and password, `keyFor`, the sealed chats, `update` as one synchronous read-seal-write), `lockedMessagesForPage`, `createLockedSummarizer` (folds after a reply with a copy of the key); the crypto (`wrapKey`/`unwrapKey`, `seal`/`open`); the routes are in `chat.ts` (`/locked/*`) and `private-lock.ts` (`/locked/unlock`, the PIN's effect on the key); the PIN prompt and lock screen; ChatApp holds the key and lists them for "locked" in Search chats |
 | `server/private-lock.ts`, `shared/private-lock.ts`, `client/src/private-lock.ts`, `client/src/PrivateLock.tsx` | the private-chat lock: `PUT`/`DELETE /private-lock` (the PIN, with the account password), `POST /private-lock/unlock` (PIN or password; `triesLeft`, then 429), `hasPrivateLock`; the shared rules (`isPin`, `PRIVATE_IDLE_MS`, `MAX_UNLOCK_TRIES`); `watchForLock` (when it locks; tested in `server/private-lock-watch.test.ts`), `hideNow`/`showAgain`; the lock screen; Settings' Private chats section is `PrivateChatLock` in `SettingsDialog.tsx`; the wiring is in `ChatApp.tsx` |
 | `shared/plain-symbols.ts` | LaTeX symbol markup → plain characters, gpt-oss citation marks dropped; imported by server and client |
 | `shared/think-effort.ts` | Think effort levels (Medium/High/Max), labels, `higherEffort` for "Think harder"; budgets from `config.thinkingBudgets` |

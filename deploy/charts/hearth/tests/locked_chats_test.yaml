@@ -1,0 +1,38 @@
+suite: locked chats
+values: [../ci/test-values.yaml]
+release: {name: hearth, namespace: hearth}
+templates: [api.yaml, worker.yaml, configmap-env.yaml]
+tests:
+  - it: leaves locked chats off without a Secret
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_LOCKED_CHATS_SECRET}
+          any: true
+        template: api.yaml
+  - it: gives the api the secret from the named Secret, and never the worker
+    documentSelector: {path: kind, value: Deployment}
+    set: {lockedChats.secret.name: hearth-locked}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HEARTH_LOCKED_CHATS_SECRET
+            valueFrom: {secretKeyRef: {name: hearth-locked, key: secret}}
+        template: api.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_LOCKED_CHATS_SECRET}
+          any: true
+        template: worker.yaml
+  - it: takes another key in the Secret
+    documentSelector: {path: kind, value: Deployment}
+    set: {lockedChats.secret: {name: hearth-locked, key: locked}}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HEARTH_LOCKED_CHATS_SECRET
+            valueFrom: {secretKeyRef: {name: hearth-locked, key: locked}}
+        template: api.yaml

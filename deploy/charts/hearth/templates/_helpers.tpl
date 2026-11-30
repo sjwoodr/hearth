@@ -167,6 +167,17 @@ capabilities:
 {{- end }}
 {{- end -}}
 
+{{/* The locked chats' server secret (locked-crypto.ts), for the api only: the worker never opens a locked chat. */}}
+{{- define "hearth.lockedChatsEnv" -}}
+{{- with .Values.lockedChats.secret }}
+{{- if .name }}
+- name: HEARTH_LOCKED_CHATS_SECRET
+  valueFrom:
+    secretKeyRef: {name: {{ .name | quote }}, key: {{ .key | default "secret" | quote }}}
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* TZ for every hearth container, when a time zone is set. */}}
 {{- define "hearth.tzEnv" -}}
 {{- with .Values.timezone }}

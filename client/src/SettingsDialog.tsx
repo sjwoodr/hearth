@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 're
 import { isPin, MAX_UNLOCK_TRIES, PIN_MAX_DIGITS, PIN_MIN_DIGITS } from '../../shared/private-lock.ts';
 import { voiceLabel, type SpeechLanguage } from '../../shared/speech.ts';
 import { SPEECH_RATE_MARKS, SPEECH_RATE_MAX, SPEECH_RATE_MIN, SPEECH_RATE_STEP, speechRateLabel } from '../../shared/stretch.ts';
-import { api, ApiError, type ActiveModel, type ModelPause, type UserSettings } from './api.ts';
+import { api, ApiError, type ActiveModel, type ModelPause, type PinResult, type UserSettings } from './api.ts';
 import { ModelControls } from './ModelPicker.tsx';
 import { ReleaseNotes } from './ReleaseNotes.tsx';
 import { SpeakButton, SpeakerIcon } from './SpeakButton.tsx';
@@ -19,15 +19,17 @@ type Props = {
   isAdmin: boolean;
   settings: UserSettings;
   onSettings: (patch: { showTimes: boolean }) => Promise<void>;
-  /** The private-chat lock was turned on or off here. */
-  onPrivateLock: (on: boolean) => void;
+  /** The private-chat lock was turned on, changed or turned off here, and what that means for locked chats. */
+  onPrivateLock: (result: PinResult) => void;
+  /** Why Settings was opened, shown at the PIN (locked chats need one). */
+  notice?: string;
   onClose: () => void;
   pausedUntil: string | null;
   onPause: (pause: ModelPause | null) => void;
   onSwitched: (active: ActiveModel) => void;
 };
 
-export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPrivateLock, onClose, pausedUntil, onPause, onSwitched }: Props) {
+export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPrivateLock, notice, onClose, pausedUntil, onPause, onSwitched }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   // A tap or click on the dimmed backdrop closes it, as Escape does: a modal dialog reports those as
   // clicks on itself, outside its box. Only when the press started out there too, so a text selection
@@ -84,7 +86,7 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPri
           </p>
         )}
         <ReadingAloud assistant={assistant} onError={setError} />
-        <PrivateChatLock on={!!settings.privateLock} onChange={onPrivateLock} />
+        <PrivateChatLock on={!!settings.privateLock} lockedChats={settings.lockedChats ?? 'off'} notice={notice} onChange={onPrivateLock} />
         {isAdmin && (
           <section className="settings-section" aria-labelledby="settings-debug">
             <h3 id="settings-debug">Debug</h3>
@@ -123,19 +125,40 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPri
  * PrivateLock.tsx). Setting, changing or turning it off takes the account's password, so whoever is holding an
  * unlocked phone can't set a PIN of their own and use it on a locked chat.
  */
-function PrivateChatLock({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+function PrivateChatLock({
+  on,
+  lockedChats,
+  notice,
+  onChange,
+}: {
+  on: boolean;
+  lockedChats: UserSettings['lockedChats'];
+  notice?: string;
+  onChange: (result: PinResult) => void;
+}) {
   const [form, setForm] = useState<'set' | 'off' | null>(null);
   const [pin, setPin] = useState('');
   const [again, setAgain] = useState('');
   const [password, setPassword] = useState('');
+  // The current PIN, asked for only when the server needs it: the password was reset since locked chats' key was made.
+  const [currentPin, setCurrentPin] = useState<string | null>(null);
+  // Turning the lock off would delete this many locked chats: asked again, with that said.
+  const [deleting, setDeleting] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
+  const section = useRef<HTMLElement>(null);
+  // Opened for locked chats: the PIN, in view, with why.
+  useEffect(() => {
+    if (notice) section.current?.scrollIntoView({ block: 'start' });
+  }, [notice]);
   const close = () => {
     setForm(null);
     setPin('');
     setAgain('');
     setPassword('');
+    setCurrentPin(null);
+    setDeleting(null);
     setError('');
   };
   const digits = (set: (value: string) => void) => (e: { target: { value: string } }) => set(e.target.value.replace(/\D/g, ''));
@@ -146,14 +169,30 @@ function PrivateChatLock({ on, onChange }: { on: boolean; onChange: (on: boolean
     if (form === 'set' && !isPin(pin)) return setError(`A PIN is ${PIN_MIN_DIGITS} to ${PIN_MAX_DIGITS} digits.`);
     if (form === 'set' && pin !== again) return setError("The two PINs don't match.");
     if (!password) return setError("Your password too, to show it's you.");
+    if (currentPin !== null && !isPin(currentPin)) return setError(`Your current PIN too: ${PIN_MIN_DIGITS} to ${PIN_MAX_DIGITS} digits.`);
     setBusy(true);
     try {
-      const result = form === 'set' ? await api.setPrivatePin(pin, password) : await api.removePrivatePin(password);
-      onChange(result.privateLock);
-      setDone(result.privateLock ? (on ? 'PIN changed.' : 'PIN set: private chats lock now.') : 'The lock is off.');
+      const result =
+        form === 'set' ? await api.setPrivatePin(pin, password, currentPin ?? undefined) : await api.removePrivatePin(password, deleting !== null);
+      onChange(result);
+      setDone(
+        result.privateLock
+          ? on
+            ? 'PIN changed.'
+            : 'PIN set: private chats lock now.'
+          : deleting
+            ? `The lock is off, and your ${deleting === 1 ? 'locked chat is' : `${deleting} locked chats are`} deleted.`
+            : 'The lock is off.',
+      );
       close();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't save that.");
+      if (err instanceof ApiError && err.status === 409 && err.data.needsCurrentPin) {
+        setCurrentPin((p) => p ?? '');
+        setError(err.message);
+      } else if (err instanceof ApiError && err.status === 409 && typeof err.data.lockedChats === 'number') {
+        setDeleting(err.data.lockedChats);
+        setError(err.message);
+      } else setError(err instanceof ApiError ? err.message : "Couldn't save that.");
     } finally {
       setBusy(false);
     }
@@ -164,13 +203,25 @@ function PrivateChatLock({ on, onChange }: { on: boolean; onChange: (on: boolean
     setForm(which);
   };
   return (
-    <section className="settings-section" aria-labelledby="private-lock-heading">
-      <h3 id="private-lock-heading">Private chats</h3>
+    <section ref={section} className="settings-section" aria-labelledby="private-lock-heading">
+      <h3 id="private-lock-heading">{lockedChats === 'off' ? 'Private chats' : 'Private and locked chats'}</h3>
+      {notice && (
+        <p className="notice small" role="status">
+          {notice}
+        </p>
+      )}
       <p className="muted small">
         {on ? 'Your private chats lock with your PIN' : 'Set a PIN, and a private chat locks'} as soon as you leave the page
         (another app or tab, the home screen, the phone locking) or after 5 minutes untouched, and reading aloud stops. Your PIN,
         or your password, unlocks it; {MAX_UNLOCK_TRIES} wrong tries end the chat.
       </p>
+      {lockedChats !== 'off' && (
+        <p className="muted small">
+          Locked chats are saved, so you can pick them up on any device, but sealed with your PIN: only your PIN (or your
+          password) opens them, and they lock the same way. Type “locked” in Search chats to find them.
+          {lockedChats === 'setup' && on && ' To start using them, change your PIN once (the same PIN is fine).'}
+        </p>
+      )}
       {done && (
         <p className="small" role="status">
           {done}
@@ -194,6 +245,12 @@ function PrivateChatLock({ on, onChange }: { on: boolean; onChange: (on: boolean
             Your password
             <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
           </label>
+          {currentPin !== null && (
+            <label>
+              Your current PIN
+              <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={PIN_MAX_DIGITS} autoComplete="off" value={currentPin} onChange={digits(setCurrentPin)} />
+            </label>
+          )}
           {error && (
             <p className="error" role="alert">
               {error}
@@ -201,7 +258,7 @@ function PrivateChatLock({ on, onChange }: { on: boolean; onChange: (on: boolean
           )}
           <div className="private-lock-actions">
             <button type="submit" disabled={busy}>
-              {form === 'off' ? 'Turn the lock off' : on ? 'Change the PIN' : 'Set the PIN'}
+              {form === 'off' ? (deleting ? `Delete ${deleting === 1 ? 'it' : 'them'} and turn the lock off` : 'Turn the lock off') : on ? 'Change the PIN' : 'Set the PIN'}
             </button>
             <button type="button" className="link" onClick={close}>
               Cancel

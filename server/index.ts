@@ -18,6 +18,8 @@ import { startModelReverter } from './active-model.ts';
 import { startPauseUnloader } from './model-pause.ts';
 import { ollamaChat, ollamaModels, ollamaThinkingChat } from './ollama.ts';
 import { createSummarizer } from './summarize.ts';
+import { createLockedSummarizer, lockedStore } from './locked-chats.ts';
+import { MIN_SECRET_CHARS } from './locked-crypto.ts';
 import { lookBackForPrompt, startLookbackIndexer } from './lookback.ts';
 import { readSystemPrompt } from './system-prompt.ts';
 import { makeTitler } from './titles.ts';
@@ -64,6 +66,10 @@ const { embed, json } = models;
 const pocket = pocketTts(config.pocketTts);
 // Drawing pictures, on another machine's GPU (drawing.ts): no Ollama slot either.
 const drawing = drawingService(config.drawing, { db });
+// Locked chats (locked-chats.ts): off without a server secret, or with one too short to trust.
+const lockedSecret = config.lockedChatsSecret && config.lockedChatsSecret.length >= MIN_SECRET_CHARS ? config.lockedChatsSecret : undefined;
+if (config.lockedChatsSecret && !lockedSecret) console.error(`locked chats: HEARTH_LOCKED_CHATS_SECRET must be at least ${MIN_SECRET_CHARS} characters; locked chats are off`);
+const locked = lockedStore(db, lockedSecret);
 
 const app = createApp({
   db,
@@ -99,6 +105,9 @@ const app = createApp({
   afterReply: jobs.summariesAfterReply ? createSummarizer(db, json, config.contextBudget, config.assistantName) : undefined,
   webSearch,
   drawing,
+  locked,
+  // Always here in the api, whatever the role: only the request that brings the key can fold a locked chat.
+  lockedSummaries: createLockedSummarizer(db, locked, json, config.contextBudget, config.assistantName),
   checkModels: probeModels(config.gatewayUrl || config.ollamaUrl, !!config.gatewayUrl),
   // Says "loading the model" when Ollama has unloaded it (asked alongside each reply).
   modelLoaded: (think) => models.loaded(think ? models.thinkingModel() : models.model()),
@@ -141,7 +150,8 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
       `reading aloud ${config.speechModel ? `${config.speechModel} (default voices ${config.speechVoices.english}, ${config.speechVoices.french})` : 'off'}` +
       `${pocket ? ` + Pocket TTS for ${pocket.languages.join(' and ')}` : ''}, ` +
       `drawing ${drawing ? `${config.drawing.url}${config.drawing.fallback ? `, backup ${config.drawing.fallback.url}` : ''} (Fast ${drawing.tiers().fast.model} for ${drawing.tiers().fast.users}, Hi-Res ${drawing.tiers().hires.model ?? 'off'} for ${drawing.tiers().hires.users}${config.drawing.apiKey ? '; with a key' : ''}), each picture approved by the user` : 'off'}, ` +
-      `${models.describe()}${jobs.memories ? '' : ', api only: the worker extracts memories and summarizes'})`,
+      `locked chats ${locked.enabled ? 'on' : 'off'}, ` +
+      `${models.describe()}${jobs.memories ? '' : ', api only: the worker extracts memories and summarizes (locked chats fold here)'})`,
   );
 });
 closeGracefully(server, {

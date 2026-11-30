@@ -13,6 +13,9 @@
   /* A private chat's background and its note: greyer, so it never passes for an ordinary chat. */
   --private-bg: #ecebef;
   --private-note: #e0dee6;
+  /* A locked chat's: saved but sealed, so a cooler grey of its own, apart from both a private and an ordinary chat. */
+  --locked-bg: #e8eef2;
+  --locked-note: #d9e3ea;
   /* Code highlighting, each at least 4.8:1 on --surface and --user-bubble. */
   --code-keyword: #7a3fc0;
   --code-string: #1d6b38;
@@ -39,6 +42,8 @@
     --warning: #f0b07a;
     --private-bg: #0d0c10;
     --private-note: #1d1b22;
+    --locked-bg: #0e1317;
+    --locked-note: #1a232b;
     --code-keyword: #c9a4ff;
     --code-string: #8fd6a0;
     --code-comment: #a797b8;
@@ -208,6 +213,18 @@ button.icon:hover, button.link:hover { color: var(--accent); }
   margin: 0; padding: 0.6rem 0.8rem; border: 1px dashed var(--muted); border-radius: 8px;
   background: var(--private-note); color: var(--text); font-size: 0.9rem;
 }
+.private-note button.link { padding: 0; font-size: inherit; }
+/* A locked chat: its own background and mark (🔐, a lock with its key: kept), and a solid edge on its note. */
+.chat-main.locked { background: var(--locked-bg); }
+.chat-main.locked .chat-name::before { content: '🔐 '; }
+.private-note.locked-note { background: var(--locked-note); border-style: solid; }
+/* "locked" in Search chats: the locked chats, each with when it was last used. */
+.locked-list > p { margin: 0 0 0.4rem; }
+.locked-list > p button.link { padding: 0; font-size: inherit; }
+.sidebar .locked-list li a { display: grid; gap: 0.1rem; }
+.locked-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.locked-name::before { content: '🔐 '; }
+.locked-when { font-size: 0.8rem; }
 
 .conversation { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .messages { flex: 1; overflow-y: auto; padding: 1.25rem 16px; }

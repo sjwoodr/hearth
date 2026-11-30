@@ -136,6 +136,15 @@ drawing:
       name: ""
       key: api-key
 
+# Locked chats (server/locked-chats.ts): saved, but sealed with each user's PIN mixed with this secret, which never goes
+# in the database or its backups. Without it locked chats are off. `secret`: a Secret holding at least 32 characters
+# (`openssl rand -base64 32`; never put it in values). Only the api gets it, never the worker. Keep it as safe as the
+# backups: changed or lost, every locked chat is unreadable.
+lockedChats:
+  secret:
+    name: ""
+    key: secret
+
 # Web search through SearXNG, e.g. http://searxng.searxng.svc:8080; "off" disables the tool.
 searxngUrl: "off"
 

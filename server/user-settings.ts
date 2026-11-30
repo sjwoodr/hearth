@@ -6,16 +6,23 @@ import type { Hono } from 'hono';
 import { SPEECH_LANGUAGES, type SpeechLanguage } from '../shared/speech.ts';
 import { isSpeechRate, toSpeechRate, type SpeechRate } from '../shared/stretch.ts';
 import type { DB } from './db.ts';
+import type { LockedStatus, LockedStore } from './locked-chats.ts';
 import type { SessionUser } from './sessions.ts';
 
 type Env = { Variables: { user: SessionUser } };
 
-export type UserSettings = { speechRates: Record<SpeechLanguage, SpeechRate>; showTimes: boolean; privateLock: boolean };
+export type UserSettings = {
+  speechRates: Record<SpeechLanguage, SpeechRate>;
+  showTimes: boolean;
+  privateLock: boolean;
+  /** Whether they can use locked chats (locked-chats.ts): off on this server, setup (a PIN first), or ready. */
+  lockedChats: LockedStatus;
+};
 
 // Fixed column names, so nothing from a request is ever put into the SQL.
 const RATE_COLUMN: Record<SpeechLanguage, string> = { english: 'english_speech_rate', french: 'french_speech_rate' };
 
-export function userSettings(db: DB, userId: number): UserSettings {
+export function userSettings(db: DB, userId: number, locked?: LockedStore): UserSettings {
   const row = db
     .prepare('SELECT english_speech_rate, french_speech_rate, show_times, private_pin_hash IS NOT NULL AS private_lock FROM users WHERE id = ?')
     .get(userId) as
@@ -27,6 +34,7 @@ export function userSettings(db: DB, userId: number): UserSettings {
     speechRates: { english: rate(row?.english_speech_rate), french: rate(row?.french_speech_rate) },
     showTimes: row?.show_times === 1,
     privateLock: row?.private_lock === 1,
+    lockedChats: locked?.status(userId) ?? 'off',
   };
 }
 
@@ -38,8 +46,8 @@ function parseRates(value: unknown): Partial<Record<SpeechLanguage, SpeechRate>>
   return valid ? (Object.fromEntries(entries) as Partial<Record<SpeechLanguage, SpeechRate>>) : undefined;
 }
 
-export function registerSettingsRoutes(api: Hono<Env>, db: DB): void {
-  api.get('/settings', (c) => c.json(userSettings(db, c.get('user').id)));
+export function registerSettingsRoutes(api: Hono<Env>, db: DB, locked?: LockedStore): void {
+  api.get('/settings', (c) => c.json(userSettings(db, c.get('user').id, locked)));
 
   // Only what's sent changes; anything else in the body is ignored.
   api.put('/settings', async (c) => {
@@ -58,6 +66,6 @@ export function registerSettingsRoutes(api: Hono<Env>, db: DB): void {
       db.prepare(`UPDATE users SET ${RATE_COLUMN[language]} = ? WHERE id = ?`).run(toSpeechRate(rate), id);
     }
     if (showTimes !== undefined) db.prepare('UPDATE users SET show_times = ? WHERE id = ?').run(showTimes ? 1 : 0, id);
-    return c.json(userSettings(db, id));
+    return c.json(userSettings(db, id, locked));
   });
 }

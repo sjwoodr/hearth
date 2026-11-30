@@ -12,9 +12,21 @@ import {
   drawingInTurn,
   withDrawing,
   editNote,
+  readDrawing,
   type DrawingRequest,
   type DrawingService,
 } from './drawing.ts';
+import { isSeed, isTier } from '../shared/drawing.ts';
+import {
+  emptyLockedBody,
+  keptDrewOn,
+  lockedContextUse,
+  lockedMessagesForPage,
+  sqliteNow,
+  withMessage,
+  type LockedBody,
+  type LockedStore,
+} from './locked-chats.ts';
 import { fitHistory } from './context.ts';
 import { pauseNote, sentAt, timeNote } from './pause.ts';
 import { comingUpNote } from './coming-up.ts';
@@ -109,6 +121,10 @@ export type ChatDeps = {
   modelPause?: ModelPause;
   /** The image server behind draw_picture (drawing.ts); without it the model is never offered the tool. */
   drawing?: DrawingService;
+  /** Locked chats (locked-chats.ts): sealed, saved chats; off when the store has no server secret. */
+  locked?: LockedStore;
+  /** Folds a long locked chat into its summary after a reply, with a copy of the key that came with it. */
+  lockedSummaries?: (userId: number, chatId: number, key: Buffer) => void;
 };
 
 /**
@@ -950,5 +966,333 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       model: model.name,
       ...(approved ? { searching: pending.query } : {}),
     });
+  });
+  // Locked chats (locked-chats.ts): saved, but sealed with a key that only the page holds, sent in each request's
+  // body and checked against the user's own. A turn is built like a private chat's (images on their own turn only,
+  // nothing described or learned, the search card in memory), from the history the server keeps.
+  const locked = deps.locked;
+  const lockedSearches = new PrivateSearches(deps.now);
+  const lockedKeyOf = (userId: number, chatId: number) => `locked:${userId}:${chatId}`;
+  // 403, not 401 (the page would sign out): the page forgets the key and asks for the PIN again.
+  const lockedAgain = { error: 'Locked chats are locked again: unlock them with your PIN.', locked: true };
+  const nowDate = () => deps.now?.() ?? new Date();
+
+  /** The request's body, the user, and their key from the body; or the response refusing it. */
+  async function unlocked(c: Context<Env>): Promise<{ body: Record<string, unknown>; user: SessionUser; key: Buffer } | Response> {
+    if (!locked?.enabled) return c.json(notFound, 404);
+    const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    const user = c.get('user');
+    const key = locked.keyFor(user.id, body.key);
+    return key ? { body, user, key } : c.json(lockedAgain, 403);
+  }
+  /** The chat in the path, opened with the key; or a 404. */
+  function lockedChat(c: Context<Env>, user: SessionUser, key: Buffer): { id: number; chat: LockedBody } | Response {
+    const id = parseId(c.req.param('id') ?? '');
+    const chat = id ? locked!.read(user.id, id, key) : undefined;
+    return id && chat ? { id, chat } : c.json(notFound, 404);
+  }
+
+  // A locked chat's prompt: as a stored chat's (summary, stamps, a break), from its sealed history.
+  async function lockedPrompt(
+    user: SessionUser,
+    chat: LockedBody,
+    latest: string,
+    images: string[],
+    decision: ReplyDecision,
+    search: boolean,
+    notesOn: boolean,
+    drawingOn: boolean,
+  ): Promise<Turn> {
+    const all = chat.messages;
+    const shown = all.filter((m) => m.id > chat.summaryThrough);
+    const stamps = new Map(all.map((m, i) => [m.id, m.role === 'user' ? `${sentAt(m.created_at, all[i - 1]?.created_at)} ` : '']));
+    const last = shown.at(-1);
+    const history: ChatMessage[] = shown.flatMap((m) => {
+      const stamp = stamps.get(m.id) ?? '';
+      // Images go to the model on their own turn (sent again for a retry); never kept, never described.
+      if (m === last && m.role === 'user' && images.length) return [{ role: m.role, content: stamp + m.content, images }];
+      return withDrawing({ role: m.role, content: stamp + withSources(withImageText(m.content, m.image_count, null), m.sources) }, m.drawing ?? null);
+    });
+    const [before, newest] = all.slice(-2);
+    const pause = before && newest?.role === 'user' ? pauseNote(before.created_at, newest.created_at) : '';
+    return assemble(user, history, latest, decision, search, { summary: chat.summary, pause, notesOn, notes: notesOn ? chat.notes : '', drawingOn });
+  }
+
+  function lockedTarget(user: SessionUser, chatId: number, key: Buffer, opts: { firstMessage?: string }): ReplyTarget {
+    const k = lockedKeyOf(user.id, chatId);
+    return {
+      key: k,
+      label: `locked chat ${chatId}`,
+      // Into the chat as it is now (a chat deleted mid-reply takes nothing).
+      save: (reply, sources, _partial, notesSaved, drewOn, drawing) => {
+        let id: number | undefined;
+        locked!.update(user.id, chatId, key, (chat) => {
+          const added = withMessage(chat, {
+            role: 'assistant',
+            content: reply,
+            image_count: 0,
+            sources: sources.length ? sources : null,
+            created_at: sqliteNow(nowDate()),
+            ...(notesSaved ? { notes_saved: true } : {}),
+            ...keptDrewOn(drewOn),
+            ...(drawing ? { drawing: { ...drawing, state: 'offered' as const } } : {}),
+          });
+          id = added.id;
+          return added.body;
+        });
+        return id;
+      },
+      holdSearch: (search) => lockedSearches.set(k, search),
+      // Sealed with the rest of the chat, and never sent to the page.
+      saveNotes: (notes) => void locked!.update(user.id, chatId, key, (chat) => ({ ...chat, notes })),
+      doneExtras: () => {
+        const chat = locked!.read(user.id, chatId, key);
+        return chat ? { context: lockedContextUse(chat, contextBudget), folds: chat.folds } : {};
+      },
+      // While the key is still here: the model's title for a first exchange, then the summary if the chat is long.
+      after: async (send, _prompt, reply, stopped) => {
+        const first = opts.firstMessage;
+        if (first && deps.titleFor && !stopped) {
+          try {
+            const title = await deps.titleFor(first, reply);
+            const named = title && locked!.update(user.id, chatId, key, (chat) => (chat.title === titleFrom(first) ? { ...chat, title } : undefined));
+            if (named) await send({ type: 'title', title });
+            job('title', 'ok');
+          } catch (err) {
+            job('title', isPreempted(err) ? 'preempted' : 'failed');
+            if (!isPreempted(err)) console.error(`title: locked chat ${chatId} failed:`, err instanceof Error ? err.message : err);
+          }
+        }
+        deps.lockedSummaries?.(user.id, chatId, key);
+      },
+    };
+  }
+
+  // Their locked chats, newest first: with the key, their titles too.
+  api.post('/locked/list', async (c) => {
+    if (!locked?.enabled) return c.json(notFound, 404);
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const user = c.get('user');
+    if (body?.key === undefined) return c.json(locked.list(user.id));
+    const key = locked.keyFor(user.id, body.key);
+    return key ? c.json(locked.list(user.id, key)) : c.json(lockedAgain, 403);
+  });
+
+  // A new locked chat, empty or from a private chat's messages (the page's transcript, checked as a private turn's is).
+  api.post('/locked', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    let chat = emptyLockedBody();
+    if (u.body.messages !== undefined) {
+      const parsed = parsePrivateHistory(u.body.messages, MAX_MESSAGE_CHARS, { endsWithUser: false });
+      if ('error' in parsed) return c.json({ error: parsed.error }, 400);
+      const times = privateTimes(parsed.messages, nowDate());
+      const at = sqliteNow(nowDate());
+      parsed.messages.forEach((m, i) => {
+        chat = withMessage(chat, {
+          role: m.role,
+          content: m.role === 'user' ? parseNoExtraction(m.content).content : plainSymbols(m.content),
+          image_count: m.imageCount,
+          sources: m.sources,
+          created_at: times?.[i] ?? at,
+          ...(m.drawing ? { drawing: m.drawing } : {}),
+        }).body;
+      });
+      const first = chat.messages.find((m) => m.role === 'user' && m.content.trim());
+      chat.title = first ? titleFrom(first.content) : null;
+    }
+    return c.json({ id: locked!.create(u.user.id, u.key, chat), title: chat.title }, 201);
+  });
+
+  api.post('/locked/:id/open', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const found = lockedChat(c, u.user, u.key);
+    if (found instanceof Response) return found;
+    const { id, chat } = found;
+    const k = lockedKeyOf(u.user.id, id);
+    const query = lockedSearches.peek(k, u.user.id);
+    return c.json({
+      id,
+      title: chat.title,
+      messages: lockedMessagesForPage(db, u.user.id, chat),
+      folds: chat.folds,
+      context: lockedContextUse(chat, contextBudget),
+      replying: replying.running(k, u.user.id),
+      pendingSearch: query ? { query } : null,
+    });
+  });
+
+  api.post('/locked/:id/messages', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const { user, key, body } = u;
+    const found = lockedChat(c, user, key);
+    if (found instanceof Response) return found;
+    const { id, chat } = found;
+    const k = lockedKeyOf(user.id, id);
+    if (replying.running(k, user.id)) return c.json(busy, 409);
+    // Nothing is learned from a locked chat anyway; the model just shouldn't see the marker.
+    const { content } = parseNoExtraction(typeof body.content === 'string' ? body.content.trim() : '');
+    const parsed = parseImages(body.images);
+    if ('error' in parsed) return c.json({ error: parsed.error }, 400);
+    const { images } = parsed;
+    if (!content && images.length === 0) return c.json({ error: 'Message is empty.' }, 400);
+    if (content.length > MAX_MESSAGE_CHARS) return c.json({ error: `Message is too long (max ${MAX_MESSAGE_CHARS} characters).` }, 400);
+    const model = await modelNow();
+    if (images.length > 0 && !can(model, 'vision')) {
+      return c.json({ error: `The current model (${model.name}) can't read images. Send the message without them, or ask an admin to switch back.` }, 400);
+    }
+    const previousReply = chat.messages.findLast((m) => m.role === 'assistant')?.content;
+    const decision = thinkingFor(model, decideThinking(body.think, body.effort, content, previousReply, images.length > 0));
+    const search = searchFor(model);
+    lockedSearches.forget(k);
+    const firstMessage = !chat.messages.some((m) => m.role === 'user') ? content || (images.length === 1 ? '(image)' : `(${images.length} images)`) : undefined;
+    let userMessageId = 0;
+    const saved = locked!.update(user.id, id, key, (now) => {
+      const added = withMessage(now, { role: 'user', content, image_count: images.length, sources: null, created_at: sqliteNow(nowDate()) });
+      userMessageId = added.id;
+      return firstMessage ? { ...added.body, title: titleFrom(firstMessage) } : added.body;
+    });
+    if (!saved) return c.json(notFound, 404);
+    const notes = notesFor(model);
+    const drawing = drawingFor(model, user);
+    const turn = await lockedPrompt(user, saved, content, images, decision, search, notes, drawing);
+    return streamReply(c, lockedTarget(user, id, key, { firstMessage }), turn, { userMessageId, firstMessage, decision, search, notes, drawing, model: model.name });
+  });
+
+  // A new answer to the latest message, replacing the last reply if there is one. The page sends the question's
+  // images again if it still has them: they were never kept.
+  api.post('/locked/:id/retry', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const { user, key, body } = u;
+    const found = lockedChat(c, user, key);
+    if (found instanceof Response) return found;
+    const { id, chat } = found;
+    const k = lockedKeyOf(user.id, id);
+    if (replying.running(k, user.id)) return c.json(busy, 409);
+    const last = chat.messages.at(-1);
+    const question = last?.role === 'assistant' ? chat.messages.at(-2) : last;
+    if (!question || question.role !== 'user') return c.json({ error: 'There is no message to retry.' }, 400);
+    const parsed = parseImages(body.images);
+    if ('error' in parsed) return c.json({ error: parsed.error }, 400);
+    const { images } = parsed;
+    const model = await modelNow();
+    if (images.length > 0 && !can(model, 'vision')) {
+      return c.json({ error: `The current model (${model.name}) can't read images. Send the message without them, or ask an admin to switch back.` }, 400);
+    }
+    const trimmed = last!.role === 'assistant' ? locked!.update(user.id, id, key, (now) => ({ ...now, messages: now.messages.filter((m) => m.id !== last!.id) })) : chat;
+    if (!trimmed) return c.json(notFound, 404);
+    lockedSearches.forget(k);
+    const before = trimmed.messages.filter((m) => m.id < question.id);
+    const decision = thinkingFor(
+      model,
+      decideThinking(body.think, body.effort, question.content, before.findLast((m) => m.role === 'assistant')?.content, images.length > 0 || question.image_count > 0),
+    );
+    const search = searchFor(model);
+    const notes = notesFor(model);
+    const drawing = drawingFor(model, user);
+    const firstMessage = before.some((m) => m.role === 'user') ? undefined : question.content;
+    const turn = await lockedPrompt(user, trimmed, question.content, images, decision, search, notes, drawing);
+    return streamReply(c, lockedTarget(user, id, key, { firstMessage }), turn, {
+      userMessageId: question.id,
+      firstMessage,
+      decision,
+      search,
+      notes,
+      drawing,
+      model: model.name,
+    });
+  });
+
+  // Stopping needs no key: it only ends a reply already running for this user's chat.
+  api.post('/locked/:id/stop', (c) => {
+    const id = parseId(c.req.param('id'));
+    return c.json({ stopped: !!id && replying.stop(lockedKeyOf(c.get('user').id, id), c.get('user').id) });
+  });
+
+  api.post('/locked/:id/search', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const { user, key, body } = u;
+    const found = lockedChat(c, user, key);
+    if (found instanceof Response) return found;
+    const { id } = found;
+    const k = lockedKeyOf(user.id, id);
+    if (replying.running(k, user.id)) return c.json(busy, 409);
+    if (typeof body.approve !== 'boolean') return c.json({ error: 'Say whether to search (approve: true or false).' }, 400);
+    const waiting = lockedSearches.take(k, user.id);
+    if (!waiting) {
+      return c.json({ error: 'That search request is gone (it expired, or hearth restarted). Tap Retry to ask again.' }, 409);
+    }
+    const pending = { ...waiting, prompt: withTodaysDate(waiting.prompt, waiting.askedAt, nowDate()) };
+    const approved = body.approve === true && !!deps.webSearch;
+    searchCount.inc({ outcome: approved ? 'approved' : 'declined' });
+    const turn = approved ? searchTurn(pending, deps.webSearch!, `locked chat ${id}`) : declinedTurn(pending);
+    const model = await modelNow();
+    return streamReply(c, lockedTarget(user, id, key, { firstMessage: pending.firstMessage }), turn, {
+      userMessageId: pending.userMessageId,
+      firstMessage: pending.firstMessage,
+      decision: thinkingFor(model, pending.decision),
+      searches: pending.searches,
+      search: searchFor(model),
+      notes: notesFor(model),
+      drawing: drawingFor(model, user),
+      model: model.name,
+      ...(approved ? { searching: pending.query } : {}),
+    });
+  });
+
+  // What became of a reply's picture card, from the page (the drawing routes keep nothing for a locked chat): checked
+  // as a private chat's is, plus its seed and tier, so Draw it again works after a reload.
+  api.post('/locked/:id/drawing', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const { user, key, body } = u;
+    const found = lockedChat(c, user, key);
+    if (found instanceof Response) return found;
+    const read = readDrawing(body.drawing);
+    if (!read) return c.json({ error: "That isn't a picture card." }, 400);
+    const sent = body.drawing as { seed?: unknown; tier?: unknown };
+    const drawing = { ...read, ...(isSeed(sent.seed) ? { seed: sent.seed } : {}), ...(isTier(sent.tier) ? { tier: sent.tier } : {}) };
+    const messageId = body.messageId;
+    const kept = locked!.update(user.id, found.id, key, (chat) =>
+      chat.messages.some((m) => m.id === messageId && m.role === 'assistant' && m.drawing)
+        ? { ...chat, messages: chat.messages.map((m) => (m.id === messageId ? { ...m, drawing } : m)) }
+        : undefined,
+    );
+    return kept ? c.json({ ok: true }) : c.json(notFound, 404);
+  });
+
+  // Deletes one of their messages, and the reply after it when asked.
+  api.post('/locked/:id/delete-message', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const { user, key, body } = u;
+    const found = lockedChat(c, user, key);
+    if (found instanceof Response) return found;
+    if (replying.running(lockedKeyOf(user.id, found.id), user.id)) return c.json(busy, 409);
+    const deleted: number[] = [];
+    locked!.update(user.id, found.id, key, (chat) => {
+      const at = chat.messages.findIndex((m) => m.id === body.messageId && m.role === 'user');
+      if (at === -1) return undefined;
+      const next = chat.messages[at + 1];
+      deleted.push(chat.messages[at]!.id, ...(body.withReply === true && next?.role === 'assistant' ? [next.id] : []));
+      return { ...chat, messages: chat.messages.filter((m) => !deleted.includes(m.id)) };
+    });
+    return deleted.length ? c.json({ deleted }) : c.json(notFound, 404);
+  });
+
+  // Deleting a whole locked chat takes the key too: someone holding the unlocked phone can't clear them out.
+  api.post('/locked/:id/delete', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const id = parseId(c.req.param('id') ?? '');
+    if (!id || !locked!.remove(u.user.id, id)) return c.json(notFound, 404);
+    const k = lockedKeyOf(u.user.id, id);
+    replying.stop(k, u.user.id);
+    lockedSearches.forget(k);
+    return c.json({ ok: true });
   });
 }

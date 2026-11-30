@@ -138,6 +138,10 @@ export const config = {
     hires: { model: env('HEARTH_DRAWING_HIRES', '') || undefined, users: drawingUsers(env('HEARTH_DRAWING_HIRES_USERS', '')) },
     edit: { model: env('HEARTH_DRAWING_EDIT', '') || undefined, users: drawingUsers(env('HEARTH_DRAWING_EDIT_USERS', '')) },
   },
+  // Locked chats (server/locked-chats.ts): mixed into every key that opens them, and never stored in the database, so
+  // a copy of it or a backup can't open them. At least 32 characters (`openssl rand -base64 32`); empty: locked chats
+  // are off. Keep it as safe as the database's backups: changed or lost, every locked chat is unreadable.
+  lockedChatsSecret: env('HEARTH_LOCKED_CHATS_SECRET', '') || undefined,
   memoryIdleMinutes: Number(env('HEARTH_MEMORY_IDLE_MINUTES', '5')),
   systemPromptPath: path.resolve(root, env('HEARTH_SYSTEM_PROMPT', './prompts/system.md')),
   // The name the assistant answers to ({{name}} in the prompt; summaries and memory extraction use
