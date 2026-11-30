@@ -5,13 +5,20 @@
 #   .\run-flux3-cli.ps1 -In photo.jpg -Prompt "Make it a snowy winter evening. Keep everything else the same."
 #   .\run-flux3-cli.ps1 -In scene.png,person.png -Prompt "Put the person from the second picture into the first."
 #   .\run-flux3-cli.ps1 -Seed -1                          a random seed (printed, and in the file name)
+#   .\run-flux3-cli.ps1 -Prompt "..." -Uncensored         the same with AtomicChat's uncensored text encoder (below)
 # -In takes up to 10 pictures (PNG or JPEG). Each is turned upright by its orientation tag, shrunk to about one
 # megapixel and sent as PNG (so a photo's metadata, GPS included, never leaves this machine). The picture comes out
 # the shape of the first one, about one megapixel, unless -Shape says otherwise. It goes to
-# out\flux3-<date>-<time>-seed<N>.png next to this script unless -Out says otherwise. The same prompt, pictures,
-# seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
+# out\flux3[-uncensored]-<date>-<time>-seed<N>.png next to this script unless -Out says otherwise. The same prompt,
+# pictures, seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
 # Needs FLUX.3's files on the server: setup-sd-cpp.ps1 -Models flux3 (its model, Kroma's text encoder, klein's VAE).
 # run-klein-cli.ps1 is the same for FLUX.2 klein; run-kroma-cli.ps1 the same without -In, for Kroma.
+# -Uncensored swaps the text encoder for AtomicChat's Qwen3-VL-4B-Instruct with its refusal direction projected out
+# of the weights (Apache 2.0), to compare with the stock one: the same prompt and seed with and without it. The
+# setup doesn't fetch it: put text_encoders\Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf (4.28 GB, SHA-256 6440e871...)
+# from https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF in models\, then restart the server
+# (or POST /sdcpp/v1/models/refresh). AtomicChat says the encoder writes no text inside FLUX.3, so it has nothing to
+# refuse there, but the pictures still change a little ("about an eighth of a new seed"). hearth doesn't use it.
 param(
   [string]$Prompt = 'Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.',
   [string[]]$In = @(),                 # the picture(s) to change; none: text to image
@@ -21,7 +28,8 @@ param(
   [string]$Out = '',
   [string]$Server = 'http://127.0.0.1:1234',
   [string]$KeyFile = (Join-Path $PSScriptRoot 'api-key.txt'),
-  [switch]$Open
+  [switch]$Open,
+  [switch]$Uncensored                  # AtomicChat's uncensored text encoder in place of the stock one (above)
 )
 
 # The model: sd-server's recipe and the files' ids under models\.
@@ -36,9 +44,12 @@ $model = @{
   }
 }
 
+$uncensoredLlm = 'text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf'   # -Uncensored
+
 $ErrorActionPreference = 'Stop'
 function Fail([string]$why) { Write-Host "${name}: $why" -ForegroundColor Red; exit 1 }
 $Server = $Server.TrimEnd('/')
+if ($Uncensored) { $model.models.llm = $uncensoredLlm; $label += ' + uncensored encoder' }
 $In = @($In | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   # powershell -File passes "a,b" as one string
 if ($In.Count -gt 10) { Fail "FLUX.3 takes at most 10 pictures, not $($In.Count)" }
 if ($In.Count -and -not $PSBoundParameters.ContainsKey('Prompt')) { Fail 'say what to change with -Prompt' }
@@ -77,7 +88,7 @@ function Prepare([string]$path) {
 $refs = @($In | ForEach-Object { Prepare $_ })
 $shapes = @{ landscape = 1024, 768; square = 1024, 1024; portrait = 768, 1024 }
 $size = if ($refs.Count -and -not $PSBoundParameters.ContainsKey('Shape')) { $refs[0].W, $refs[0].H } else { $shapes[$Shape] }
-if (-not $Out) { $Out = Join-Path $PSScriptRoot ("out\{0}-{1:yyyyMMdd-HHmmss}-seed{2}.png" -f $name, (Get-Date), $Seed) }
+if (-not $Out) { $Out = Join-Path $PSScriptRoot ("out\{0}-{1:yyyyMMdd-HHmmss}-seed{2}.png" -f "$name$(if ($Uncensored) { '-uncensored' })", (Get-Date), $Seed) }
 $Out = [IO.Path]::GetFullPath($Out)
 New-Item -ItemType Directory -Force -Path (Split-Path $Out) | Out-Null
 
@@ -160,7 +171,7 @@ if (-not (@((Call 'GET' '/sdcpp/v1/recipes' $null).recipes) | Where-Object { $_.
 }
 $have = @((Call 'GET' '/sdcpp/v1/model-files' $null).files | ForEach-Object { $_.id })
 $missing = @($model.models.Values | Where-Object { $have -notcontains $_ })
-if ($missing) { Fail "the server doesn't list $($missing -join ', ') (added since it started? POST /sdcpp/v1/models/refresh, or restart it)" }
+if ($missing) { Fail "the server doesn't list $($missing -join ', ') (added since it started? POST /sdcpp/v1/models/refresh, or restart it$(if ($Uncensored) { '; for the uncensored encoder see this script''s first lines' }))" }
 $id = (Call 'POST' '/sdcpp/v1/img_gen' $request).id
 if (-not $id) { Fail 'the server gave no job for the picture' }
 $finished = $false

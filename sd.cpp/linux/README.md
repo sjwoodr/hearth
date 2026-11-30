@@ -93,6 +93,7 @@ draw a test prompt at seed 42, 1024x768, on this machine's server. They need `cu
 | `--out` | Where to save the PNG. By default `out/<model>-<date>-<time>-seed<N>.png` beside the script. |
 | `--server`, `--key-file` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. A machine's name works: the script looks up its address (see Notes). |
 | `--open` | Opens the picture when it's done (`xdg-open`). |
+| `--uncensored` (FLUX.3 only) | AtomicChat's Qwen3-VL-4B-Instruct with its refusal direction projected out of the weights (Apache 2.0), in place of the stock text encoder, to compare the two with the same prompt and seed. The setup doesn't fetch it: put `text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf` (4.28 GB) from [AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF) in `models/` and restart the server. The picture is saved as `flux3-uncensored-...`. hearth doesn't use it. |
 | `--in` (klein and FLUX.3) | A picture to change; give it up to 10 times. Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG with its metadata stripped (GPS included), by ImageMagick. The result takes the first one's shape unless `--shape` says otherwise; with `--in`, `--prompt` says what to change. |
 
 The key goes to `curl` in a file only you can read, so it never shows in the process list. Ctrl-C cancels the job

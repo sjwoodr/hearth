@@ -105,6 +105,7 @@ C:\sd\run-flux3-cli.ps1 -In scene.png,person.png -Prompt "Put the person from th
 | `-Out` | Where to save the PNG. By default `out\<model>-<date>-<time>-seed<N>.png` beside the script. |
 | `-Server`, `-KeyFile` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. A machine's name works: the script looks up its address (see Notes). |
 | `-Open` | Opens the picture when it's done. |
+| `-Uncensored` (FLUX.3 only) | AtomicChat's Qwen3-VL-4B-Instruct with its refusal direction projected out of the weights (Apache 2.0), in place of the stock text encoder, to compare the two with the same prompt and seed. The setup doesn't fetch it: put `text_encoders\Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf` (4.28 GB) from [AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF) in `models\` and restart the server. The picture is saved as `flux3-uncensored-...`. hearth doesn't use it. |
 | `-In` (klein and FLUX.3) | Pictures to change, up to 10 (`-In scene.png,person.png`). Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG, so a photo's metadata (GPS included) stays on this machine. The result takes the first one's shape unless `-Shape` says otherwise; with `-In`, `-Prompt` says what to change. |
 
 Ctrl-C cancels the job on the server. A refused key, a model the server doesn't have, a server that doesn't answer

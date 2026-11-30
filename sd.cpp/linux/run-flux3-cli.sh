@@ -6,15 +6,22 @@
 #   ./run-flux3-cli.sh --in photo.jpg --prompt "Make it a snowy winter evening. Keep everything else the same."
 #   ./run-flux3-cli.sh --in scene.png --in person.png --prompt "Put the person from the second picture into the first."
 #   ./run-flux3-cli.sh --seed -1                          a random seed (printed, and in the file name)
+#   ./run-flux3-cli.sh --prompt "..." --uncensored        the same with AtomicChat's uncensored text encoder (below)
 #   ./run-flux3-cli.sh --server http://<machine>:1234     another machine's sd-server (its key: --key-file <file>)
 # --in takes up to 10 pictures (anything ImageMagick reads: PNG, JPEG, ...). Each is turned upright by its orientation
 # tag, shrunk to about one megapixel (each side a multiple of 16) and sent as PNG with its metadata stripped, so a
 # photo's GPS never leaves this machine. The picture comes out the shape of the first one, unless --shape says
 # landscape (1024x768), square (1024x1024) or portrait (768x1024). --steps changes the recipe's 16. It goes to
-# out/flux3-<date>-<time>-seed<N>.png next to this script unless --out says otherwise, and the key comes from
-# api-key.txt next to it. The same prompt, pictures, seed, shape and model draw the same picture again. Ctrl-C
-# cancels the job on the server. Needs curl and jq, and ImageMagick for --in; and FLUX.3's files on the server
-# (setup-sd-cpp.sh --models flux3: its model, Kroma's text encoder, klein's VAE).
+# out/flux3[-uncensored]-<date>-<time>-seed<N>.png next to this script unless --out says otherwise, and the key
+# comes from api-key.txt next to it. The same prompt, pictures, seed, shape and model draw the same picture again.
+# Ctrl-C cancels the job on the server. Needs curl and jq, and ImageMagick for --in; and FLUX.3's files on the
+# server (setup-sd-cpp.sh --models flux3: its model, Kroma's text encoder, klein's VAE).
+# --uncensored swaps the text encoder for AtomicChat's Qwen3-VL-4B-Instruct with its refusal direction projected out
+# of the weights (Apache 2.0), to compare with the stock one: the same prompt and seed with and without it. The
+# setup doesn't fetch it: put text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf (4.28 GB, SHA-256 6440e871...)
+# from https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF in models/, then restart the server
+# (or POST /sdcpp/v1/models/refresh). AtomicChat says the encoder writes no text inside FLUX.3, so it has nothing to
+# refuse there, but the pictures still change a little ("about an eighth of a new seed"). hearth doesn't use it.
 set -euo pipefail
 
 # The model: sd-server's recipe and the files' ids under models/ (setup-sd-cpp.sh --models flux3).
@@ -24,8 +31,10 @@ recipe=flux3-klein
 files='{"diffusion_model": "diffusion_models/flux-3-image-klein-Q8_0.gguf",
         "llm": "text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf",
         "vae": "vae/flux2-vae.safetensors"}'
+get="Get it with setup-sd-cpp.sh --models $name."
+uncensored_llm=text_encoders/Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf   # --uncensored
 
-# The same script as run-klein-cli.sh's, with FLUX.3's model.
+# The same script as run-klein-cli.sh's, with FLUX.3's model and --uncensored.
 say() { printf '%s\n' "$*"; }
 die() { printf '%s: %s\n' "$name" "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
@@ -33,7 +42,7 @@ usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 prompt='Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.'
 seed=42 shape=landscape steps=0 out='' server=http://127.0.0.1:1234 key_file=$here/api-key.txt open=0
-ins=() prompted=0 shaped=0
+ins=() prompted=0 shaped=0 uncensored=0 variant=''
 while [ $# -gt 0 ]; do
   case $1 in
     --prompt|--seed|--shape|--steps|--out|--server|--key-file|--in)
@@ -44,6 +53,7 @@ while [ $# -gt 0 ]; do
       esac
       shift 2 ;;
     --open) open=1; shift ;;
+    --uncensored) uncensored=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option $1 (--help lists them)" ;;
   esac
@@ -59,6 +69,11 @@ esac
 if [[ $seed == -* ]]; then seed=$(( $(od -An -N4 -tu4 /dev/urandom) & 0x7FFFFFFF )); else seed=$((10#$seed)); fi
 steps=$((10#$steps))
 for tool in curl jq; do command -v "$tool" >/dev/null || die "needs $tool (sudo apt install $tool)"; done
+if [ $uncensored -eq 1 ]; then
+  files=$(jq -c --arg llm "$uncensored_llm" '.llm = $llm' <<<"$files")
+  label="$label + uncensored encoder" variant=-uncensored
+  get="setup-sd-cpp.sh --models $name gets FLUX.3's own files; for the uncensored encoder see this script's first lines."
+fi
 [ ${#ins[@]} -le 10 ] || die "FLUX.3 takes at most 10 pictures, not ${#ins[@]}"
 [ ${#ins[@]} -eq 0 ] || [ $prompted -eq 1 ] || die 'say what to change with --prompt'
 im=()
@@ -81,7 +96,7 @@ if [[ $server =~ ^(https?://)([^/:]+)(:[0-9]+)?(/.*)?$ ]]; then
     server=$scheme$ip$port$rest via=" ($host)"
   fi
 fi
-[ -n "$out" ] || out=$here/out/$name-$(date +%Y%m%d-%H%M%S)-seed$seed.png
+[ -n "$out" ] || out=$here/out/$name$variant-$(date +%Y%m%d-%H%M%S)-seed$seed.png
 out=$(realpath -m -- "${out/#\~/$HOME}")
 mkdir -p -- "$(dirname -- "$out")"
 
@@ -125,7 +140,7 @@ call() {
     die "the server wants a key (401): put it in $key_file, or name its file with --key-file"
   fi
   if [ "$(jq -r '.code // empty' "$tmp/body" 2>/dev/null)" = invalid_model_config ]; then
-    die "the server doesn't have $label ($(jq -r '.error // "no detail"' "$tmp/body")). Get it with setup-sd-cpp.sh --models $name."
+    die "the server doesn't have $label ($(jq -r '.error // "no detail"' "$tmp/body")). $get"
   fi
   die "the server answered $code to $1 $2: $(head -c 300 "$tmp/body")"
 }
@@ -182,7 +197,7 @@ jq -e --arg recipe "$recipe" 'any(.recipes[]?; .id == $recipe)' "$tmp/body" >/de
   die "the server has no recipe $recipe (an older sd.cpp? setup-sd-cpp.sh updates it)"
 call GET /sdcpp/v1/model-files
 missing=$(jq -r --argjson want "$files" '[.files[]?.id] as $have | [$want[] | select(IN($have[]) | not)] | join(", ")' "$tmp/body")
-[ -z "$missing" ] || die "the server doesn't have $missing. Get $label with setup-sd-cpp.sh --models $name."
+[ -z "$missing" ] || die "the server doesn't have $missing. $get"
 call POST /sdcpp/v1/img_gen "$tmp/request"
 job=$(jq -r '.id // empty' "$tmp/body")
 [ -n "$job" ] || die 'the server gave no job for the picture'
