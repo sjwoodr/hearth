@@ -575,6 +575,15 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   transcript gone, a second device without titles until unlocked, a turn there seen after the first device reloads, a
   private chat kept, PIN off refused), with the database file holding none of the chats' words; 3 page sabotages
   through that check, all caught. **Not checked on a real iPhone.**
+  **Renaming** (2026-12-02, owner's request: there was no way to): ✎ in the locked list, only while the page holds the
+  key (the box starts from the title, which shows only then), is `RenameChat` with `lockedKey`; `POST
+  /locked/:id/title` and `/locked/:id/title-suggestion` (in `callsModel`'s list; Suggest shares `suggestion()` with
+  stored chats and reads `lockedTitleLines`). Nothing retitles a locked chat, so there's no `auto`: a title they give
+  stays theirs, including one given to an empty chat (the first message keeps it, `now.title ??`). The box closes when
+  the key goes. Checked: 5 route tests, 13 sabotages all caught; Chromium at phone width, light and dark, a scratch
+  server with the real model and a made-up user, 27 checks (Suggest ~0.8 s, the header following a rename of the open
+  chat, hiding the page closing the box, the database holding none of the titles). WebKit not checked (no
+  playwright-core on the machine matches its installed build).
 - **`[no extraction]` keeps one message and its reply out of everything learned from a chat**
   (`shared/no-extraction.ts`, `messages.no_extraction`, migration 015; owner's request, 2026-11-18:
   something shared that shouldn't be auto-saved as a memory, sensitive or not). The marker is parsed on
@@ -1115,7 +1124,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/model-pause.ts` | the admin's pause on every model call: `createModelPause` (settings row with an end), `pausable`/`pausableChat` (wrap the model functions in `connectModels`), `callsModel` (routes refused with 503), `unloadOnPause`/`startPauseUnloader` (the api unloads hearth's models once per pause), `parsePauseLength` (the console's `2h`/`90m`) |
 | `server/memories.ts`, `extract.ts` | recall and background extraction (+ lasting, temporary, stated and near-duplicate checks); `memories.subject` is `user` or `assistant`, and the "Who you are" section, self recall and the persona pass (`selfFacts`, `establishedByUser`) handle the second |
 | `server/for-now.ts`, `shared/for-now.ts` | "for now" memories (`memories.until`): the past-tense rewrite once one ends (`rewriteEnded`, run at the start of each memory sweep); the dates, limits and labels server and page share |
-| `server/retitle.ts`, `client/src/RenameChat.tsx` | a new title for a quiet chat that moved on from its first one (yes/no fit check, then `writeTitle`); runs beside extraction. `titleLines` (what both read), and the rename box's Suggest (`POST /conversations/:id/title-suggestion`, `writeTitle` with titles to `avoid`) |
+| `server/retitle.ts`, `client/src/RenameChat.tsx` | a new title for a quiet chat that moved on from its first one (yes/no fit check, then `writeTitle`); runs beside extraction. `titleLines` (what both read), and the rename box's Suggest (`POST /conversations/:id/title-suggestion`, `writeTitle` with titles to `avoid`; locked chats' through `/locked/:id/title-suggestion`) |
 | `server/summarize.ts`, `titles.ts`, `context.ts` | running summary (`createSummarizer` after each reply; `createSummarySweep` for the worker; `contextUse` for the title bar's % meter, `client/src/ContextMeter.tsx`; `summary_folds` + `listFolds` for the line each fold leaves in the chat), model titles, history fitting (char estimate, ~3.5/token) |
 | `server/lookback.ts` | look-back: `indexFolded` (folded messages → `message_pieces`, embedded; `startLookbackIndexer` wherever summaries fold), `lookBack` (the earlier exchanges matching the newest message, attached to it like recalled facts; `lookBackForPrompt` counts and swallows failures) |
 | `server/metrics.ts` | Prometheus registry and every metric; `job()`, `recordModelStats()`, scheduler hooks, `zeroCounters()` (api, worker), `watchOllama()` (whoever talks to Ollama); served at `/metrics` |

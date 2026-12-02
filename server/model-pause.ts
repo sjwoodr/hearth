@@ -121,7 +121,7 @@ export function pausableChat(pause: ModelPause, fn: ChatFn): ChatFn {
 const MODEL_ROUTES = [
   /^\/conversations\/[^/]+\/(messages|retry|search|title-suggestion)$/,
   /^\/private\/[^/]+\/(messages|search)$/,
-  /^\/locked\/[^/]+\/(messages|retry|search)$/,
+  /^\/locked\/[^/]+\/(messages|retry|search|title-suggestion)$/,
   /^\/(word|speech)$/,
 ];
 

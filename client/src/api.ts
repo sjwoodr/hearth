@@ -427,6 +427,11 @@ export const api = {
   lockedDeleteMessage: (id: number, key: string, messageId: number, withReply: boolean) =>
     request<{ deleted: number[] }>('POST', `/api/locked/${id}/delete-message`, { key, messageId, withReply }),
   lockedDelete: (id: number, key: string) => request<{ ok: true }>('POST', `/api/locked/${id}/delete`, { key }),
+  /** A title they gave a locked chat, sealed with it; nothing retitles it after that. */
+  lockedRename: (id: number, key: string, title: string) => request<{ ok: true }>('POST', `/api/locked/${id}/title`, { key, title }),
+  /** A model-written title for a locked chat, for its rename box, other than `avoid`; nothing is saved. */
+  lockedSuggestTitle: async (id: number, key: string, avoid: string[], signal: AbortSignal) =>
+    (await send('POST', `/api/locked/${id}/title-suggestion`, { key, avoid }, signal)).json() as Promise<{ title: string }>,
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
   /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. */
   async *draw(

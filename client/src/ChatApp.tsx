@@ -110,8 +110,9 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  // The chat whose title is being edited in the list (RenameChat).
+  // The chat whose title is being edited in the list (RenameChat), and the locked chat in the locked list.
   const [renaming, setRenaming] = useState<number | null>(null);
+  const [renamingLocked, setRenamingLocked] = useState<number | null>(null);
   const [error, setError] = useState('');
   // The model in use, from the X-Hearth-Model header on every answer. An admin's switch shows up on
   // this browser's next request with a notice, unless this browser made it.
@@ -213,6 +214,8 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
 
   // The locked chats, for "locked" in Search chats: with their titles while this page holds the key.
   useEffect(() => {
+    // A rename box open in that list closes with the list, and when the key goes (the titles hide again).
+    if (!lockedSearch || !lockedKey) setRenamingLocked(null);
     if (!lockedSearch) {
       setLockedItems(null);
       return;
@@ -499,10 +502,18 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           {lockedItems !== null ? (
             <LockedList
               items={lockedItems}
-              unlocked={!!lockedKey}
+              lockedKey={lockedKey}
               current={typeof lockedChat === 'number' ? lockedChat : undefined}
+              renaming={renamingLocked}
               onOpen={(id) => openLocked(id)}
               onUnlock={() => withLockedKey(() => undefined)}
+              onRename={setRenamingLocked}
+              onRenamed={(id, title) => {
+                setRenamingLocked(null);
+                if (id === lockedChat) setLockedTitle(title);
+                setLockedListVersion((v) => v + 1);
+              }}
+              onLockedAgain={() => setLockedKey(null)}
               onDelete={removeLocked}
             />
           ) : hits !== null ? (
@@ -761,19 +772,30 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
  */
 function LockedList({
   items,
-  unlocked,
+  lockedKey,
   current,
+  renaming,
   onOpen,
   onUnlock,
+  onRename,
+  onRenamed,
+  onLockedAgain,
   onDelete,
 }: {
   items: LockedChatItem[];
-  unlocked: boolean;
+  /** The key this page holds, if any: the titles show, and can be changed, only with it. */
+  lockedKey: string | null;
   current?: number;
+  /** The chat whose rename box is open. */
+  renaming: number | null;
   onOpen: (id: number) => void;
   onUnlock: () => void;
+  onRename: (id: number | null) => void;
+  onRenamed: (id: number, title: string) => void;
+  onLockedAgain: () => void;
   onDelete: (item: LockedChatItem) => void;
 }) {
+  const unlocked = !!lockedKey;
   return (
     <div className="locked-list">
       <p className="muted small">
@@ -793,6 +815,19 @@ function LockedList({
         <ul>
           {items.map((item) => {
             const name = item.title ?? 'Locked chat';
+            if (item.id === renaming && lockedKey) {
+              return (
+                <li key={item.id} className="renaming">
+                  <RenameChat
+                    chat={item}
+                    lockedKey={lockedKey}
+                    onClose={() => onRename(null)}
+                    onSaved={(title) => onRenamed(item.id, title)}
+                    onLockedAgain={onLockedAgain}
+                  />
+                </li>
+              );
+            }
             return (
               <li key={item.id} className={item.id === current ? 'active' : undefined}>
                 <a
@@ -806,6 +841,12 @@ function LockedList({
                   <span className="locked-name">{name}</span>
                   <span className="locked-when muted small">{saidAt(item.updated_at)}</span>
                 </a>
+                {/* Only with the key: the box starts from the title, which shows only then. */}
+                {unlocked && (
+                  <button type="button" className="icon" title="Rename" aria-label={`Rename ${name}`} onClick={() => onRename(item.id)}>
+                    ✎
+                  </button>
+                )}
                 <button type="button" className="icon" title="Delete" aria-label={`Delete ${name}`} onClick={() => onDelete(item)}>
                   ✕
                 </button>

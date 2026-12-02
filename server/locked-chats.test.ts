@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_UNLOCK_TRIES } from '../shared/private-lock.ts';
+import { PreemptedError } from './busy.ts';
 import type { DB } from './db.ts';
 import { openDb } from './db.ts';
 import { createLockedSummarizer, emptyLockedBody, LOCKED_SUMMARY_WAIT_MS, lockedStore, withMessage } from './locked-chats.ts';
@@ -408,6 +409,103 @@ describe('locked chats', () => {
     expect(await (await call(ctx.app, alice.cookie, 'POST', `/locked/${id}/stop`)).json()).toEqual({ stopped: true });
     release();
     expect((await reply).events.at(-1)!.type).toBe('stopped');
+  });
+});
+
+describe('renaming a locked chat', () => {
+  const rename = (ctx: ReturnType<typeof setupApp>, cookie: string, id: number, body: object) => call(ctx.app, cookie, 'POST', `/locked/${id}/title`, body);
+  const suggest = (ctx: ReturnType<typeof setupApp>, cookie: string, id: number, body: object) =>
+    call(ctx.app, cookie, 'POST', `/locked/${id}/title-suggestion`, body);
+  const titleOf = async (ctx: ReturnType<typeof setupApp>, who: { cookie: string; key: string }, id: number) => (await openChat(ctx, who, id)).body.title;
+
+  it('saves the title they give it only sealed, and later replies keep it', async () => {
+    const ctx = setupApp();
+    const alice = await ready(ctx);
+    ctx.model.title = 'Pelican Sleep';
+    const id = await newChat(ctx, alice);
+    await say(ctx, alice, id, 'When does the pelican sleep?');
+    expect(await titleOf(ctx, alice, id)).toBe('Pelican Sleep');
+
+    expect(await json(await rename(ctx, alice.cookie, id, { key: alice.key, title: '  Zeppelin Plans ' }))).toEqual({ status: 200, body: { ok: true } });
+    expect(await titleOf(ctx, alice, id)).toBe('Zeppelin Plans');
+    expect((await json(await call(ctx.app, alice.cookie, 'POST', '/locked/list', { key: alice.key }))).body).toEqual([
+      { id, title: 'Zeppelin Plans', created_at: expect.any(String), updated_at: expect.any(String) },
+    ]);
+    expect(JSON.stringify(dump(ctx.db))).not.toContain('Zeppelin');
+
+    const { events } = await say(ctx, alice, id, 'And when does it wake?');
+    expect(events.map((e) => e.type)).not.toContain('title');
+    expect(await titleOf(ctx, alice, id)).toBe('Zeppelin Plans');
+  });
+
+  it('keeps a title given before anything was said, through the first reply', async () => {
+    const ctx = setupApp();
+    const alice = await ready(ctx);
+    ctx.model.title = 'Pelican Sleep';
+    const id = await newChat(ctx, alice);
+    expect((await rename(ctx, alice.cookie, id, { key: alice.key, title: 'Trip Planning' })).status).toBe(200);
+    const { events } = await say(ctx, alice, id, 'When does the pelican sleep?');
+    expect(events.map((e) => e.type)).not.toContain('title');
+    expect(await titleOf(ctx, alice, id)).toBe('Trip Planning');
+  });
+
+  it('refuses a rename without the key, with a wrong one, of another user’s chat, or to an empty or overlong title', async () => {
+    const ctx = setupApp();
+    const alice = await ready(ctx, 'alice');
+    const bob = await ready(ctx, 'bob');
+    ctx.model.title = 'Pelican Sleep';
+    const id = await newChat(ctx, alice);
+    await say(ctx, alice, id, 'When does the pelican sleep?');
+    for (const key of [undefined, 'x'.repeat(43), bob.key]) {
+      const res = await rename(ctx, alice.cookie, id, { key, title: 'Mine now' });
+      expect(res.status, String(key)).toBe(403);
+      expect(await res.json()).toEqual({ error: expect.any(String), locked: true });
+    }
+    expect((await rename(ctx, bob.cookie, id, { key: bob.key, title: 'Mine now' })).status).toBe(404);
+    expect((await rename(ctx, alice.cookie, id + 100, { key: alice.key, title: 'Mine now' })).status).toBe(404);
+    expect((await rename(ctx, alice.cookie, 0, { key: alice.key, title: 'Mine now' })).status).toBe(404);
+    for (const title of ['', '   ', 'x'.repeat(121), 42, null]) {
+      expect((await rename(ctx, alice.cookie, id, { key: alice.key, title })).status, String(title)).toBe(400);
+    }
+    expect(await titleOf(ctx, alice, id)).toBe('Pelican Sleep');
+  });
+
+  it("suggests a title from their side of the chat, other than the ones shown, and saves nothing", async () => {
+    const ctx = setupApp();
+    const alice = await ready(ctx);
+    const id = await newChat(ctx, alice);
+    await say(ctx, alice, id, 'I want a garden');
+    await say(ctx, alice, id, '', { images: [PNG] });
+    await say(ctx, alice, id, 'With raised beds');
+    const before = dump(ctx.db);
+
+    const res = await suggest(ctx, alice.cookie, id, { key: alice.key, avoid: ['I want a  garden', 42, 'x'.repeat(121)] });
+    expect(await json(res)).toEqual({ status: 200, body: { title: 'Raised Garden Beds' } });
+    expect(ctx.model.suggestCalls).toEqual([['I want a garden', '[an image]', 'With raised beds']]);
+    expect(ctx.model.suggestAvoid).toEqual([['I want a garden']]);
+    expect(ctx.model.suggestSignals[0]).toBeInstanceOf(AbortSignal);
+    expect(dump(ctx.db)).toEqual(before);
+  });
+
+  it('suggests nothing without the key, for another user’s chat or an empty one, and says when the model fails', async () => {
+    const ctx = setupApp();
+    const alice = await ready(ctx, 'alice');
+    const bob = await ready(ctx, 'bob');
+    const id = await newChat(ctx, alice);
+    const empty = await suggest(ctx, alice.cookie, id, { key: alice.key });
+    expect(empty.status).toBe(409);
+    expect(((await empty.json()) as { error: string }).error).toMatch(/Nothing to name/);
+    await say(ctx, alice, id, 'I want a garden');
+    for (const key of [undefined, 'x'.repeat(43), bob.key]) expect((await suggest(ctx, alice.cookie, id, { key })).status, String(key)).toBe(403);
+    expect((await suggest(ctx, bob.cookie, id, { key: bob.key })).status).toBe(404);
+    expect(ctx.model.suggestCalls).toEqual([]);
+
+    ctx.model.suggestion = new Error('model down');
+    expect((await suggest(ctx, alice.cookie, id, { key: alice.key })).status).toBe(502);
+    ctx.model.suggestion = new PreemptedError();
+    const busy = await suggest(ctx, alice.cookie, id, { key: alice.key });
+    expect(busy.status).toBe(503);
+    expect(((await busy.json()) as { error: string }).error).toMatch(/Busy with a reply/);
   });
 });
 

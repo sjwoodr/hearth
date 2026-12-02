@@ -200,6 +200,13 @@ export function lockedStore(db: DB, secret: string | undefined) {
   };
 }
 
+/** What Suggest reads of a locked chat, as `titleLines` (retitle.ts) does of a stored one: their messages, oldest first. */
+export const lockedTitleLines = (body: LockedBody): string[] =>
+  body.messages
+    .filter((m) => m.role === 'user')
+    .map((m) => m.content || (m.image_count ? '[an image]' : ''))
+    .filter(Boolean);
+
 /** A locked chat's messages as the page shows them (`Message`): the memories on its lines read as they are now. */
 export function lockedMessagesForPage(db: DB, userId: number, body: LockedBody): Message[] {
   const memories = currentMemories(db, userId, body.messages.flatMap((m) => [...(m.remembered ?? []), ...(m.for_now ?? [])]));

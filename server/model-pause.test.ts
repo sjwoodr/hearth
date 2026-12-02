@@ -140,6 +140,7 @@ describe('which routes call a model', () => {
       '/api/locked/3/messages',
       '/api/locked/3/retry',
       '/api/locked/3/search',
+      '/api/locked/3/title-suggestion',
       '/api/word',
       '/api/speech',
     ]) {
@@ -153,6 +154,7 @@ describe('which routes call a model', () => {
       ['DELETE', '/api/private/abc-123'],
       ['POST', '/api/locked/3/stop'],
       ['POST', '/api/locked/3/open'],
+      ['POST', '/api/locked/3/title'],
       ['POST', '/api/locked'],
       ['POST', '/api/locked/unlock'],
       ['PATCH', '/api/conversations/7'],

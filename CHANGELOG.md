@@ -21,6 +21,12 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.16.0] - 2026-12-02
+
+- **Rename a locked chat.** Type "locked" in Search chats and unlock them, and ✎ beside each one renames it. Suggest
+  asks for a title, as it does for your other chats. The new name is sealed with the rest of the chat, and hearth never
+  changes it after that.
+
 ## [0.15.0] - 2026-11-30
 
 - **Locked chats: a private chat you can pick up on another device.** Start one from New chat ▾ → New locked chat, or

@@ -967,7 +967,10 @@ but only sealed: the whole chat (title, messages, its summary, the model's notes
 password, each stretched with scrypt and mixed with a server secret (`HEARTH_LOCKED_CHATS_SECRET`, at least 32
 characters; without it locked chats are off) that never goes in the database. Locked chats aren't in the chat list
 and are never searched: type **locked** in Search chats and only they are listed, by name once you've unlocked them,
-otherwise by when you last used them. Opening or starting one asks for your PIN (or password), and the server hands
+otherwise by when you last used them. Once unlocked, ✎ beside each opens the same rename box as the chat list, Suggest
+included (`/api/locked/:id/title`, `/api/locked/:id/title-suggestion`, both with the key): the title is sealed with
+the rest, and it stays yours, since nothing retitles a locked chat (one given before the first message stays too, and
+the model's title after the first reply only replaces the one taken from the first message). Opening or starting one asks for your PIN (or password), and the server hands
 the page the key, which it keeps in memory only and sends in the body of every locked-chat request; when the page is
 hidden or idle for 5 minutes it forgets the key and the transcript, and the lock screen comes up in their place. Five
 wrong tries make you wait 15 minutes (they count with the private-chat lock's); nothing is lost, since the chat is
@@ -983,4 +986,4 @@ against copies of the database and its backups, and anything that reads them; so
 the server secret can guess a short PIN offline (4 digits in minutes, 6 in about a day of one CPU core). While a reply
 is being written the text passes through the server and Ollama, as any chat's does. Only who owns each chat, and when
 it was made and last changed, are readable (`POST /api/locked`, `/api/locked/list`, `/api/locked/unlock`,
-`/api/locked/:id/open|messages|retry|search|stop|drawing|delete-message|delete`).
+`/api/locked/:id/open|messages|retry|search|stop|drawing|delete-message|title|title-suggestion|delete`).

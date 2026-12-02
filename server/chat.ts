@@ -22,6 +22,7 @@ import {
   keptDrewOn,
   lockedContextUse,
   lockedMessagesForPage,
+  lockedTitleLines,
   sqliteNow,
   withMessage,
   type LockedBody,
@@ -145,6 +146,12 @@ const MAX_NOTE_ROUNDS = 2;
 export const thinkingReserve = (budget: number) => 2 * budget + 64;
 const MAX_MESSAGE_CHARS = 16_000;
 const MAX_TITLE_CHARS = 120;
+/** A title the user gave a chat, trimmed, if it's 1 to MAX_TITLE_CHARS characters. */
+const typedTitle = (value: unknown): string | undefined => {
+  const title = typeof value === 'string' ? value.trim() : '';
+  return title && title.length <= MAX_TITLE_CHARS ? title : undefined;
+};
+const badTitle = { error: `Title must be 1-${MAX_TITLE_CHARS} characters.` };
 /** Earlier suggestions a Suggest request may ask the model to avoid (the newest are kept). */
 const MAX_AVOID = 5;
 
@@ -274,10 +281,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
 
   api.patch('/conversations/:id', async (c) => {
     const body = await c.req.json().catch(() => null);
-    const title = typeof body?.title === 'string' ? body.title.trim() : '';
-    if (!title || title.length > MAX_TITLE_CHARS) {
-      return c.json({ error: `Title must be 1-${MAX_TITLE_CHARS} characters.` }, 400);
-    }
+    const title = typedTitle(body?.title);
+    if (!title) return c.json(badTitle, 400);
     const id = parseId(c.req.param('id'));
     // `auto`: the user kept hearth's suggestion unedited, so hearth may retitle the chat again later.
     if (!id || !renameConversation(db, c.get('user').id, id, title, body?.auto === true)) return c.json(notFound, 404);
@@ -290,24 +295,32 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
   api.post('/conversations/:id/title-suggestion', async (c) => {
     const id = parseId(c.req.param('id'));
     if (!id || !getConversation(db, c.get('user').id, id)) return c.json(notFound, 404);
-    if (!deps.suggestTitle) return c.json({ error: "Suggestions aren't available." }, 503);
-    const said = titleLines(db, id);
-    if (said.length === 0) return c.json({ error: 'Nothing to name yet: say something first.' }, 409);
-    // Titles this box already showed (`avoid`), so another press gives another; a few, short ones only.
     const body = await c.req.json().catch(() => null);
-    const avoid = (Array.isArray(body?.avoid) ? (body.avoid as unknown[]) : [])
+    return suggestion(c, () => titleLines(db, id), body?.avoid);
+  });
+
+  /**
+   * Suggest's answer, for a stored or a locked chat: a title for what the user said (`said`, read only once the
+   * model is there to ask), other than the titles the box already showed (`avoid`).
+   */
+  async function suggestion(c: Context<Env>, said: () => string[], avoid: unknown): Promise<Response> {
+    if (!deps.suggestTitle) return c.json({ error: "Suggestions aren't available." }, 503);
+    const lines = said();
+    if (lines.length === 0) return c.json({ error: 'Nothing to name yet: say something first.' }, 409);
+    // Titles this box already showed, so another press gives another; a few, short ones only.
+    const shown = (Array.isArray(avoid) ? (avoid as unknown[]) : [])
       .filter((t): t is string => typeof t === 'string' && t.trim().length > 0 && t.length <= MAX_TITLE_CHARS)
       .map((t) => t.replace(/\s+/g, ' ').trim())
       .slice(-MAX_AVOID);
     const failed = { error: "Couldn't come up with a title. Try again." };
     try {
-      const title = await deps.suggestTitle(said, c.req.raw.signal, avoid);
+      const title = await deps.suggestTitle(lines, c.req.raw.signal, shown);
       return title ? c.json({ title }) : c.json(failed, 502);
     } catch (err) {
       if (isPreempted(err)) return c.json({ error: 'Busy with a reply. Try again in a moment.' }, 503);
       return c.json(failed, 502);
     }
-  });
+  }
 
   api.delete('/conversations/:id', (c) => {
     const id = parseId(c.req.param('id'));
@@ -1152,7 +1165,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const saved = locked!.update(user.id, id, key, (now) => {
       const added = withMessage(now, { role: 'user', content, image_count: images.length, sources: null, created_at: sqliteNow(nowDate()) });
       userMessageId = added.id;
-      return firstMessage ? { ...added.body, title: titleFrom(firstMessage) } : added.body;
+      // A chat with nothing said yet has a title only if they gave it one: that one stays.
+      return firstMessage ? { ...added.body, title: now.title ?? titleFrom(firstMessage) } : added.body;
     });
     if (!saved) return c.json(notFound, 404);
     const notes = notesFor(model);
@@ -1282,6 +1296,28 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       return { ...chat, messages: chat.messages.filter((m) => !deleted.includes(m.id)) };
     });
     return deleted.length ? c.json({ deleted }) : c.json(notFound, 404);
+  });
+
+  // A title they gave it (the ✎ in the locked list), sealed with the rest. It stays theirs: the model's title after the
+  // first reply only replaces the one taken from the first message, and nothing retitles a locked chat later (the
+  // worker never has the key).
+  api.post('/locked/:id/title', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const title = typedTitle(u.body.title);
+    if (!title) return c.json(badTitle, 400);
+    const id = parseId(c.req.param('id') ?? '');
+    const renamed = id && locked!.update(u.user.id, id, u.key, (chat) => ({ ...chat, title }));
+    return renamed ? c.json({ ok: true }) : c.json(notFound, 404);
+  });
+
+  // Suggest in that rename box: as a stored chat's, from their side of the chat, read with the key. Nothing is saved.
+  api.post('/locked/:id/title-suggestion', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const found = lockedChat(c, u.user, u.key);
+    if (found instanceof Response) return found;
+    return suggestion(c, () => lockedTitleLines(found.chat), u.body.avoid);
   });
 
   // Deleting a whole locked chat takes the key too: someone holding the unlocked phone can't clear them out.
