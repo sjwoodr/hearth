@@ -108,7 +108,7 @@ C:\sd\run-flux3-cli.ps1 -In scene.png,person.png -Prompt "Put the person from th
 | `-Open` | Opens the picture when it's done. |
 | `-Uncensored` (FLUX.3 only) | Draws with AtomicChat's FLUX.3 files instead, to compare them with the same prompt and seed: their Q8_0 of the model (the same weights, quantized by them) and their Qwen3-VL-4B-Instruct with its refusal direction projected out of the weights (Apache 2.0). The setup doesn't fetch them: put [their](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF) `FLUX-3-Image-Klein-Q8_0.gguf` in `models\diffusion_models\` as `flux-3-image-klein-atomicchat-Q8_0.gguf` (on Windows its own name is the same file as the stock one) and [the encoder](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF) `Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf` in `models\text_encoders\`, then restart the server. The picture is saved as `flux3-uncensored-...`. hearth doesn't use them. |
 | `-In` (klein and FLUX.3) | Pictures to change, up to 10 (`-In scene.png,person.png`). Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG, so a photo's metadata (GPS included) stays on this machine. The result takes the first one's shape unless `-Shape` says otherwise; with `-In`, `-Prompt` says what to change. |
-| `-Lora`, `-LoraStrength` (klein, klein 9B, FLUX.3) | A LoRA from the server's `models\loras`, named as `GET /sdapi/v1/loras` lists it, at a strength from 0 to 2 (default 1). It must be made for that model (klein 4B, klein 9B or FLUX.3 / Klein Base): one for another won't fit, and nothing checks that. The script checks the server lists it before sending anything. On the laptop, FLUX.3 with a relighting LoRA took ~3.4 s a step instead of ~2.5 (sd.cpp applies a LoRA as it draws). |
+| `-Lora`, `-LoraStrength` (klein, klein 9B, FLUX.3, Kroma) | A LoRA from the server's `models\loras`, named as `GET /sdapi/v1/loras` lists it, at a strength from 0 to 2 (default 1). It must be made for that model (klein 4B, klein 9B, FLUX.3 / Klein Base, or Krea 2 for Kroma, where Kroma's card says ones trained on Kroma's base carry over): one for another won't fit, and nothing checks that. The script checks the server lists it before sending anything. On the laptop, FLUX.3 with a relighting LoRA took ~3.4 s a step instead of ~2.5 (sd.cpp applies a LoRA as it draws). |
 
 Ctrl-C cancels the job on the server. A refused key, a model the server doesn't have, a server that doesn't answer
 or one that stops answering ends the script with a message and exit code 1. klein's and FLUX.3's scripts are the same apart from
@@ -125,19 +125,24 @@ and on the GPU laptop itself: klein 8.6 s warm, Kroma 65.4 s including the switc
 edits by hand. hearth doesn't use it: the LoRA is free for non-commercial use only. It sends sd-server's Krea 2 edit
 recipe (`krea2-turbo-edit`) with Kroma's files, Qwen3-VL-4B's vision projector in the `llm_vision` slot and the LoRA,
 and otherwise works like FLUX.3's script with `-In`, except that `-In` and `-Prompt` are required, and `-LoraStrength`
-(0 to 2, default 1) sets the LoRA's weight.
+(0 to 2, default 1) sets the LoRA's weight. `-Lora` picks another edit LoRA by the name `GET /sdapi/v1/loras` lists,
+such as the same author's Krea 2 Identity Edit V2, which puts the person from one photo into a new scene, pose, outfit
+or light. Its card advises saying how much of the person shows ("full body", "sitting cross-legged on a log"),
+describing the outfit concretely, and saying where light lands. Use one of the two LoRAs at a time.
 
 ```powershell
 C:\sd\run-kroma-edit-cli.ps1 -In photo.jpg -Prompt "Make it a snowy evening. Keep everything else the same."
 C:\sd\run-kroma-edit-cli.ps1 -In photo.jpg -Prompt "..." -Seed 7 -LoraStrength 0.8 -Open
+C:\sd\run-kroma-edit-cli.ps1 -In me.jpg -Lora krea2_identity_edit_v2.safetensors -Prompt "Full body, ..."
 ```
 
-The setup doesn't fetch its two extra files; put them in `models\` by hand:
+The setup doesn't fetch these files; put them in `models\` by hand (the identity LoRA only if you use it):
 
 | File | From | Licence |
 |---|---|---|
 | `text_encoders\mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf` (0.45 GB) | [Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF) | Apache 2.0 |
 | `loras\krea2_general_edit_v2.safetensors` (1.8 GB) | [conradlocke/krea2-identity-edit](https://huggingface.co/conradlocke/krea2-identity-edit) | its own, non-commercial, on top of Krea 2's |
+| `loras\krea2_identity_edit_v2.safetensors` (1.8 GB; `_r128` 0.91 GB and `_r64` 0.46 GB are smaller, near the same) | the same repo | the same |
 
 The server reads its model files when it starts, so restart it after adding the projector (or `POST
 /sdcpp/v1/models/refresh`); it lists LoRAs as soon as they're there. The script checks the recipe, the files and the

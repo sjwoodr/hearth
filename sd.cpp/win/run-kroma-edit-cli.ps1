@@ -1,13 +1,17 @@
-# Changes a picture with Kroma and the Krea 2 General Edit V2 LoRA on the running sd-server (start-sd-cpp.ps1), over its
-# job API the way hearth does: the request names sd-server's Krea 2 edit recipe, Kroma's files, Qwen3-VL's vision
-# projector and the LoRA, then the job is polled until the picture is done. For trying edits by hand: hearth doesn't
-# use it (the LoRA's licence is non-commercial, see below).
+# Changes a picture with Kroma and a Krea 2 edit LoRA (the General Edit V2 unless -Lora names another) on the running
+# sd-server (start-sd-cpp.ps1), over its job API the way hearth does: the request names sd-server's Krea 2 edit recipe,
+# Kroma's files, Qwen3-VL's vision projector and the LoRA, then the job is polled until the picture is done. For trying
+# edits by hand: hearth doesn't use it (the LoRAs' licence is non-commercial, see below).
 #   .\run-kroma-edit-cli.ps1 -In photo.jpg -Prompt "Make it a snowy winter evening. Keep everything else the same."
 #   .\run-kroma-edit-cli.ps1 -In photo.jpg -Prompt "..." -Seed 7 -LoraStrength 0.8 -Open
+#   .\run-kroma-edit-cli.ps1 -In me.jpg -Lora krea2_identity_edit_v2.safetensors `
+#       -Prompt "Full body, sitting cross-legged on a log by a campfire at night, firelight on the left of her face"
 #   .\run-kroma-edit-cli.ps1 -In photo.jpg -Prompt "..." -Seed -1     a random seed (printed, and in the file name)
 # -In is the picture to change (PNG or JPEG; up to 10, though only one was tried). Each is turned upright by its
 # orientation tag, shrunk to about one megapixel and sent as PNG (so a photo's metadata, GPS included, never leaves
 # this machine). The picture comes out the shape of the first one, about one megapixel, unless -Shape says otherwise.
+# -Lora names the LoRA as GET /sdapi/v1/loras lists it (default krea2_general_edit_v2.safetensors), -LoraStrength its
+# weight (0 to 2, default 1).
 # It goes to out\kroma-edit-<date>-<time>-seed<N>.png next to this script unless -Out says otherwise. The same prompt,
 # pictures, seed, shape, strength and model draw the same picture again. Ctrl-C cancels the job on the server.
 # Needs, on the server: Kroma's files (setup-sd-cpp.ps1 -Models kroma), and two files the setup doesn't fetch:
@@ -17,8 +21,13 @@
 #   models\loras\krea2_general_edit_v2.safetensors             from https://huggingface.co/conradlocke/krea2-identity-edit
 #                                                            (free for non-commercial use only, under its own licence
 #                                                            and Krea 2's; listed as soon as it's there)
-# The LoRA's author suggests 8 steps at CFG 1 (the recipe's own) for most edits. Its ComfyUI nodes' ref_boost and
-# reference placement have no equivalent in sd.cpp.
+# The same repo has the Krea 2 Identity Edit V2, models\loras\krea2_identity_edit_v2.safetensors (same licence; its
+# _r128 and _r64 files are smaller, near the same): one photo of a person in, that person in a new scene, pose, outfit
+# or light out (-Lora krea2_identity_edit_v2.safetensors). Its card's prompting advice: say how much of the person
+# shows ("full body", "sitting cross-legged on a log"), describe the outfit concretely and what should be gone, and
+# say where light lands. Use one of the two LoRAs at a time: they share a lineage, and both at full strength break it.
+# The author suggests 8 steps at CFG 1 (the recipe's own) for both. Their ComfyUI nodes' ref_boost and reference
+# placement have no equivalent in sd.cpp.
 # run-flux3-cli.ps1 changes pictures with FLUX.3 Image Klein, with no LoRA.
 param(
   [string[]]$In = @(),                 # the picture(s) to change
@@ -26,6 +35,7 @@ param(
   [long]$Seed = 42,                    # below 0: a random one
   [ValidateSet('landscape', 'square', 'portrait')][string]$Shape = 'landscape',
   [int]$Steps = 0,                     # 0: the recipe's own (8)
+  [string]$Lora = 'krea2_general_edit_v2.safetensors',   # the edit LoRA, as the server lists it (above)
   [ValidateRange(0.0, 2.0)][double]$LoraStrength = 1.0,
   [string]$Out = '',
   [string]$Server = 'http://127.0.0.1:1234',
@@ -33,9 +43,8 @@ param(
   [switch]$Open
 )
 
-# The model: sd-server's recipe, the files' ids under models\, and the LoRA's id under models\loras\.
+# The model: sd-server's recipe and the files' ids under models\ (the LoRA's id under models\loras\ is -Lora).
 $name = 'kroma-edit'
-$label = 'Kroma + the Krea 2 General Edit V2 LoRA'
 $model = @{
   recipe = 'krea2-turbo-edit'
   models = @{
@@ -45,10 +54,12 @@ $model = @{
     vae             = 'vae/wan_2.1_vae.safetensors'
   }
 }
-$lora = 'krea2_general_edit_v2.safetensors'
 
 $ErrorActionPreference = 'Stop'
 function Fail([string]$why) { Write-Host "${name}: $why" -ForegroundColor Red; exit 1 }
+$Lora = $Lora.Trim()
+if (-not $Lora) { Fail '-Lora needs a LoRA file name (as GET /sdapi/v1/loras lists it)' }
+$label = "Kroma + the LoRA $Lora"
 $Server = $Server.TrimEnd('/')
 $In = @($In | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   # powershell -File passes "a,b" as one string
 if (-not $In.Count) { Fail 'give the picture to change with -In (Kroma draws from a prompt alone with run-kroma-cli.ps1)' }
@@ -157,7 +168,7 @@ $request = @{
   batch_count     = 1
   output_format   = 'png'
   model           = $model
-  lora            = @(@{ path = $lora; multiplier = $LoraStrength })
+  lora            = @(@{ path = $Lora; multiplier = $LoraStrength })
 }
 if ($refs.Count) { $request.ref_images = @($refs | ForEach-Object { $_.B64 }) }
 if ($Steps -gt 0) { $request.sample_params = @{ sample_steps = $Steps } }
@@ -175,7 +186,7 @@ $have = @((Call 'GET' '/sdcpp/v1/model-files' $null).files | ForEach-Object { $_
 $missing = @($model.models.Values | Where-Object { $have -notcontains $_ })
 if ($missing) { Fail "the server doesn't list $($missing -join ', ') (see this script's first lines; added since it started? POST /sdcpp/v1/models/refresh, or restart it)" }
 $loras = @((Call 'GET' '/sdapi/v1/loras' $null) | ForEach-Object { $_.path })
-if ($loras -notcontains $lora) { Fail "the server doesn't list the LoRA ${lora}: put it in models\loras (see this script's first lines)" }
+if ($loras -notcontains $Lora) { Fail "the server doesn't list the LoRA $Lora (it has: $(if ($loras.Count) { $loras -join ', ' } else { 'none' })). Put it in models\loras (see this script's first lines)." }
 $id = (Call 'POST' '/sdcpp/v1/img_gen' $request).id
 if (-not $id) { Fail 'the server gave no job for the picture' }
 $finished = $false

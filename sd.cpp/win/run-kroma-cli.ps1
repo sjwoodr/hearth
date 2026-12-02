@@ -2,11 +2,17 @@
 # API the way hearth does: the request names Kroma's recipe and files, then the job is polled until the picture is done.
 #   .\run-kroma-cli.ps1                                   the prompt below, seed 42, 1024x768
 #   .\run-kroma-cli.ps1 -Prompt "..." -Seed 7 -Shape portrait -Open
+#   .\run-kroma-cli.ps1 -Prompt "..." -Lora my-lora.safetensors -LoraStrength 0.8      with a LoRA (below)
 #   .\run-kroma-cli.ps1 -Seed -1                          a random seed (printed, and in the file name)
 #   .\run-kroma-cli.ps1 -Server http://<machine>:1234     another machine's sd-server (its key: -KeyFile)
 # The picture goes to out\kroma-<date>-<time>-seed<N>.png next to this script, unless -Out says otherwise. The same
 # prompt, seed, shape and model draw the same picture again. Ctrl-C cancels the job on the server.
 # The server switches to Kroma for it (a load the first time), and keeps it until the idle unload.
+# -Lora NAME adds a LoRA from the server's models\loras, NAME as GET /sdapi/v1/loras lists it (my-lora.safetensors),
+# at -LoraStrength (0 to 2, default 1). It must be made for Krea 2 (Kroma's card says ones trained on Kroma's base
+# carry over to this turbo model): one for klein, FLUX.3 or FLUX.1 won't fit. Put a LoRA's trigger words, if its card
+# names any, in the prompt. The server lists a LoRA as soon as it's in the folder, and the script checks it's there
+# before sending anything (it names the ones the server has if not).
 # run-klein-cli.ps1 is the same script with FLUX.2 klein's recipe and files, plus -In: Kroma alone can't change a
 # picture (run-kroma-edit-cli.ps1 can, with a LoRA).
 param(
@@ -17,7 +23,9 @@ param(
   [string]$Out = '',
   [string]$Server = 'http://127.0.0.1:1234',
   [string]$KeyFile = (Join-Path $PSScriptRoot 'api-key.txt'),
-  [switch]$Open
+  [switch]$Open,
+  [string]$Lora = '',                  # a LoRA in the server's models\loras, as it lists it (above)
+  [ValidateRange(0.0, 2.0)][double]$LoraStrength = 1.0
 )
 
 # The model: sd-server's recipe and the files' ids under models\ (setup-sd-cpp.ps1 -Models kroma).
@@ -41,6 +49,7 @@ $Out = [IO.Path]::GetFullPath($Out)
 New-Item -ItemType Directory -Force -Path (Split-Path $Out) | Out-Null
 
 function Fail([string]$why) { Write-Host "${name}: $why" -ForegroundColor Red; exit 1 }
+if ($PSBoundParameters.ContainsKey('LoraStrength') -and -not $Lora) { Fail '-LoraStrength needs -Lora' }
 
 # sd-server answers only requests addressed to localhost or an IP address (its guard against DNS rebinding; its
 # --cors-origins can allow a name), so a machine's name is looked up here and the request goes to its address.
@@ -107,9 +116,10 @@ $request = @{
   output_format   = 'png'
   model           = $model
 }
+if ($Lora) { $request.lora = @(@{ path = $Lora; multiplier = $LoraStrength }) }
 if ($Steps -gt 0) { $request.sample_params = @{ sample_steps = $Steps } }
 
-"$label on $Server$via, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })"
+"$label on $Server$via, $($size[0])x$($size[1]), seed $Seed$(if ($Steps -gt 0) { ", $Steps steps" })$(if ($Lora) { ", LoRA $Lora x$LoraStrength" })"
 "  $Prompt"
 $clock = [Diagnostics.Stopwatch]::StartNew()
 # The recipe and every file first, as hearth checks them: sd-server master-1154 refuses a request naming a file it
@@ -120,7 +130,11 @@ if (-not (@((Call 'GET' '/sdcpp/v1/recipes' $null).recipes) | Where-Object { $_.
 $have = @((Call 'GET' '/sdcpp/v1/model-files' $null).files | ForEach-Object { $_.id })
 $missing = @($model.models.Values | Where-Object { $have -notcontains $_ })
 if ($missing) { Fail "the server doesn't have $($missing -join ', '). Get $label with setup-sd-cpp.ps1 -Models $name." }
-$id = (Call 'POST' '/sdcpp/v1/img_gen' $request).id
+if ($Lora) {
+  $loras = @((Call 'GET' '/sdapi/v1/loras' $null) | ForEach-Object { $_.path })
+  if ($loras -notcontains $Lora) { Fail "the server doesn't list the LoRA $Lora (it has: $(if ($loras.Count) { $loras -join ', ' } else { 'none' })). Put it in models\loras on the server." }
+}
+$id =(Call 'POST' '/sdcpp/v1/img_gen' $request).id
 if (-not $id) { Fail 'the server gave no job for the picture' }
 $finished = $false
 try {
