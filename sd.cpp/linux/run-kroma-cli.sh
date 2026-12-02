@@ -3,7 +3,8 @@
 # API the way hearth does: the request names Kroma's recipe and files, then the job is polled until it's done.
 #   ./run-kroma-cli.sh                                    the prompt below, seed 42, 1024x768
 #   ./run-kroma-cli.sh --prompt "..." --seed 7 --shape portrait --open
-#   ./run-kroma-cli.sh --seed -1                          a random seed (printed, and in the file name)
+#   ./run-kroma-cli.sh --prompt "..." --lora my-lora.safetensors --lora-strength 0.8      with a LoRA (below)
+#   ./run-kroma-cli.sh --seed -1                         a random seed (printed, and in the file name)
 #   ./run-kroma-cli.sh --server http://<machine>:1234     another machine's sd-server (its key: --key-file <file>)
 #   ./run-kroma-cli.sh --steps 2 --out ~/picture.png      fewer steps than the recipe's (Kroma: 8); where to save it
 # --shape is landscape (1024x768), square (1024x1024) or portrait (768x1024). The picture goes to
@@ -12,6 +13,11 @@
 # job on the server. The server switches to Kroma for it (a load the first time), and keeps it until the idle
 # unload. run-klein-cli.sh is the same script with FLUX.2 klein's recipe and files, plus --in: Kroma alone can't
 # change a picture (run-kroma-edit-cli.sh can, with a LoRA). Needs curl and jq.
+# --lora NAME adds a LoRA from the server's models/loras, NAME as GET /sdapi/v1/loras lists it (my-lora.safetensors),
+# at --lora-strength (0 to 2, default 1). It must be made for Krea 2 (Kroma's card says ones trained on Kroma's base
+# carry over to this turbo model): one for klein, FLUX.3 or FLUX.1 won't fit. Put a LoRA's trigger words, if its card
+# names any, in the prompt. The server lists a LoRA as soon as it's in the folder, and the script checks it's there
+# before sending anything (it names the ones the server has if not).
 set -euo pipefail
 
 # The model: sd-server's recipe and the files' ids under models/ (setup-sd-cpp.sh --models kroma).
@@ -29,13 +35,15 @@ usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 prompt='Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.'
 seed=42 shape=landscape steps=0 out='' server=http://127.0.0.1:1234 key_file=$here/api-key.txt open=0
+lora='' strength=''
 while [ $# -gt 0 ]; do
   case $1 in
-    --prompt|--seed|--shape|--steps|--out|--server|--key-file)
+    --prompt|--seed|--shape|--steps|--out|--server|--key-file|--lora|--lora-strength)
       [ $# -ge 2 ] || die "$1 needs a value"
       case $1 in
         --prompt) prompt=$2 ;; --seed) seed=$2 ;; --shape) shape=$2 ;; --steps) steps=$2 ;;
         --out) out=$2 ;; --server) server=$2 ;; --key-file) key_file=$2 ;;
+        --lora) lora=$2 ;; --lora-strength) strength=$2 ;;
       esac
       shift 2 ;;
     --open) open=1; shift ;;
@@ -51,6 +59,9 @@ case $shape in
 esac
 [[ $seed =~ ^-?[0-9]{1,15}$ ]] || die "--seed is a whole number, not $seed"
 [[ $steps =~ ^[0-9]{1,3}$ ]] || die "--steps is a whole number, not $steps"
+[ -n "$lora" ] || [ -z "$strength" ] || die '--lora-strength needs --lora'
+strength=${strength:-1.0}
+[[ $strength =~ ^([01](\.[0-9]{1,3})?|2(\.0{1,3})?)$ ]] || die "--lora-strength is a number from 0 to 2, not $strength"
 if [[ $seed == -* ]]; then seed=$(( $(od -An -N4 -tu4 /dev/urandom) & 0x7FFFFFFF )); else seed=$((10#$seed)); fi
 steps=$((10#$steps))
 for tool in curl jq; do command -v "$tool" >/dev/null || die "needs $tool (sudo apt install $tool)"; done
@@ -130,13 +141,16 @@ progress='(.progress // {}) as $p
 at() { local ms=$(( $(date +%s%3N) - start )); printf '  %4d.%d s  %s\n' $((ms / 1000)) $((ms % 1000 / 100)) "$1"; }
 
 jq -n --arg prompt "$prompt" --argjson width "$width" --argjson height "$height" --argjson seed "$seed" \
-  --argjson steps "$steps" --arg recipe "$recipe" --argjson models "$files" '
+  --argjson steps "$steps" --arg recipe "$recipe" --argjson models "$files" \
+  --arg lora "$lora" --argjson strength "$strength" '
   {prompt: $prompt, negative_prompt: "", width: $width, height: $height, seed: $seed, batch_count: 1,
    output_format: "png", model: {recipe: $recipe, models: $models}}
-  + (if $steps > 0 then {sample_params: {sample_steps: $steps}} else {} end)' >"$tmp/request"
+  + (if $steps > 0 then {sample_params: {sample_steps: $steps}} else {} end)
+  + (if $lora != "" then {lora: [{path: $lora, multiplier: $strength}]} else {} end)' >"$tmp/request"
 
 with_steps=''
 [ "$steps" -eq 0 ] || with_steps=", $steps steps"
+[ -z "$lora" ] || with_steps="$with_steps, LoRA $lora x$strength"
 say "$label on $server$via, ${width}x$height, seed $seed$with_steps"
 say "  $prompt"
 start=$(date +%s%3N)
@@ -148,6 +162,11 @@ jq -e --arg recipe "$recipe" 'any(.recipes[]?; .id == $recipe)' "$tmp/body" >/de
 call GET /sdcpp/v1/model-files
 missing=$(jq -r --argjson want "$files" '[.files[]?.id] as $have | [$want[] | select(IN($have[]) | not)] | join(", ")' "$tmp/body")
 [ -z "$missing" ] || die "the server doesn't have $missing. Get $label with setup-sd-cpp.sh --models $name."
+if [ -n "$lora" ]; then
+  call GET /sdapi/v1/loras
+  jq -e --arg lora "$lora" 'any(.[]?; .path? == $lora)' "$tmp/body" >/dev/null ||
+    die "the server doesn't list the LoRA $lora (it has: $(jq -r '[.[]?.path?] | if length > 0 then join(", ") else "none" end' "$tmp/body")). Put it in models/loras on the server."
+fi
 call POST /sdcpp/v1/img_gen "$tmp/request"
 job=$(jq -r '.id // empty' "$tmp/body")
 [ -n "$job" ] || die 'the server gave no job for the picture'

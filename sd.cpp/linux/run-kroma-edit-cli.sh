@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Changes a picture with Kroma and the Krea 2 General Edit V2 LoRA on the running sd-server (start-sd-cpp.sh), over its
-# job API the way hearth does: the request names sd-server's Krea 2 edit recipe, Kroma's files, Qwen3-VL's vision
-# projector and the LoRA, then the job is polled until the picture is done. For trying edits by hand: hearth doesn't
-# use it (the LoRA's licence is non-commercial, see below).
+# Changes a picture with Kroma and a Krea 2 edit LoRA (the General Edit V2 unless --lora names another) on the running
+# sd-server (start-sd-cpp.sh), over its job API the way hearth does: the request names sd-server's Krea 2 edit recipe,
+# Kroma's files, Qwen3-VL's vision projector and the LoRA, then the job is polled until the picture is done. For trying
+# edits by hand: hearth doesn't use it (the LoRAs' licence is non-commercial, see below).
 #   ./run-kroma-edit-cli.sh --in photo.jpg --prompt "Make it a snowy winter evening. Keep everything else the same."
 #   ./run-kroma-edit-cli.sh --in photo.jpg --prompt "..." --seed 7 --lora-strength 0.8 --open
+#   ./run-kroma-edit-cli.sh --in me.jpg --lora krea2_identity_edit_v2.safetensors \
+#       --prompt "Full body, sitting cross-legged on a log by a campfire at night, firelight on the left of her face"
 #   ./run-kroma-edit-cli.sh --in photo.jpg --prompt "..." --seed -1     a random seed (printed, and in the file name)
 #   ./run-kroma-edit-cli.sh --server http://<machine>:1234 ...           another machine's sd-server (--key-file <file>)
 # --in is the picture to change (anything ImageMagick reads: PNG, JPEG, ...; up to 10, though only one was tried). Each
 # is turned upright by its orientation tag, shrunk to about one megapixel (each side a multiple of 16) and sent as PNG
 # with its metadata stripped, so a photo's GPS never leaves this machine. The picture comes out the shape of the first
 # one, unless --shape says landscape (1024x768), square (1024x1024) or portrait (768x1024). --steps changes the
-# recipe's 8, --lora-strength the LoRA's 1.0 (0 to 2). It goes to out/kroma-edit-<date>-<time>-seed<N>.png next to this
+# recipe's 8, --lora-strength the LoRA's 1.0 (0 to 2). --lora names the LoRA as GET /sdapi/v1/loras lists it (default
+# krea2_general_edit_v2.safetensors). It goes to out/kroma-edit-<date>-<time>-seed<N>.png next to this
 # script unless --out says otherwise, and the key comes from api-key.txt next to it. The same prompt, pictures, seed,
 # shape, strength and model draw the same picture again. Ctrl-C cancels the job on the server. Needs curl, jq and
 # ImageMagick; and on the server, Kroma's files (setup-sd-cpp.sh --models kroma) and two files the setup doesn't fetch:
@@ -21,13 +24,17 @@
 #   models/loras/krea2_general_edit_v2.safetensors             from https://huggingface.co/conradlocke/krea2-identity-edit
 #                                                            (free for non-commercial use only, under its own licence
 #                                                            and Krea 2's; listed as soon as it's there)
-# The LoRA's author suggests 8 steps at CFG 1 (the recipe's own) for most edits. Its ComfyUI nodes' ref_boost and
-# reference placement have no equivalent in sd.cpp. run-flux3-cli.sh changes pictures with FLUX.3, with no LoRA.
+# The same repo has the Krea 2 Identity Edit V2, models/loras/krea2_identity_edit_v2.safetensors (same licence; its
+# _r128 and _r64 files are smaller, near the same): one photo of a person in, that person in a new scene, pose, outfit
+# or light out (--lora krea2_identity_edit_v2.safetensors). Its card's prompting advice: say how much of the person
+# shows ("full body", "sitting cross-legged on a log"), describe the outfit concretely and what should be gone, and
+# say where light lands. Use one of the two LoRAs at a time: they share a lineage, and both at full strength break it.
+# The author suggests 8 steps at CFG 1 (the recipe's own) for both. Their ComfyUI nodes' ref_boost and reference
+# placement have no equivalent in sd.cpp. run-flux3-cli.sh changes pictures with FLUX.3, with no LoRA.
 set -euo pipefail
 
-# The model: sd-server's recipe, the files' ids under models/, and the LoRA's id under models/loras/.
+# The model: sd-server's recipe, the files' ids under models/, and the default LoRA's id under models/loras/.
 name=kroma-edit
-label='Kroma + the Krea 2 General Edit V2 LoRA'
 recipe=krea2-turbo-edit
 files='{"diffusion_model": "diffusion_models/kroma-v0.3.1-turbo-opd-Q6_K.gguf",
         "llm": "text_encoders/Qwen3VL-4B-Instruct-Q8_0.gguf",
@@ -45,10 +52,11 @@ prompt='' seed=42 shape=landscape steps=0 strength=1.0 out='' server=http://127.
 ins=() shaped=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --prompt|--seed|--shape|--steps|--lora-strength|--out|--server|--key-file|--in)
+    --prompt|--seed|--shape|--steps|--lora|--lora-strength|--out|--server|--key-file|--in)
       [ $# -ge 2 ] || die "$1 needs a value"
       case $1 in
         --prompt) prompt=$2 ;; --seed) seed=$2 ;; --shape) shape=$2 shaped=1 ;; --steps) steps=$2 ;;
+        --lora) lora=$2 ;;
         --lora-strength) strength=$2 ;; --out) out=$2 ;; --server) server=$2 ;; --key-file) key_file=$2 ;;
         --in) ins+=("$2") ;;
       esac
@@ -67,6 +75,8 @@ esac
 [[ $seed =~ ^-?[0-9]{1,15}$ ]] || die "--seed is a whole number, not $seed"
 [[ $steps =~ ^[0-9]{1,3}$ ]] || die "--steps is a whole number, not $steps"
 [[ $strength =~ ^([01](\.[0-9]{1,3})?|2(\.0{1,3})?)$ ]] || die "--lora-strength is a number from 0 to 2, not $strength"
+[ -n "${lora//[[:space:]]/}" ] || die '--lora needs a LoRA file name (as GET /sdapi/v1/loras lists it)'
+label="Kroma + the LoRA $lora"
 if [[ $seed == -* ]]; then seed=$(( $(od -An -N4 -tu4 /dev/urandom) & 0x7FFFFFFF )); else seed=$((10#$seed)); fi
 steps=$((10#$steps))
 for tool in curl jq; do command -v "$tool" >/dev/null || die "needs $tool (sudo apt install $tool)"; done
@@ -194,8 +204,8 @@ call GET /sdcpp/v1/model-files
 missing=$(jq -r --argjson want "$files" '[.files[]?.id] as $have | [$want[] | select(IN($have[]) | not)] | join(", ")' "$tmp/body")
 [ -z "$missing" ] || die "the server doesn't list $missing (see this script's first lines; added since it started? POST /sdcpp/v1/models/refresh, or restart it)"
 call GET /sdapi/v1/loras
-jq -e --arg lora "$lora" 'any(.[]?; .path == $lora)' "$tmp/body" >/dev/null ||
-  die "the server doesn't list the LoRA $lora: put it in models/loras (see this script's first lines)"
+jq -e --arg lora "$lora" 'any(.[]?; .path? == $lora)' "$tmp/body" >/dev/null ||
+  die "the server doesn't list the LoRA $lora (it has: $(jq -r '[.[]?.path?] | if length > 0 then join(", ") else "none" end' "$tmp/body")). Put it in models/loras (see this script's first lines)."
 call POST /sdcpp/v1/img_gen "$tmp/request"
 job=$(jq -r '.id // empty' "$tmp/body")
 [ -n "$job" ] || die 'the server gave no job for the picture'
