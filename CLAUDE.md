@@ -269,7 +269,9 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   to match the agent harnesses' 64k tag of the same model (32k until 2026-10-13): Ollama reloads on
   a `num_ctx` mismatch, so the two evicted each other (5-15 s plus a cold reread). Measured 2026-10-07 with 2 slots: 15.79 GB at 32k
   vs 15.26 at 16k, same tokens/s, and 0.0 s load switching between the tags at the same size. If
-  the harnesses' context changes, change `HEARTH_NUM_CTX` with it.
+  the harnesses' context changes, change `HEARTH_NUM_CTX` with it. **A folded chat's earlier words ride on
+  top of the budget** (`HEARTH_EARLIER_WORDS_TOKENS`, 4096, below): the fold points stay at half and a
+  quarter of 16k, so a folded chat's prompt can reach ~20k.
 - **A reply carries up to 800 tokens of memories** (`MEMORY_BUDGET_TOKENS`, `shared/memory-budget.ts`):
   always-remembered ones (the user's, then the assistant's) first, recalled facts in what's left, so
   always-remembered text past ~2,000 characters crowds recall and past ~2,800 some no longer fit, silently.
@@ -480,6 +482,34 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   web font's re-wrap grew it afterwards with no scroll event; a ResizeObserver on the thread keeps the view
   at the bottom while it was there. Mutation-checked (63 sabotages across look-back, the lines and these
   fixes, all caught); checked in a headless browser at phone width, light and dark.
+- **A folded chat sends the user's own earlier words, word for word, beside the summary** (`server/earlier-words.ts`,
+  2026-12-04; owner's call after a fold confused who was who). In chat 80 (owner-named, its words stay out of this
+  repo) the fold cut right after the message naming a relative, so the next verbatim messages' "she" pointed at
+  nobody in view and the summary's Latest said only "family members"; two replies later the model gave the user
+  the relative's home. A replay of that turn didn't repeat it (0/20, no memories in the replay), so that slip was
+  a bad draw, but the counts made the case anyway (owner-approved, lengths only, 2026-12-04): **the user's side is
+  16% of all stored text** (78k of 486k tokens over 77 chats; median message 63 characters, 99% under 907), and
+  in the 18 folded chats it's 10-25% of what a fold summarized (median 1.5k tokens of their words, p90 3.5k, two
+  over 4k: chats 71 and 8). So: every user message up to the summary's marker (not `[no extraction]`, as the
+  summary skips them), with its `sentAt` stamp, oldest first, the newest kept up to the cap with no gaps, a note of
+  how many were left out, a message over 1,000 characters cut to its start (99% are shorter), in the system prompt
+  right after the summary (it changes only when a fold moves the marker, so the cache holds between folds). Paid
+  **on top of** the budget: `assemble` gives `fitHistory` its size back, so folding still starts at 8k and the
+  history kept is the same as without it (tested). Owner's choice of how to pay: raise the budget rather than fold
+  sooner. Built from stored messages each turn, so every chat that folded before this got its words back on its
+  next message, with nothing stored; locked chats build it in the request. Mutation-checked (24 sabotages, all
+  caught after two tests were added). **Measured: no gain on a first fold, and it didn't fix the pronoun** (synthetic
+  106-message chat, ~9.8k tokens, one fold leaving 3.9k verbatim, 9 facts said only by the user in the folded part and
+  never repeated by the replies; live UD model, OFF vs ON from the same code, 5 runs per question; ad hoc, scratchpad):
+  the summary's topic list carried all 9 facts in 3 of 3 folds, so both arms answered 45/45. With the cut right after
+  "my neighbour said she might drop by" (the block's last line) and "She always brings her famous plum cake" next in
+  the history, both arms gave the cake to the sister 0/5 → 0/5, also 0/5 each with a fold that had lost the neighbour
+  (where the block was the only place she appeared): the model takes the more prominent "she". No reply mentioned
+  the block, the summary or the stamps. Cost: a 599-token block (658 by Ollama) added ~0.9 s to a full reread (4,972
+  → 5,630 tokens, 10.7-11.2 s → 11.9-12.0 s, ~450 tokens/s; Gemma's checkpoints reread from token 0); ordinary turns
+  0.2-0.6 s either way. Shipped on the owner's call ("can't really be worse"). Untested, and where it should pay if
+  anywhere: chats folded many times, whose oldest topic lines the summary's 6,000-character cap has dropped. If that
+  doesn't show a gain either, `HEARTH_EARLIER_WORDS_TOKENS=0` turns it off.
 - **The model can be switched by an admin, for everyone** (`server/active-model.ts`,
   `model-routes.ts`; owner's call, 2026-10-11, "just for fun"). One model fits in memory, so the switch
   is server-wide, stored in `settings` (api and worker share the DB; 2 s read cache), and every model
@@ -1126,6 +1156,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/for-now.ts`, `shared/for-now.ts` | "for now" memories (`memories.until`): the past-tense rewrite once one ends (`rewriteEnded`, run at the start of each memory sweep); the dates, limits and labels server and page share |
 | `server/retitle.ts`, `client/src/RenameChat.tsx` | a new title for a quiet chat that moved on from its first one (yes/no fit check, then `writeTitle`); runs beside extraction. `titleLines` (what both read), and the rename box's Suggest (`POST /conversations/:id/title-suggestion`, `writeTitle` with titles to `avoid`; locked chats' through `/locked/:id/title-suggestion`) |
 | `server/summarize.ts`, `titles.ts`, `context.ts` | running summary (`createSummarizer` after each reply; `createSummarySweep` for the worker; `contextUse` for the title bar's % meter, `client/src/ContextMeter.tsx`; `summary_folds` + `listFolds` for the line each fold leaves in the chat), model titles, history fitting (char estimate, ~3.5/token) |
+| `server/earlier-words.ts` | a folded chat's earlier words: `earlierWords` (the user's own messages up to the summary's marker, newest kept up to `HEARTH_EARLIER_WORDS_TOKENS`, pastes cut to their start), sent by `assemble` after the summary and paid for on top of the budget; built in `buildPrompt` and `lockedPrompt` |
 | `server/lookback.ts` | look-back: `indexFolded` (folded messages → `message_pieces`, embedded; `startLookbackIndexer` wherever summaries fold), `lookBack` (the earlier exchanges matching the newest message, attached to it like recalled facts; `lookBackForPrompt` counts and swallows failures) |
 | `server/metrics.ts` | Prometheus registry and every metric; `job()`, `recordModelStats()`, scheduler hooks, `zeroCounters()` (api, worker), `watchOllama()` (whoever talks to Ollama); served at `/metrics` |
 | `server/health.ts`, `shutdown.ts`, `logging.ts`, `version.ts` | `/healthz` + `/readyz` (models reported, never failing readiness); graceful SIGTERM; `HEARTH_LOG_FORMAT=json`; the build (`HEARTH_VERSION`, `sha-<short>` from CI) on `/healthz` and `X-Hearth-Version`, shown in the footer, a reload offered when it changes |

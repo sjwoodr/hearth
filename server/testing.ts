@@ -126,6 +126,8 @@ export async function listen(app: Hono, servers: { close: () => void }[]): Promi
 export function setupApp(
   opts: {
     contextBudget?: number;
+    /** Tokens of a folded chat's earlier user messages sent beside its summary (earlier-words.ts); default the app's. */
+    earlierWordsTokens?: number;
     systemPrompt?: string;
     /** The server's default assistant name (HEARTH_ASSISTANT_NAME). */
     assistantName?: string;
@@ -246,6 +248,7 @@ export function setupApp(
     systemPrompt: (name) => (opts.systemPrompt ?? 'You are hearth.').replaceAll('{{name}}', name),
     assistantName: opts.assistantName,
     contextBudget: opts.contextBudget ?? 8192,
+    earlierWordsTokens: opts.earlierWordsTokens,
     thinkingBudgets: opts.thinkingBudgets,
     memoryContext: async (user, message) => {
       model.recallQueries.push({ userId: user.id, message });

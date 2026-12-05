@@ -757,6 +757,9 @@ different things:
 - `HEARTH_CONTEXT_BUDGET` (16384, never more than the window) is how much of it hearth fills:
   history is trimmed to it and the summarizer scales with it. This is what decides speed, because
   a reply rereads its whole prompt when Ollama's cache is empty, at about 275-290 tokens/s here.
+- `HEARTH_EARLIER_WORDS_TOKENS` (4096) is extra room, on top of the budget, for a folded chat's
+  earlier messages from the user (see "Your own words from earlier" below). So a folded chat's
+  prompt can reach the budget plus this.
 
 The cache is empty after the model was unloaded (`OLLAMA_KEEP_ALIVE=30m`, which also adds 5-15 s to
 load it) or after another chat used the model in between. The unsummarized history can grow to half
@@ -815,6 +818,23 @@ The folded messages stay on screen; only the model sees the summary in their pla
 more than a screen above the newest message, **↓ Latest** takes it back down; a chat opens at its newest
 message and stays there while it renders. Folds are
 recorded in `summary_folds` (since migration 010), so folds from before it have no line.
+
+**Your own words from earlier.** A fold summarizes both sides, but your side is the small one, and it
+holds most of the facts (names, days, plans). So once a chat has folded, the
+model also gets every message you wrote in the folded part, word for word, after the summary, under
+"Your name's own words from earlier" (`server/earlier-words.ts`). The replies to them stay summarized.
+- **The cap** is `HEARTH_EARLIER_WORDS_TOKENS` (4096; 0 turns it off). Past it, your oldest messages
+  are left to the summary and look-back, and the section says how many were left out. A message over
+  1,000 characters (a paste) shows only its first 300 or so, with its length.
+- **On top of the budget:** the section doesn't shrink the room for the rest, so folding still starts
+  at half of `HEARTH_CONTEXT_BUDGET` and a chat that never folded is unchanged.
+- **It costs on rereads only.** It changes only when a fold moves on, so Ollama's cache holds it
+  between folds. A reread (after a fold, a search, or the model being unloaded) reads it again: a
+  600-token section added ~0.9 s to a full reread (~450 tokens/s), so the full 4096 would add ~9 s.
+- **Built from what's stored, on every message.** Folding never deletes a message, so chats that folded
+  before this get their words back on their next message, and nothing new is saved. "[no extraction]"
+  messages are left out, as the summary leaves them out. Locked chats get it too, built inside the
+  request that carries the key.
 
 **Looking back.** The summary keeps a short note and a topic line, so a detail from a couple of
 folds back (a name, a time, what hearth recommended) is gone from what the model sees. So folded

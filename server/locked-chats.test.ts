@@ -262,7 +262,12 @@ describe('locked chats', () => {
     const system = ctx.model.calls.at(-1)![0]!.content;
     expect(system).toContain('## Earlier in this conversation');
     expect(system).toContain('a test subject');
+    // Their own folded words ride beside it, as in a stored chat; the folded replies don't.
+    expect(system).toContain("own words from earlier");
+    expect(system).toContain('part 1,');
+    expect(system).not.toContain('lighthouse keeper');
     expect(JSON.stringify(dump(ctx.db))).not.toContain('test subject');
+    expect(JSON.stringify(dump(ctx.db))).not.toContain('own words from earlier');
   });
 
   it("drops a fold that waited too long for its turn, and never keeps the key it was given", async () => {

@@ -21,6 +21,12 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.17.0] - 2026-12-04
+
+- **Long chats keep reading what you said.** Once a long chat is summarized, hearth now reads everything you wrote
+  in the summarized part, word for word, beside the summary, not just the summary's version of it. Chats that were
+  already summarized get this on your next message.
+
 ## [0.16.0] - 2026-12-02
 
 - **Rename a locked chat.** Type "locked" in Search chats and unlock them, and ✎ beside each one renames it. Suggest

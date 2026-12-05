@@ -17,6 +17,14 @@ describe('context window and budget', () => {
     expect(config.contextBudget).toBe(16384);
   });
 
+  it('sends up to 4096 tokens of earlier words on top of the budget, 0 turning it off, never past the window', async () => {
+    expect((await loadConfig({})).earlierWordsTokens).toBe(4096);
+    expect((await loadConfig({ HEARTH_EARLIER_WORDS_TOKENS: '0' })).earlierWordsTokens).toBe(0);
+    expect((await loadConfig({ HEARTH_EARLIER_WORDS_TOKENS: '2000' })).earlierWordsTokens).toBe(2000);
+    expect((await loadConfig({ HEARTH_NUM_CTX: '18000', HEARTH_CONTEXT_BUDGET: '16384' })).earlierWordsTokens).toBe(18000 - 16384);
+    expect((await loadConfig({ HEARTH_EARLIER_WORDS_TOKENS: 'lots' })).earlierWordsTokens).toBe(0);
+  });
+
   it('never lets the budget exceed the window', async () => {
     const config = await loadConfig({ HEARTH_NUM_CTX: '8192', HEARTH_CONTEXT_BUDGET: '16384' });
     expect(config.contextBudget).toBe(8192);

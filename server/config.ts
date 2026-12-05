@@ -14,6 +14,7 @@ function env(name: string, fallback: string): string {
 const isOff = (value: string) => ['0', 'false', 'off', 'no'].includes(value.trim().toLowerCase());
 
 const numCtx = Number(env('HEARTH_NUM_CTX', '65536'));
+const contextBudget = Math.min(Number(env('HEARTH_CONTEXT_BUDGET', '16384')), numCtx);
 /** A tier's users setting: admins, everyone, or unset (the default). */
 const drawingUsers = (value: string): 'admins' | 'everyone' | undefined => (value === 'everyone' || value === 'admins' ? value : undefined);
 /** hearth's own drawing model: Kroma (a Krea 2 turbo fine-tune) and its files, as the server's model-files names them. */
@@ -67,7 +68,12 @@ export const config = {
   // Ollama's cache (~1 s to the first word on a ~7k-token chat, against ~7 s at 8k), while a cold
   // reread stays ~30 s at worst instead of the ~60 s measured for a chat grown to 32k's limit.
   // Never more than numCtx.
-  contextBudget: Math.min(Number(env('HEARTH_CONTEXT_BUDGET', '16384')), numCtx),
+  contextBudget,
+  // A long chat's earlier words (earlier-words.ts): up to this many tokens of the user's own messages from the part
+  // folded into the summary, sent beside it, on top of the budget above (so folding still starts at half of it, and
+  // a chat that never folded is unchanged). 4096 kept every word in 16 of the owner's 18 folded chats (2026-12-04).
+  // 0 turns it off; never past numCtx.
+  earlierWordsTokens: Math.max(0, Math.min(Number(env('HEARTH_EARLIER_WORDS_TOKENS', '4096')) || 0, numCtx - contextBudget)),
   // Requests Ollama runs at once. Must equal Ollama's OLLAMA_NUM_PARALLEL: more than that and Ollama
   // queues internally, out of the scheduler's sight, so a reply could wait behind background work.
   ollamaSlots: Number(env('HEARTH_OLLAMA_SLOTS', '1')),

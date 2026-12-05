@@ -28,7 +28,8 @@ import {
   type LockedBody,
   type LockedStore,
 } from './locked-chats.ts';
-import { fitHistory } from './context.ts';
+import { estimateTokens, fitHistory } from './context.ts';
+import { EARLIER_WORDS_TOKENS, earlierWords } from './earlier-words.ts';
 import { pauseNote, sentAt, timeNote } from './pause.ts';
 import { comingUpNote } from './coming-up.ts';
 import { assistantNameFor } from './persona.ts';
@@ -94,6 +95,11 @@ export type ChatDeps = {
   assistantName?: string;
   /** Tokens of the context window a prompt may fill (HEARTH_CONTEXT_BUDGET), the reply's room included. */
   contextBudget: number;
+  /**
+   * Tokens of the user's own messages from a long chat's folded part sent beside its summary (earlier-words.ts,
+   * HEARTH_EARLIER_WORDS_TOKENS), on top of `contextBudget`; 0 for none. Default EARLIER_WORDS_TOKENS.
+   */
+  earlierWordsTokens?: number;
   /** Memory for this user and message: a stable part for the system prompt, and facts recalled for this message. */
   memoryContext: (user: SessionUser, message: string) => Promise<MemorySections>;
   /** A long chat's earlier exchanges that match this message, from the part folded into its summary (lookback.ts); '' for none. */
@@ -246,6 +252,7 @@ function withImagesBack(
 
 export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
   const { db, chat, systemPrompt, contextBudget, memoryContext } = deps;
+  const earlierWordsTokens = deps.earlierWordsTokens ?? EARLIER_WORDS_TOKENS;
   const notFound = { error: 'Chat not found.' };
   const pendingImages = new PendingImages();
   const pendingSearches = new PendingSearches(db, deps.now);
@@ -412,7 +419,17 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const notes = notesOn ? getNotes(db, user.id, conversationId) : '';
     // Only a chat with a summary has folded messages to look back on.
     const lookBack = state.summary && deps.lookBack ? deps.lookBack(user, conversationId, latest) : undefined;
-    return assemble(user, history, latest, decision, search, { summary: state.summary, pause, notesOn, notes, lookBack, drawingOn });
+    // Their own words from the folded part, as the summary leaves out what was said under [no extraction].
+    const words = state.summary
+      ? earlierWords(
+          user.name,
+          all
+            .filter((m) => m.id <= state.summary_through_message_id && m.role === 'user' && !m.no_extraction)
+            .map((m) => ({ stamp: stamps.get(m.id) ?? '', content: m.content, images: m.image_count })),
+          earlierWordsTokens,
+        )
+      : '';
+    return assemble(user, history, latest, decision, search, { summary: state.summary, earlierWords: words, pause, notesOn, notes, lookBack, drawingOn });
   }
 
   // The rest of a prompt, for stored and private chats alike: memory, recall on the newest message,
@@ -423,7 +440,16 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     latest: string,
     decision: ReplyDecision | undefined,
     search: boolean,
-    extra: { summary?: string | null; pause?: string; notesOn?: boolean; notes?: string; lookBack?: Promise<LookedBack>; drawingOn?: boolean } = {},
+    extra: {
+      summary?: string | null;
+      /** The user's own messages from the folded part (earlier-words.ts), beside the summary; on top of the budget. */
+      earlierWords?: string;
+      pause?: string;
+      notesOn?: boolean;
+      notes?: string;
+      lookBack?: Promise<LookedBack>;
+      drawingOn?: boolean;
+    } = {},
   ): Promise<Turn> {
     const [{ stable, recalled, remembered, forNow }, lookedBack] = await Promise.all([
       memoryContext(user, latest),
@@ -447,9 +473,12 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     // The notes' and drawing's instructions go wherever their tool is offered, so they don't change between turns.
     const name = assistantNameFor(db, user.id, deps.assistantName ?? 'hearth');
     const tools = [tool, extra.notesOn ? NOTES_INSTRUCTIONS : '', extra.drawingOn ? DRAWING_INSTRUCTIONS : ''];
-    const system = [systemPrompt(name), ...tools, stable, earlier].filter(Boolean).join('\n\n');
+    // Their earlier words change only when a fold moves the marker, like the summary, so they go after it.
+    const words = extra.earlierWords ?? '';
+    const system = [systemPrompt(name), ...tools, stable, earlier, words].filter(Boolean).join('\n\n');
     const budget = decision?.think ? budgetFor(decision) : undefined;
-    const reserve = REPLY_RESERVE + (budget ? thinkingReserve(budget) : 0) + (search ? SEARCH_RESERVE : 0);
+    // Their earlier words are paid for on top of the budget, so the rest fits as it did without them.
+    const reserve = REPLY_RESERVE + (budget ? thinkingReserve(budget) : 0) + (search ? SEARCH_RESERVE : 0) - (words ? estimateTokens(words) : 0);
     // What it drew on goes with the prompt, for the lines under the reply. The "for now" memories ride on
     // every reply, so their line goes only on a chat's first, where a new chat's answer can come from them.
     const drewOn: DrewOn = { recalled: lookedBack.recalled, remembered, ...(opening && forNow.length ? { for_now: forNow } : {}) };
@@ -1028,7 +1057,15 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     });
     const [before, newest] = all.slice(-2);
     const pause = before && newest?.role === 'user' ? pauseNote(before.created_at, newest.created_at) : '';
-    return assemble(user, history, latest, decision, search, { summary: chat.summary, pause, notesOn, notes: notesOn ? chat.notes : '', drawingOn });
+    // Their own words from the folded part, as a stored chat's: built in the request, from the opened chat.
+    const words = chat.summary
+      ? earlierWords(
+          user.name,
+          all.filter((m) => m.id <= chat.summaryThrough && m.role === 'user').map((m) => ({ stamp: stamps.get(m.id) ?? '', content: m.content, images: m.image_count })),
+          earlierWordsTokens,
+        )
+      : '';
+    return assemble(user, history, latest, decision, search, { summary: chat.summary, earlierWords: words, pause, notesOn, notes: notesOn ? chat.notes : '', drawingOn });
   }
 
   function lockedTarget(user: SessionUser, chatId: number, key: Buffer, opts: { firstMessage?: string }): ReplyTarget {
