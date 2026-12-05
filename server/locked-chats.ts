@@ -13,7 +13,7 @@
 //   background work without the key. A waiting search card is kept in memory, never in pending_searches.
 // The page asks for the key with the PIN (POST /locked/unlock, private-lock.ts, counted with the private-chat lock's
 // tries), keeps it in memory, sends it in the body of every locked-chat request, and forgets it when the page is
-// hidden or idle 5 minutes, as a private chat locks.
+// hidden or idle 5 minutes, as a private chat locks, and as soon as they leave the locked chats (ChatApp.tsx).
 import type { DB } from './db.ts';
 import { foldIn, planFold, contextUseOf, type ContextUse, type FoldMessage, type SummaryFold } from './summarize.ts';
 import { isPreempted } from './busy.ts';

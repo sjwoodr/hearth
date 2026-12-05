@@ -21,6 +21,12 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.17.2] - 2026-12-04
+
+- **Leaving your locked chats locks them again.** Once you leave them for a normal chat, a private chat or Memories,
+  or clear "locked" from the search, their names and what's in them need your PIN again. Before, they stayed open
+  until the page was hidden or idle for five minutes. Moving between locked chats still doesn't ask.
+
 ## [0.17.1] - 2026-12-04
 
 - **Leaving your locked chats clears the search.** With "locked" typed in Search chats, starting a new chat, a private

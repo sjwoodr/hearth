@@ -234,6 +234,15 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     };
   }, [lockedSearch, lockedKey, lockedListVersion, handleError]);
 
+  // The key goes as soon as they leave the locked chats: no locked chat open and "locked" not in Search chats (owner's
+  // report, 2026-12-04: after New chat, "locked" listed the titles again and opened a chat without the PIN). It runs when
+  // that changes, never when the key arrives, so a key fetched on the way in (keeping a private chat as a locked one,
+  // before its chat opens) stays.
+  const inLockedChats = lockedChat !== null || lockedSearch;
+  useEffect(() => {
+    if (!inLockedChats) setLockedKey(null);
+  }, [inLockedChats]);
+
   useEffect(() => {
     const onHash = () => {
       setActiveId(readHash());

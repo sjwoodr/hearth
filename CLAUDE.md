@@ -585,7 +585,12 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   README). **The key lives in plain form only in the page and in a request**: `POST /locked/unlock` (in
   `private-lock.ts`, counted with the private lock's tries, `unlock:<id>`) hands it over; the page keeps it in React
   state, sends it in every locked route's body (never a URL or header), and drops it, with the transcript, when the page
-  is hidden or idle (`watchForLock`, the lock screen in its place); `keyFor` checks it against a sealed `key_check`.
+  is hidden or idle (`watchForLock`, the lock screen in its place), and as soon as they leave the locked chats (no
+  locked chat open and "locked" not in Search chats; owner's report, 2026-12-04: after New chat, "locked" showed the
+  titles again and opened a chat with its transcript, no PIN). That effect runs only when being among them changes,
+  never when the key arrives, or keeping a private chat as a locked one (key first, chat after) would ask twice.
+  Checked in headless Chromium, 23 checks at 390 and 1200 px with a real reply for the keep; the old page fails the
+  leak checks, and adding the key to the effect's dependencies fails the keep; `keyFor` checks it against a sealed `key_check`.
   **A separate table, not a flag on conversations**: `[no extraction]` needed a guard in six readers; here nothing
   that reads `conversations`/`messages` can reach them, and the worker never has the key. Turns run like a private
   chat's (`lockedPrompt` → `assemble`; images on their own turn, never described; the search card in `PrivateSearches`;

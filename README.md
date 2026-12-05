@@ -993,7 +993,9 @@ included (`/api/locked/:id/title`, `/api/locked/:id/title-suggestion`, both with
 the rest, and it stays yours, since nothing retitles a locked chat (one given before the first message stays too, and
 the model's title after the first reply only replaces the one taken from the first message). Opening or starting one asks for your PIN (or password), and the server hands
 the page the key, which it keeps in memory only and sends in the body of every locked-chat request; when the page is
-hidden or idle for 5 minutes it forgets the key and the transcript, and the lock screen comes up in their place. Five
+hidden or idle for 5 minutes it forgets the key and the transcript, and the lock screen comes up in their place. It
+also forgets the key as soon as you leave the locked chats (no locked chat open and "locked" no longer in Search
+chats), so their names and contents need the PIN again; switching between locked chats keeps it. Five
 wrong tries make you wait 15 minutes (they count with the private-chat lock's); nothing is lost, since the chat is
 saved. A turn works like a private chat's (images on their own message only and never described, a search card held
 in memory, nothing learned, your memories still read), from the history the server keeps, and a long chat still
