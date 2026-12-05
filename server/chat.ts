@@ -475,10 +475,13 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const tools = [tool, extra.notesOn ? NOTES_INSTRUCTIONS : '', extra.drawingOn ? DRAWING_INSTRUCTIONS : ''];
     // Their earlier words change only when a fold moves the marker, like the summary, so they go after it.
     const words = extra.earlierWords ?? '';
-    const system = [systemPrompt(name), ...tools, stable, earlier, words].filter(Boolean).join('\n\n');
+    const before = [systemPrompt(name), ...tools, stable, earlier].filter(Boolean).join('\n\n');
+    const system = words ? `${before}\n\n${words}` : before;
     const budget = decision?.think ? budgetFor(decision) : undefined;
-    // Their earlier words are paid for on top of the budget, so the rest fits as it did without them.
-    const reserve = REPLY_RESERVE + (budget ? thinkingReserve(budget) : 0) + (search ? SEARCH_RESERVE : 0) - (words ? estimateTokens(words) : 0);
+    // Their earlier words are paid for on top of the budget, exactly what they add to the system prompt's estimate,
+    // so the history kept is the same as without them (estimating them alone would count its +4 once too often).
+    const wordsCost = estimateTokens(system) - estimateTokens(before);
+    const reserve = REPLY_RESERVE + (budget ? thinkingReserve(budget) : 0) + (search ? SEARCH_RESERVE : 0) - wordsCost;
     // What it drew on goes with the prompt, for the lines under the reply. The "for now" memories ride on
     // every reply, so their line goes only on a chat's first, where a new chat's answer can come from them.
     const drewOn: DrewOn = { recalled: lookedBack.recalled, remembered, ...(opening && forNow.length ? { for_now: forNow } : {}) };
