@@ -987,7 +987,8 @@ but only sealed: the whole chat (title, messages, its summary, the model's notes
 password, each stretched with scrypt and mixed with a server secret (`HEARTH_LOCKED_CHATS_SECRET`, at least 32
 characters; without it locked chats are off) that never goes in the database. Locked chats aren't in the chat list
 and are never searched: type **locked** in Search chats and only they are listed, by name once you've unlocked them,
-otherwise by when you last used them. Once unlocked, ✎ beside each opens the same rename box as the chat list, Suggest
+otherwise by when you last used them. Leaving them for New chat, New private chat or Memories (or Leave on the PIN
+screen) clears the search, so the list doesn't stay beside a normal chat. Once unlocked, ✎ beside each opens the same rename box as the chat list, Suggest
 included (`/api/locked/:id/title`, `/api/locked/:id/title-suggestion`, both with the key): the title is sealed with
 the rest, and it stays yours, since nothing retitles a locked chat (one given before the first message stays too, and
 the model's title after the first reply only replaces the one taken from the first message). Opening or starting one asks for your PIN (or password), and the server hands

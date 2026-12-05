@@ -572,7 +572,9 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 - **Locked chats: a private chat that's saved, sealed, for any device** (`server/locked-chats.ts`, `locked-crypto.ts`,
   `client/src/LockedUnlock.tsx`, tables `locked_chats`/`locked_keys`, migration 028; owner's request and calls,
   2026-11-30: start one from New chat ▾ or keep a private chat as one; never read by workers, never searched, the CLI
-  can't read them; listed only when "locked" is typed in Search chats; never turned back into a normal chat; a PIN
+  can't read them; listed only when "locked" is typed in Search chats, which leaving for a new or private chat, Memories or the lock
+  screen's Leave clears (owner's report, 2026-12-04: the list stayed beside a normal chat; checked in a headless browser,
+  14 checks at phone and desktop width, 10 failing on the old page); never turned back into a normal chat; a PIN
   must be set first, else Settings; forgetting both the PIN and the password loses them). **The whole chat is one
   AES-256-GCM ciphertext** (title, messages, summary, folds, the model's notes) with additional data tying it to its
   user and chat, under a random 256-bit key per user stored only wrapped: under the PIN and under the password, each

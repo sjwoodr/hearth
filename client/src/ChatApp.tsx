@@ -262,9 +262,10 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     setLockedTitle(null);
   };
 
+  /** Opens a stored chat, or a new one; false when the user chose to stay (a private chat with messages). */
   const open = (id: number | undefined, messageId?: number) => {
     setNewMenuOpen(false);
-    if (!mayLeave()) return;
+    if (!mayLeave()) return false;
     leavePrivate();
     leaveLocked();
     history.pushState(null, '', id ? `#/c/${id}` : location.pathname);
@@ -273,11 +274,24 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     setShowMemories(false);
     setSidebarOpen(false);
     setError('');
+    return true;
+  };
+
+  // Leaving for anything but a locked chat takes "locked" out of Search chats, or the locked chats' list would stay in
+  // the sidebar beside a normal chat (owner's report, 2026-12-04).
+  const leaveLockedSearch = () => {
+    if (lockedSearch) setQuery('');
+  };
+
+  /** New chat, from the sidebar. */
+  const newChat = () => {
+    if (open(undefined)) leaveLockedSearch();
   };
 
   const openPrivate = () => {
     setNewMenuOpen(false);
     if (!mayLeave()) return;
+    leaveLockedSearch();
     privateHasMessages.current = false;
     setPrivateHasAny(false);
     leaveLocked();
@@ -291,6 +305,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
 
   const openMemories = () => {
     if (!mayLeave()) return;
+    leaveLockedSearch();
     leavePrivate();
     leaveLocked();
     if (!onMemoriesPage()) history.pushState(null, '', '#/memories');
@@ -453,7 +468,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           </h1>
           {/* New chat, with a menu (▾) for a private one. */}
           <div className="new-chat" onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setNewMenuOpen(false)}>
-            <button type="button" onClick={() => open(undefined)}>
+            <button type="button" onClick={newChat}>
               New chat
             </button>
             <button
@@ -468,7 +483,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             </button>
             {newMenuOpen && (
               <div className="new-chat-menu" role="menu">
-                <button type="button" role="menuitem" onClick={() => open(undefined)}>
+                <button type="button" role="menuitem" onClick={newChat}>
                   New chat
                 </button>
                 <button type="button" role="menuitem" onClick={openPrivate}>
@@ -682,11 +697,11 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             onUnlocked={unlockedLocked}
             onCancel={() => {
               showAgain();
-              open(undefined);
+              newChat();
             }}
             onSetup={() => {
               showAgain();
-              open(undefined);
+              newChat();
               openPinSettings();
             }}
           />

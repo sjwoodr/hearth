@@ -21,6 +21,12 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.17.1] - 2026-12-04
+
+- **Leaving your locked chats clears the search.** With "locked" typed in Search chats, starting a new chat, a private
+  chat or going to Memories now empties the search box, so the list of locked chats no longer stays in the sidebar
+  beside a normal chat.
+
 ## [0.17.0] - 2026-12-04
 
 - **Long chats keep reading what you said.** Once a long chat is summarized, hearth now reads everything you wrote
