@@ -27,7 +27,15 @@ persistence:
 
 ollama:
   url: http://127.0.0.1:11434   # as seen from the node (the gateway uses host networking)
-  slots: 2                      # must equal Ollama's OLLAMA_NUM_PARALLEL
+  slots: 2                      # must equal Ollama's OLLAMA_NUM_PARALLEL, unless pinSlots is set
+  # "reply,background", e.g. "0,1": pins chat replies and background work (memories, titles,
+  # summaries) to those Ollama slots, so a chat keeps the slot that holds its cache; a second reply
+  # at once takes the background slot. Needs slots: 2, an Ollama that forwards id_slot
+  # (ollama/ollama#20227) and OLLAMA_NUM_PARALLEL above both numbers. Empty: Ollama picks the slot.
+  pinSlots: ""
+  # With pinSlots: minutes a slot stays its user's after their last reply, so two people chatting each keep
+  # theirs. Once the reply slot has had no reply for this long, the user on the background slot moves to it.
+  slotIdleMinutes: 10
 
 gateway:
   # Host networking so it reaches Ollama on the node's loopback. It then listens on the node's

@@ -38,6 +38,8 @@ services:
       HEARTH_GATEWAY_PORT: "11436"
       HEARTH_GATEWAY_TOKEN: ${HEARTH_GATEWAY_TOKEN:?set HEARTH_GATEWAY_TOKEN in .env}
       HEARTH_OLLAMA_SLOTS: ${HEARTH_OLLAMA_SLOTS:-2}
+      HEARTH_OLLAMA_PIN_SLOTS: ${HEARTH_OLLAMA_PIN_SLOTS:-}
+      HEARTH_OLLAMA_SLOT_IDLE_MINUTES: ${HEARTH_OLLAMA_SLOT_IDLE_MINUTES:-10}
       HEARTH_LOG_FORMAT: json
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:11436/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]

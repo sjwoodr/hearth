@@ -8,6 +8,7 @@ import {
   type PrivateMessage,
   type Recalled,
   type Remembered,
+  type SlotDebug,
   type Source,
   type StreamEvent,
   type SummaryFold,
@@ -66,6 +67,8 @@ type Props = {
   onSpan?: (span: { first: string; last: string } | null) => void;
   /** Show when each message was sent (Settings, Debug). */
   showTimes?: boolean;
+  /** Admins: show the model slot under each reply that streams in (Settings, Debug). */
+  showSlots?: boolean;
   /** The tiers this user may draw with (Fast, Hi-Res), on a reply that offered a picture; none: no Draw button. */
   drawTiers?: DrawTier[];
   /** The model that changes pictures, if this user may (`/me`'s drawEdit): its name. */
@@ -83,6 +86,8 @@ type Props = {
  */
 type ViewMessage = Message & {
   note?: string;
+  /** Admins' debug view (Show slots): the slot each of its model calls ran on, and Ollama's timings. */
+  slotDebug?: SlotDebug;
   fast?: boolean;
   selfCorrected?: boolean;
   effort?: Effort;
@@ -90,6 +95,19 @@ type ViewMessage = Message & {
 };
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1);
+
+/**
+ * The debug line under a reply (Settings, Debug, Show slots): the slot each model call ran on and why, any wait,
+ * then how long Ollama took to read each prompt (well under a second when the chat was still in the slot's cache).
+ */
+export function slotLine(debug: SlotDebug): string {
+  const where = debug.slots.map((s) => {
+    const slot = s.slot === undefined ? "Ollama's pick" : `slot ${s.slot}${s.why ? ` (${s.why})` : ''}`;
+    return s.waitedMs >= 100 ? `${slot}, waited ${seconds(s.waitedMs)}s` : slot;
+  });
+  const reads = debug.stats.map((t) => `read ${t.promptTokens} tokens in ${seconds(t.promptMs)}s`);
+  return [where.join(', '), reads.join(', ')].filter(Boolean).join(' · ');
+}
 
 let tempId = 0;
 const localMessage = (role: Message['role'], content: string, previews: string[] = []): ViewMessage => ({
@@ -193,6 +211,7 @@ export function ConversationView({
   onTitle,
   onSpan,
   showTimes = false,
+  showSlots = false,
   drawTiers = NO_TIERS,
   drawEdit,
 }: Props) {
@@ -295,6 +314,8 @@ export function ConversationView({
   const [searchingFor, setSearchingFor] = useState<string | null>(null);
   // The reply being written saved the model's private notes (only that it did, never what they say).
   const [notesSaved, setNotesSaved] = useState(false);
+  // Show slots: the reply arriving now, its slot and timings so far.
+  const [liveDebug, setLiveDebug] = useState<SlotDebug | null>(null);
   // What the reply being written drew on: earlier exchanges of this chat, and memories.
   const [drewOn, setDrewOn] = useState<{ recalled: Recalled[]; remembered: Remembered[]; for_now?: Remembered[] } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -499,9 +520,13 @@ export function ConversationView({
     let kept = false;
     // A picture the model offered to draw: its card goes under the reply once it's saved.
     let offered: Drawing | null = null;
+    // Show slots: what the server reported for this reply's model calls (only sent to admins who asked).
+    let debug: SlotDebug = { slots: [], stats: [] };
     const keepReply = (messageId?: number, note?: string, selfCorrected?: boolean, sources?: Source[]) => {
       const content = reply;
       reply = '';
+      const slotDebug = debug.slots.length || debug.stats.length ? debug : undefined;
+      debug = { slots: [], stats: [] };
       if (!content.trim()) return;
       const message = {
         ...localMessage('assistant', content),
@@ -516,6 +541,7 @@ export function ConversationView({
         effort: thoughtEffort,
         sources: sources ?? null,
         drawing: offered,
+        slotDebug,
       };
       setMessages((m) => [...m, messageId === undefined ? message : { ...message, id: messageId }]);
     };
@@ -538,6 +564,11 @@ export function ConversationView({
           setReplyEffort(thoughtEffort ?? null);
         } else if (event.type === 'queued') setQueued(true);
         else if (event.type === 'loading') setLoading(true);
+        else if (event.type === 'slot' || event.type === 'stats') {
+          const { type, ...info } = event;
+          debug = type === 'slot' ? { ...debug, slots: [...debug.slots, info as SlotDebug['slots'][number]] } : { ...debug, stats: [...debug.stats, info as SlotDebug['stats'][number]] };
+          setLiveDebug(debug);
+        }
         else if (event.type === 'searching') setSearchingFor(event.query);
         else if (event.type === 'notes') {
           noted = true;
@@ -607,6 +638,7 @@ export function ConversationView({
       setAutoReason(null);
       setSearchingFor(null);
       setNotesSaved(false);
+      setLiveDebug(null);
       setDrewOn(null);
       setStreamText(null);
       setStartedAt(null);
@@ -843,6 +875,7 @@ export function ConversationView({
                 message={m}
                 highlight={!!highlight?.ids.includes(m.id)}
                 showTime={showTimes}
+                showSlots={showSlots}
                 drawTiers={drawTiers}
                 drawEdit={drawEdit}
                 onDrawing={onDrawing}
@@ -869,10 +902,12 @@ export function ConversationView({
                   recalled: drewOn?.recalled,
                   remembered: drewOn?.remembered,
                   for_now: drewOn?.for_now,
+                  slotDebug: liveDebug ?? undefined,
                 }}
                 timeOf={timeOf}
                 onJump={jumpTo}
                 assistant={assistant}
+                showSlots={showSlots}
                 streaming
               />
               <p className="reply-note" aria-hidden="true">
@@ -1091,6 +1126,8 @@ type BubbleProps = {
   assistant?: string;
   /** Show when it was sent (Settings, Debug). */
   showTime?: boolean;
+  /** Admins: show a reply's slot line, when it has one (Settings, Debug). */
+  showSlots?: boolean;
   /** The tiers this user may draw with on a reply's picture card; none: no Draw button. */
   drawTiers?: DrawTier[];
   drawEdit?: string;
@@ -1134,6 +1171,7 @@ const MessageBubble = memo(function MessageBubble({
   onJump,
   assistant,
   showTime = false,
+  showSlots = false,
   drawTiers = NO_TIERS,
   drawEdit,
   onDrawing,
@@ -1153,6 +1191,7 @@ const MessageBubble = memo(function MessageBubble({
   // Any finished reply can be read aloud (its button hides itself when the server can't).
   const canSpeak = role === 'assistant' && !streaming;
   const sent = showTime && message.created_at ? sentLabel(message.created_at) : undefined;
+  const slots = showSlots && role === 'assistant' && message.slotDebug ? slotLine(message.slotDebug) : undefined;
   const body = raw ? (
     <pre className="raw">{content}</pre>
   ) : (
@@ -1205,7 +1244,7 @@ const MessageBubble = memo(function MessageBubble({
       ) : (
         block
       )}
-      {(sent || canShowRaw || canSpeak || (role === 'assistant' && message.note)) && (
+      {(sent || canShowRaw || canSpeak || slots || (role === 'assistant' && message.note)) && (
         <div className="message-meta">
           {sent && (
             <time className="sent-at" dateTime={`${message.created_at!.replace(' ', 'T')}Z`} title={sent.full}>
@@ -1213,6 +1252,7 @@ const MessageBubble = memo(function MessageBubble({
             </time>
           )}
           {message.note && <p className="reply-note">{message.note}</p>}
+          {slots && <p className="reply-note slot-note">{slots}</p>}
           {canSpeak && (
             <SpeakButton
               id={id !== undefined ? `reply-${id}` : `reply-${content.slice(0, 80)}`}

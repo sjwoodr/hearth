@@ -68,9 +68,16 @@ Mini PC: Ryzen 9 7940HS, **integrated Radeon 780M, no discrete GPU**, 64 GB DDR5
   well above what one should take day to day.
 - **Ollama is a systemd service** with drop-ins in `/etc/systemd/system/ollama.service.d/`:
   `OLLAMA_IGPU_ENABLE=1` (without it Ollama ignores the iGPU), `OLLAMA_FLASH_ATTENTION=1`,
-  `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_NUM_PARALLEL=2` (in `tuning.conf`).
-  **Two slots** (since 2026-10-04; it was one): two requests at once, and hearth's
-  `HEARTH_OLLAMA_SLOTS=2` must match. Chosen from `scripts/bench-slots.ts`, written up in
+  `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_NUM_PARALLEL=3` (in `tuning.conf`;
+  2 until 2026-12-06). **Since 2026-12-06 Ollama is a local build that forwards `id_slot`** (one small
+  patch on the release, ollama/ollama#20227; the official binary is kept beside it for rollback), so
+  callers can pin requests to slots. The owner's split: hearth's replies on slot 0, its background work
+  on slot 1 (`HEARTH_OLLAMA_PIN_SLOTS=0,1`, the chart's `ollama.pinSlots`, set for the cluster in
+  its values in the private repo), slot 2 for the owner's coding agent. Why: without pins a
+  conversation can move to the other slot, and Gemma 4 (sliding-window attention) then re-reads its
+  whole prompt (docs/ollama-slots.md, "Pinned slots").
+  **Two slots for hearth** (since 2026-10-04; it was one): two requests at once, and hearth's
+  `HEARTH_OLLAMA_SLOTS=2` must match Ollama's count when not pinning (pinned, it stays 2). Chosen from `scripts/bench-slots.ts`, written up in
   [docs/ollama-slots.md](docs/ollama-slots.md) (2026-10-04, Ollama
   0.33.3, 16k context, 1-8 simulated users each sending 3 messages in a ~1.3k-token chat; one run
   per cell, so expect noise). The GPU's total is fixed at **~33-36 tok/s** (memory bandwidth);
@@ -378,7 +385,18 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   out Ollama's slots (`HEARTH_OLLAMA_SLOTS`, which **must equal `OLLAMA_NUM_PARALLEL`**: more and
   Ollama queues out of sight, so a reply can wait behind background work). A reply takes a free slot,
   else preempts a background call, else waits (`onQueued` → the `queued` event), with turns between
-  users. Background jobs use `model.background(...)`, only start when no reply is waiting, and fail
+  users. Pinned (`HEARTH_OLLAMA_PIN_SLOTS`), the two slots are real Ollama slots: a reply takes the
+  reply slot, else the background slot (preempting the call there), else waits; background calls
+  only ever use the background slot, one at a time; speech and the translation popup (`replyJson`,
+  replies on models of their own) prefer the background slot. A slot stays its user's while they
+  keep chatting (`HEARTH_OLLAMA_SLOT_IDLE_MINUTES`, 10; chart `ollama.slotIdleMinutes`), so two
+  people don't swap slots and re-read; the user on the background slot moves to the reply slot once
+  it has been idle that long (docs/ollama-slots.md, "Pinned slots"). For watching it live, an admin's
+  Settings → Debug → Show slots (`users.show_slots`, migration 029) makes chat.ts add `slot` and `stats`
+  events to that admin's reply streams (never anyone else's), shown under each reply (`slotLine` in
+  ConversationView; kept on this page only). The slot
+  reaches Ollama as `options.id_slot` (set by `chat()`/`background()` in-process, by the gateway
+  otherwise). Background jobs use `model.background(...)`, only start when no reply is waiting, and fail
   with `PreemptedError` when preempted; they write nothing and retry later (extraction skips its
   15-minute failure backoff for preemption). One waiting over 10 minutes runs next, unpreempted.
   Add new background model work the same way, never by calling `ollamaJson` directly. Reply text is
@@ -1168,7 +1186,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `server/metrics.ts` | Prometheus registry and every metric; `job()`, `recordModelStats()`, scheduler hooks, `zeroCounters()` (api, worker), `watchOllama()` (whoever talks to Ollama); served at `/metrics` |
 | `server/health.ts`, `shutdown.ts`, `logging.ts`, `version.ts` | `/healthz` + `/readyz` (models reported, never failing readiness); graceful SIGTERM; `HEARTH_LOG_FORMAT=json`; the build (`HEARTH_VERSION`, `sha-<short>` from CI) on `/healthz` and `X-Hearth-Version`, shown in the footer, a reload offered when it changes |
 | `server/worker.ts`, `models.ts` | the worker entry point; shared model wiring (`connectModels`), `backgroundJobs(role)`, the gateway-required check |
-| `server/busy.ts` | chat-first model scheduler: `ModelScheduler`, slots, `lease()`, `chat()`, `background()`, `speech()`; `releaseWhenDone` (a slot held while bytes stream) |
+| `server/busy.ts` | chat-first model scheduler: `ModelScheduler`, slots (pinned to Ollama slots with `pin`: `slotPinProblem`, `describeSlots`), `lease()`, `chat()`, `background()`, `speech()`; `releaseWhenDone` (a slot held while bytes stream) |
 | `server/gateway.ts`, `gateway-main.ts` | the model gateway: Ollama-compatible proxy owning the slots (token, priority headers, queue lines, `preempted`); forwards only chat, generate, speech (`/v1/audio/speech`, streamed through), embed and read-only lookups (`PASS_THROUGH`), never model management |
 | `server/images.ts` | image checks, `PendingImages`, describe requests, `withImageText` for text-only readers |
 | `server/word-lookup.ts`, `client/src/WordLookup.tsx`, `shared/tapped-word.ts` | word lookup popup: `POST /api/word` on its own small model (`HEARTH_WORD_MODEL`). The client finds the word from the tap's position, so messages aren't split into spans; taps are pointer events because phones don't reliably send `click` for plain text |

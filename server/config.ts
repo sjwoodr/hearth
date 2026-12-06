@@ -13,6 +13,23 @@ function env(name: string, fallback: string): string {
 
 const isOff = (value: string) => ['0', 'false', 'off', 'no'].includes(value.trim().toLowerCase());
 
+/**
+ * HEARTH_OLLAMA_PIN_SLOTS, "reply,background", or undefined when empty. Malformed numbers come through as
+ * NaN, and the scheduler refuses them at startup with the reason (busy.ts slotPinProblem).
+ */
+/** HEARTH_OLLAMA_SLOT_IDLE_MINUTES in milliseconds: 10 minutes when empty or not a number of minutes, 0 or more. */
+export function slotIdleMs(value: string): number {
+  const minutes = value.trim() === '' ? Number.NaN : Number(value);
+  return (Number.isFinite(minutes) && minutes >= 0 ? minutes : 10) * 60_000;
+}
+
+export function pinSlots(value: string): { reply: number; background: number } | undefined {
+  if (!value.trim()) return undefined;
+  const [reply = '', background = ''] = value.split(',').map((s) => s.trim());
+  const slot = (s: string) => (/^\d+$/.test(s) ? Number(s) : Number.NaN);
+  return { reply: slot(reply), background: slot(background) };
+}
+
 const numCtx = Number(env('HEARTH_NUM_CTX', '65536'));
 const contextBudget = Math.min(Number(env('HEARTH_CONTEXT_BUDGET', '16384')), numCtx);
 /** A tier's users setting: admins, everyone, or unset (the default). */
@@ -74,9 +91,17 @@ export const config = {
   // a chat that never folded is unchanged). 4096 kept every word in 16 of the owner's 18 folded chats (2026-12-04).
   // 0 turns it off; never past numCtx.
   earlierWordsTokens: Math.max(0, Math.min(Number(env('HEARTH_EARLIER_WORDS_TOKENS', '4096')) || 0, numCtx - contextBudget)),
-  // Requests Ollama runs at once. Must equal Ollama's OLLAMA_NUM_PARALLEL: more than that and Ollama
-  // queues internally, out of the scheduler's sight, so a reply could wait behind background work.
+  // Requests hearth runs at once. Unpinned, must equal Ollama's OLLAMA_NUM_PARALLEL: more than that and
+  // Ollama queues internally, out of the scheduler's sight, so a reply could wait behind background work.
   ollamaSlots: Number(env('HEARTH_OLLAMA_SLOTS', '1')),
+  // "reply,background" (e.g. "0,1"): the Ollama slots (llama.cpp's id_slot) replies and background calls
+  // are pinned to, so a chat keeps the slot that holds its cache (busy.ts). Needs HEARTH_OLLAMA_SLOTS=2,
+  // an Ollama that forwards id_slot (ollama/ollama#20227), and OLLAMA_NUM_PARALLEL above both numbers.
+  // Empty: Ollama picks the slot.
+  ollamaPinSlots: pinSlots(env('HEARTH_OLLAMA_PIN_SLOTS', '')),
+  // Pinned: how long a slot stays its user's after their last reply (busy.ts). Past it, the reply slot is
+  // free for whoever is on the background slot. Minutes; 10 by default.
+  ollamaSlotIdleMs: slotIdleMs(env('HEARTH_OLLAMA_SLOT_IDLE_MINUTES', '')),
   // The model gateway (server/gateway-main.ts, `pnpm gateway`): where it listens, and the token
   // every caller must send. It refuses to start without a token.
   gatewayHost: env('HEARTH_GATEWAY_HOST', '127.0.0.1'),

@@ -1,4 +1,5 @@
 import { PreemptedError } from './busy.ts';
+import type { SlotInfo } from './busy.ts';
 import { recordModelStats } from './metrics.ts';
 
 /**
@@ -63,7 +64,27 @@ export type ChatOptions = {
   userId?: number;
   /** The scheduler calls this if the reply has to wait for a slot (position 1 = next). */
   onQueued?: (position: number) => void;
+  /** Set by a scheduler pinning slots: the Ollama slot to run on (`options.id_slot`). */
+  slot?: number;
+  /** For the debug view: the slot a request got (from the scheduler, or the gateway's stream line). */
+  onSlot?: (info: SlotInfo) => void;
+  /** For the debug view: Ollama's timings for each request, from its last line. */
+  onStats?: (stats: ReplyStats) => void;
 };
+
+/** Ollama's numbers for one request: the prompt it read (a cached prompt reads fast) and what it wrote. */
+export type ReplyStats = { promptTokens: number; promptMs: number; outputTokens: number; outputMs: number };
+
+const replyStats = (data: StreamLine): ReplyStats => ({
+  promptTokens: data.prompt_eval_count ?? 0,
+  promptMs: Math.round((data.prompt_eval_duration ?? 0) / 1e6),
+  outputTokens: data.eval_count ?? 0,
+  outputMs: Math.round((data.eval_duration ?? 0) / 1e6),
+});
+
+/** Ollama's per-request options, with the pinned slot when there is one. */
+const requestOptions = (options: Record<string, number>, slot: number | undefined) =>
+  slot === undefined ? options : { ...options, id_slot: slot };
 
 /** Streams a reply as text chunks. Aborting the signal stops generation. */
 export type ChatFn = (messages: ChatMessage[], signal: AbortSignal, opts?: ChatOptions) => AsyncIterable<string>;
@@ -76,22 +97,27 @@ export type StreamLine = {
   prompt_eval_count?: number;
   prompt_eval_duration?: number;
   message?: { content?: string; thinking?: string; tool_calls?: ToolCall[] };
-  /** From the gateway only: this reply is waiting for a slot, at this position. */
-  hearth?: { queued?: number };
+  /** From the gateway only: this reply is waiting for a slot, at this position, or got this one. */
+  hearth?: { queued?: number; slot?: SlotInfo };
 };
 
 // One line of a stream: the data to use, or nothing for a line that's only the gateway saying the
 // reply is queued (reported to onQueued instead).
-function parseLine(line: string, onQueued?: (position: number) => void): StreamLine | undefined {
+function parseLine(line: string, onQueued?: (position: number) => void, onSlot?: (info: SlotInfo) => void): StreamLine | undefined {
   const data = JSON.parse(line) as StreamLine;
   if (data.error) throw new Error(`Ollama: ${data.error}`);
   if (!data.hearth) return data;
   if (data.hearth.queued) onQueued?.(data.hearth.queued);
+  if (data.hearth.slot) onSlot?.(data.hearth.slot);
   return undefined;
 }
 
 /** Ollama streams one JSON object per line. */
-export async function* readLines(body: ReadableStream<Uint8Array>, onQueued?: (position: number) => void): AsyncGenerator<StreamLine> {
+export async function* readLines(
+  body: ReadableStream<Uint8Array>,
+  onQueued?: (position: number) => void,
+  onSlot?: (info: SlotInfo) => void,
+): AsyncGenerator<StreamLine> {
   const decoder = new TextDecoder();
   let buffer = '';
   for await (const chunk of body) {
@@ -100,7 +126,7 @@ export async function* readLines(body: ReadableStream<Uint8Array>, onQueued?: (p
     while ((newline = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
-      const data = line ? parseLine(line, onQueued) : undefined;
+      const data = line ? parseLine(line, onQueued, onSlot) : undefined;
       if (data) yield data;
     }
   }
@@ -124,10 +150,13 @@ export function ollamaChat(endpoint: Endpoint, model: ModelName, numCtx: number)
   return async function* (messages, signal, opts) {
     const name = nameOf(model);
     // think: false keeps chat snappy; the model otherwise reasons before every reply.
-    const request = { model: name, messages, think: fastThink(name), ...withTools(opts), options: { num_ctx: numCtx } };
+    const request = { model: name, messages, think: fastThink(name), ...withTools(opts), options: requestOptions({ num_ctx: numCtx }, opts?.slot) };
     const body = await startChat(endpoint, request, signal, opts?.userId);
-    for await (const data of readLines(body, opts?.onQueued)) {
-      if (data.done) recordModelStats('reply', data);
+    for await (const data of readLines(body, opts?.onQueued, opts?.onSlot)) {
+      if (data.done) {
+        recordModelStats('reply', data);
+        opts?.onStats?.(replyStats(data));
+      }
       for (const call of data.message?.tool_calls ?? []) opts?.onToolCall?.(call);
       if (data.message?.content) yield data.message.content;
     }
@@ -164,12 +193,15 @@ export function ollamaThinkingChat(endpoint: Endpoint, model: ModelName, numCtx:
     try {
       const body = await startChat(
         endpoint,
-        { model: name, messages, think: true, ...withTools(opts), options: { num_ctx: numCtx } },
+        { model: name, messages, think: true, ...withTools(opts), options: requestOptions({ num_ctx: numCtx }, opts?.slot) },
         thinking.signal,
         opts?.userId,
       );
-      for await (const data of readLines(body, opts?.onQueued)) {
-        if (data.done) recordModelStats('reply', data);
+      for await (const data of readLines(body, opts?.onQueued, opts?.onSlot)) {
+        if (data.done) {
+          recordModelStats('reply', data);
+          opts?.onStats?.(replyStats(data));
+        }
         if (data.message?.thinking) {
           notes += data.message.thinking;
           // Counted on its own line: inside `opts?.onThinking?.(…)` the increment would be skipped
@@ -209,12 +241,17 @@ export function ollamaThinkingChat(endpoint: Endpoint, model: ModelName, numCtx:
       role: 'user',
       content: `(Your private reasoning so far, not shown to me:)\n${notes}\n\nThinking time is up. Reply to my last message now${orTool}.`,
     };
-    // Through the gateway this is a second request, so it can wait for a slot again.
+    // Through the gateway this is a second request, so it can wait for a slot again. In-process it's
+    // still inside the reply's slot, so it keeps that slot's cache.
     yield* ollamaChat(endpoint, name, numCtx)([...messages, answerNow], signal, {
       tools: opts?.tools,
       onToolCall: opts?.onToolCall,
       userId: opts?.userId,
       onQueued: opts?.onQueued,
+      slot: opts?.slot,
+      // Through the gateway the answer is a second request with a slot of its own, so it's reported too.
+      onSlot: opts?.onSlot,
+      onStats: opts?.onStats,
     });
   };
 }
@@ -232,21 +269,26 @@ export const JSON_MAX_TOKENS = 2048;
  * model meant to open a quotation ("the band's \"engine\"") is taken as the end of the string, and the
  * text is silently cut there. That clipped a chat summary and two memories mid-sentence.
  */
-export type JsonFn = (messages: ChatMessage[], schema: object | null, signal?: AbortSignal) => Promise<unknown>;
+export type JsonFn = (messages: ChatMessage[], schema: object | null, signal?: AbortSignal, opts?: { slot?: number }) => Promise<unknown>;
 
-export function ollamaJson(endpoint: Endpoint, model: ModelName, numCtx: number): JsonFn {
-  return async (messages, schema, signal) => {
+/**
+ * `kind` tells the gateway how to schedule it: background work, or `aside`, a call someone is waiting on
+ * that runs on a model of its own (the translation popup): a reply's priority, background slot first.
+ */
+export function ollamaJson(endpoint: Endpoint, model: ModelName, numCtx: number, kind: 'background' | 'aside' = 'background'): JsonFn {
+  const headers = kind === 'aside' ? { ...headersFor(endpoint, 'reply'), 'X-Hearth-Slot-First': 'background' } : headersFor(endpoint, 'background');
+  return async (messages, schema, signal, opts) => {
     const name = nameOf(model);
     const res = await fetch(`${urlOf(endpoint)}/api/chat`, {
       method: 'POST',
-      headers: headersFor(endpoint, 'background'),
+      headers,
       body: JSON.stringify({
         model: name,
         messages,
         stream: false,
         think: fastThink(name),
         ...(schema ? { format: schema } : {}),
-        options: { num_ctx: numCtx, temperature: 0.2, num_predict: JSON_MAX_TOKENS },
+        options: requestOptions({ num_ctx: numCtx, temperature: 0.2, num_predict: JSON_MAX_TOKENS }, opts?.slot),
       }),
       signal,
     });

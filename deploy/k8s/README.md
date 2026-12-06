@@ -28,6 +28,8 @@ sudo mkdir -p /var/lib/hearth && sudo chown 1000:1000 /var/lib/hearth
 
 # Ollama runs two requests at once; HEARTH_OLLAMA_SLOTS in 10-gateway.yaml must match.
 #   (OLLAMA_NUM_PARALLEL=2 in Ollama's systemd service settings)
+# Or pin them (HEARTH_OLLAMA_PIN_SLOTS, e.g. "0,1"): needs an Ollama that forwards id_slot and
+#   OLLAMA_NUM_PARALLEL above both numbers; HEARTH_OLLAMA_SLOTS stays 2 (docs/ollama-slots.md).
 ```
 
 Edit `01-config.yaml` (`HEARTH_ORIGIN`) and `20-ingress.yaml` (the host) for your address, then:

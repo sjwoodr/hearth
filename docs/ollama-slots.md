@@ -9,8 +9,8 @@ Ollama runs a fixed number of requests at once, its **slots** (`OLLAMA_NUM_PARAL
 beyond that queues inside Ollama. hearth has its own scheduler in front (`server/busy.ts`, or the
 model gateway when hearth runs as several services) that hands out those slots: a reply takes a
 free slot, or preempts background work (memory extraction, summaries), or waits its turn. So the
-scheduler needs to know the real number (`HEARTH_OLLAMA_SLOTS` must equal `OLLAMA_NUM_PARALLEL`),
-and someone has to pick it.
+scheduler needs to know the real number (`HEARTH_OLLAMA_SLOTS` must equal `OLLAMA_NUM_PARALLEL`,
+unless the slots are [pinned](#pinned-slots)), and someone has to pick it.
 
 hearth ran with one slot until October 2026. Planning to run it as several services on a home
 Kubernetes cluster raised the obvious questions: what happens with more than one person, what does
@@ -156,3 +156,49 @@ not from hoping more slots means more speed: they don't.
   proportion.
 - Measured with Ollama 0.33.3. Caching behaviour in particular has changed between Ollama versions;
   rerun the script after upgrading before relying on it.
+
+## Pinned slots
+
+*December 2026.* The scheduler above counts slots but never says which one a call gets: Ollama picks,
+per request, by how much of the prompt each idle slot already holds. Nothing keeps a conversation on
+its slot, and two things make that expensive:
+
+- **A conversation can move with nobody else around.** A client that sends its next request the moment
+  the last reply ends can find its own slot not yet released, and Ollama sends the request to the other
+  one. In Ollama's log, every such move came right after it had answered the previous request and
+  before the runner had released its slot.
+- **On some models a move re-reads the whole prompt.** llama.cpp can reuse part of another slot's cache
+  only on models with plain attention. Gemma 4 (sliding-window attention) and hybrid/recurrent models
+  log `forcing full prompt re-processing` and start from the first token. A coding agent at 40-50k
+  tokens on the same Ollama spent 2.5 to 4 minutes on each move, 6 times in half an hour, and anything
+  on the other slot slowed to a crawl meanwhile. A hearth chat is shorter, so a move costs seconds, not
+  minutes, but it's the same waste.
+
+`HEARTH_OLLAMA_PIN_SLOTS="reply,background"` (the chart's `ollama.pinSlots`) gives the scheduler's two
+slots identities and sends every call to the one it holds (`options.id_slot`):
+
+- **Replies** run on the reply slot. A second reply at the same time takes the background slot,
+  preempting the call there, so two people are still answered at once.
+- **A slot stays its user's** while they keep chatting: their last reply there within
+  `HEARTH_OLLAMA_SLOT_IDLE_MINUTES` (10; the chart's `ollama.slotIdleMinutes`). Without that, two
+  people could swap: A on the reply slot, B overflowed to the background slot, then B's next message
+  arrives while the reply slot is free, B takes it, A overflows, and both re-read. So a reply goes to
+  the reply slot only if it's unclaimed, its user's own, or its user has been away past the limit;
+  otherwise to its user's own slot, waiting out a background call being preempted there rather
+  than taking the other person's; otherwise to any free slot. The user on the background slot moves
+  to the reply slot only once the reply slot has had no reply for the limit, so nobody hops back and
+  re-reads the moment it frees. Speech, the popup and background work never claim a slot. The user
+  on the background slot still shares it with background work, so an extraction between their
+  messages evicts their cache; only a third slot could change that.
+- **Background work** (memory extraction, titles, summaries, image descriptions) runs on the
+  background slot only, one call at a time, even when the reply slot is free.
+- **Reading aloud and the translation popup** are scheduled as replies, since someone is waiting, but
+  run on models of their own, so they take the background slot first and leave the reply slot, and the
+  chat's cache, to the chat. Each model has its own runner and slots in Ollama, so neither can evict
+  the chat model's cache whichever slot it gets; the order only keeps the chat's slot free for the chat.
+
+It needs `HEARTH_OLLAMA_SLOTS=2`, `OLLAMA_NUM_PARALLEL` above both numbers (with `"0,1"` and another
+client on slot 2, Ollama runs 3), and an Ollama that forwards `id_slot` to llama-server: stock Ollama
+drops it ([ollama/ollama#20227](https://github.com/ollama/ollama/issues/20227)), and with it a call
+for a slot Ollama doesn't have fails. Through the gateway, the gateway writes the slot into each
+request after leasing it; in one process, the reply and background functions send it themselves.

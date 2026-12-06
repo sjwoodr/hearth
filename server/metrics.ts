@@ -131,7 +131,7 @@ export const schedulerHooks = {
 export function watchScheduler(scheduler: ModelScheduler) {
   new Gauge({
     name: 'hearth_model_slots',
-    help: 'Slots the scheduler hands out (must equal Ollama OLLAMA_NUM_PARALLEL).',
+    help: 'Slots the scheduler hands out (unpinned, equal to Ollama OLLAMA_NUM_PARALLEL).',
     registers,
     collect() {
       this.set(scheduler.slots);

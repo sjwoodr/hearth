@@ -90,6 +90,8 @@ export type Voices = {
 export type UserSettings = {
   speechRates: Record<SpeechLanguage, number>;
   showTimes: boolean;
+  /** Admins' debug view: the model's slot under each reply that streams in. */
+  showSlots?: boolean;
   privateLock?: boolean;
   lockedChats?: LockedStatus;
 };
@@ -102,8 +104,8 @@ export type LockedUnlockResult = UnlockResult & { key?: string };
 export type LockedChatItem = { id: number; title?: string | null; created_at: string; updated_at: string };
 /** What the PIN routes answer: whether a PIN is set, and what that means for locked chats. */
 export type PinResult = { privateLock: boolean; lockedChats?: LockedStatus };
-/** A change to them: any of the languages' speeds, or show times. */
-export type SettingsChange = { speechRates?: Partial<Record<SpeechLanguage, number>>; showTimes?: boolean };
+/** A change to them: any of the languages' speeds, show times, or show slots. */
+export type SettingsChange = { speechRates?: Partial<Record<SpeechLanguage, number>>; showTimes?: boolean; showSlots?: boolean };
 export type Me = {
   username: string;
   name: string;
@@ -253,7 +255,18 @@ export type StreamEvent =
   /** No `messageId` in a private chat: nothing was saved. */
   | { type: 'done'; messageId?: number; selfCorrected?: boolean; sources?: Source[]; context?: ContextUse; folds?: SummaryFold[] }
   | { type: 'stopped'; messageId?: number }
-  | { type: 'error'; error: string };
+  | { type: 'error'; error: string }
+  /** Admins with Show slots on (server/busy.ts): the slot a model call got, why, and how long it waited. */
+  | ({ type: 'slot' } & SlotInfo)
+  /** Admins with Show slots on: Ollama's timings for one model call (a cached prompt reads fast). */
+  | ({ type: 'stats' } & ReplyStats);
+
+/** The slot a model call ran on (none when Ollama picks), why it got that one, and its wait. */
+export type SlotInfo = { slot?: number; why?: 'yours' | 'free' | 'moved' | 'lapsed' | 'overflow' | 'aside' | 'background'; waitedMs: number };
+/** Ollama's numbers for one model call: the prompt it read and what it wrote. */
+export type ReplyStats = { promptTokens: number; promptMs: number; outputTokens: number; outputMs: number };
+/** A reply's debug view: each of its model calls, in order. */
+export type SlotDebug = { slots: SlotInfo[]; stats: ReplyStats[] };
 
 /** Where a picture being drawn has got to (the image server's job, server/drawing.ts). */
 export type DrawProgress =

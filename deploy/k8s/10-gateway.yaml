@@ -28,8 +28,12 @@ spec:
             - {name: HEARTH_GATEWAY_HOST, value: "0.0.0.0"}
             - {name: HEARTH_GATEWAY_PORT, value: "11436"}
             - {name: OLLAMA_URL, value: http://127.0.0.1:11434}
-            # Must equal OLLAMA_NUM_PARALLEL in Ollama's service settings.
+            # Must equal OLLAMA_NUM_PARALLEL in Ollama's service settings, unless the slots are pinned.
             - {name: HEARTH_OLLAMA_SLOTS, value: "2"}
+            # "reply,background" Ollama slots, e.g. "0,1", for an Ollama that forwards id_slot (docs/ollama-slots.md).
+            - {name: HEARTH_OLLAMA_PIN_SLOTS, value: ""}
+            # Pinned: minutes a slot stays its user's after their last reply.
+            - {name: HEARTH_OLLAMA_SLOT_IDLE_MINUTES, value: "10"}
             - {name: HEARTH_LOG_FORMAT, value: json}
             - name: HEARTH_GATEWAY_TOKEN
               valueFrom:

@@ -26,3 +26,34 @@ tests:
           content:
             name: HEARTH_GATEWAY_TOKEN
             valueFrom: {secretKeyRef: {name: hearth-gateway, key: token}}
+  - it: leaves Ollama to pick the slot unless ollama.pinSlots is set
+    template: gateway.yaml
+    documentSelector: {path: kind, value: Deployment, matchMany: true}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_OLLAMA_PIN_SLOTS}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_OLLAMA_SLOT_IDLE_MINUTES}
+          any: true
+  - it: passes ollama.pinSlots to the gateway as HEARTH_OLLAMA_PIN_SLOTS
+    template: gateway.yaml
+    documentSelector: {path: kind, value: Deployment, matchMany: true}
+    set: {ollama.pinSlots: "0,1"}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_OLLAMA_PIN_SLOTS, value: "0,1"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_OLLAMA_SLOT_IDLE_MINUTES, value: "10"}
+  - it: passes ollama.slotIdleMinutes with the pin
+    template: gateway.yaml
+    documentSelector: {path: kind, value: Deployment, matchMany: true}
+    set: {ollama.pinSlots: "0,1", ollama.slotIdleMinutes: 20}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_OLLAMA_SLOT_IDLE_MINUTES, value: "20"}

@@ -18,7 +18,7 @@ type Props = {
   assistant: string;
   isAdmin: boolean;
   settings: UserSettings;
-  onSettings: (patch: { showTimes: boolean }) => Promise<void>;
+  onSettings: (patch: { showTimes?: boolean; showSlots?: boolean }) => Promise<void>;
   /** The private-chat lock was turned on, changed or turned off here, and what that means for locked chats. */
   onPrivateLock: (result: PinResult) => void;
   /** Why Settings was opened, shown at the PIN (locked chats need one). */
@@ -102,6 +102,22 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPri
               Show the time on every message, yours and {assistant}'s
             </label>
             <p className="muted small">Only for you. The model sees the time of each of your messages either way.</p>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!settings.showSlots}
+                onChange={(e) => {
+                  setError('');
+                  onSettings({ showSlots: e.target.checked }).catch(failed("Couldn't save that."));
+                }}
+              />
+              Show the model slot under each reply
+            </label>
+            <p className="muted small">
+              Only for you, and only on replies that come in while the page is open: the Ollama slot each model call ran on,
+              why it got that slot, how long it waited, and how long the model took to read the prompt (a few hundred ms
+              when the chat was still in the slot's cache, seconds when it had to read it all again).
+            </p>
           </section>
         )}
         {isAdmin && (

@@ -50,6 +50,7 @@ import {
   titleFrom,
 } from './conversations.ts';
 import { isPreempted } from './busy.ts';
+import { userSettings } from './user-settings.ts';
 import { describeWaitingImages, parseImages, PendingImages, withImageText } from './images.ts';
 import { plainSymbols } from '../shared/plain-symbols.ts';
 import { SELF_CORRECTION, shouldThink, type ReplyDecision } from './think-router.ts';
@@ -59,7 +60,8 @@ import type { ModelInfo } from './ollama.ts';
 import { isEffort, type Effort } from '../shared/think-effort.ts';
 import type { DB } from './db.ts';
 import type { MemorySections } from './memories.ts';
-import type { ChatFn, ChatMessage, ToolCall } from './ollama.ts';
+import type { ChatFn, ChatMessage, ReplyStats, ToolCall } from './ollama.ts';
+import type { SlotInfo } from './busy.ts';
 import { parsePrivateHistory, PRIVATE_CHAT_ID, PrivateSearches, privateTimes } from './private-chat.ts';
 import { parseNoExtraction } from '../shared/no-extraction.ts';
 import { searchMessages } from './search.ts';
@@ -650,7 +652,16 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
           // The scheduler (in deps.chat) makes room by preempting background work, or, when every slot
           // holds a reply, queues this one and says so. Ceiling: other Ollama clients are invisible.
           const onQueued = () => void send({ type: 'queued' });
-          const callOpts = { onThinking, onThinkingEnd, thinkingBudget, tools, onToolCall, userId: user.id, onQueued };
+          // An admin's debug view (Settings, Debug): the slot each model call got and Ollama's timings, as
+          // events of their own. Only for them, and only when it's on, so nobody else's stream changes.
+          const debug = user.role === 'admin' && userSettings(db, user.id).showSlots;
+          const slotEvents = debug
+            ? {
+                onSlot: (info: SlotInfo) => void send({ type: 'slot', ...info }),
+                onStats: (stats: ReplyStats) => void send({ type: 'stats', ...stats }),
+              }
+            : {};
+          const callOpts = { onThinking, onThinkingEnd, thinkingBudget, tools, onToolCall, userId: user.id, onQueued, ...slotEvents };
           const labels = { think: String(think), effort: effort ?? 'none' };
           const sinceStart = () => (performance.now() - startedAt) / 1000;
           // Saving notes doesn't end the reply: they're kept at once (no card: they never leave the

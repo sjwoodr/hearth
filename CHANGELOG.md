@@ -21,6 +21,18 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.18.0] - 2026-12-06
+
+- **Replies don't stop to re-read your chat.** hearth can now keep chat replies and its background work (memories,
+  titles, summaries) on their own slots in the model server, so a conversation stays where it was already read
+  instead of being read again from the start, which could add seconds to a reply. Two people can still be answered
+  at once, each keeping their own slot while they chat. With it on, memory and title updates run one at a time, so they may land a little later after a busy
+  chat, and the translation popup no longer waits behind them. Admins switch it on with `HEARTH_OLLAMA_PIN_SLOTS` (the chart's `ollama.pinSlots`); it needs an Ollama
+  that forwards `id_slot`.
+- **Admins can see the model slot under each reply.** Settings → Debug → "Show the model slot under each reply":
+  on replies that come in while the page is open, which slot answered and why, any wait, and how long the model
+  took to read the chat (well under a second when it was still cached). Off by default.
+
 ## [0.17.2] - 2026-12-04
 
 - **Leaving your locked chats locks them again.** Once you leave them for a normal chat, a private chat or Memories,

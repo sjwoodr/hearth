@@ -2,7 +2,7 @@
 // process, the default), or the model gateway, which schedules every process's calls. Shared by
 // the api (index.ts) and the worker (worker.ts) so both are wired the same way.
 import { createModelChoice } from './active-model.ts';
-import { createModelScheduler } from './busy.ts';
+import { createModelScheduler, describeSlots } from './busy.ts';
 import type { DB } from './db.ts';
 import { schedulerHooks, watchScheduler } from './metrics.ts';
 import { createModelPause, pausable, pausableChat } from './model-pause.ts';
@@ -53,7 +53,9 @@ export function backgroundJobs(role: string) {
 export function connectModels(config: Config, db: DB) {
   // With a gateway it schedules every hearth process's calls; without one, this process schedules its own.
   const endpoint: Endpoint = config.gatewayUrl ? { url: config.gatewayUrl, token: config.gatewayToken } : config.ollamaUrl;
-  const scheduler = config.gatewayUrl ? undefined : createModelScheduler({ slots: config.ollamaSlots, ...schedulerHooks });
+  const scheduler = config.gatewayUrl
+    ? undefined
+    : createModelScheduler({ slots: config.ollamaSlots, pin: config.ollamaPinSlots, slotIdleMs: config.ollamaSlotIdleMs, ...schedulerHooks });
   if (scheduler) watchScheduler(scheduler);
   const choice = createModelChoice(db, config.model);
   // Checked before the scheduler, so a refused call never takes a slot.
@@ -84,7 +86,11 @@ export function connectModels(config: Config, db: DB) {
     replyActive: () => scheduler?.replyActive() ?? false,
     json: asBackground(ollamaJson(endpoint, model, config.numCtx)),
     // One word and its sentence, so a small window; the popup uses its own model (config.wordModel).
-    wordJson: asBackground(ollamaJson(endpoint, config.wordModel, 4096)),
+    // Someone is waiting on it, so it's scheduled like speech: a reply's priority, background slot first.
+    wordJson: (() => {
+      const lookup = ollamaJson(endpoint, config.wordModel, 4096, 'aside');
+      return pausable(pause, scheduler ? scheduler.replyJson(lookup) : lookup);
+    })(),
     // Reading aloud, on its own small model; none when HEARTH_SPEECH_MODEL is off. Scheduled as a reply.
     speak: config.speechModel
       ? pausable(pause, scheduler ? scheduler.speech(ollamaSpeech(endpoint, config.speechModel)) : ollamaSpeech(endpoint, config.speechModel))
@@ -93,6 +99,6 @@ export function connectModels(config: Config, db: DB) {
     // Embeddings go through the gateway too when there is one, so only the gateway reaches Ollama.
     embed: pausable(pause, ollamaEmbed(endpoint, config.embedModel)),
     describe: () =>
-      config.gatewayUrl ? `models via the gateway at ${config.gatewayUrl}` : `${config.ollamaSlots} Ollama slot${config.ollamaSlots === 1 ? '' : 's'}`,
+      config.gatewayUrl ? `models via the gateway at ${config.gatewayUrl}` : describeSlots(config.ollamaSlots, config.ollamaPinSlots, config.ollamaSlotIdleMs),
   };
 }

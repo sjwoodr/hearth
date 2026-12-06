@@ -42,7 +42,8 @@ deployment) need one scheduler for all of them: the gateway, an Ollama-compatibl
 server in front of Ollama on `HEARTH_GATEWAY_PORT` (11435). It requires
 `Authorization: Bearer $HEARTH_GATEWAY_TOKEN` (and won't start without a token),
 schedules `/api/chat` and `/api/generate` by `X-Hearth-Priority: reply|background`
-and `X-Hearth-User`, tells a waiting streamed reply its place with
+and `X-Hearth-User` (and, with pinned slots, `X-Hearth-Slot-First: background` for a reply on a
+model of its own, which then takes the background slot first), tells a waiting streamed reply its place with
 `{"hearth":{"queued":n}}` lines, answers a preempted background call with
 `{"error":"preempted"}`, and passes embeddings (`/api/embed`) and the read-only
 `ps`, `tags`, `show` and `version` straight through. The rest of Ollama's API
@@ -210,7 +211,9 @@ Multi-user, with no sign-up from the web interface; accounts come from
   slots: `OLLAMA_NUM_PARALLEL`, mirrored in `HEARTH_OLLAMA_SLOTS`; 1 by default; measured in
   [docs/ollama-slots.md](docs/ollama-slots.md)). Replies go before background work, which is
   paused and retried. When every slot holds a reply, the next one waits ("queued"), and waiting
-  replies take turns between users.
+  replies take turns between users. With an Ollama that forwards `id_slot`, `HEARTH_OLLAMA_PIN_SLOTS`
+  pins replies and background work to their own Ollama slots, so a chat keeps the slot that holds its
+  cache (on Gemma 4, a chat moved to another slot re-reads its whole prompt).
 - Before a reply's first word, the chat says why it's waiting: a search running, the queue, the
   model thinking, or **"Loading the model…"** when Ollama had unloaded it (it does after
   `OLLAMA_KEEP_ALIVE`, and loading takes ~15 s; hearth asks Ollama's `/api/ps` alongside the reply,

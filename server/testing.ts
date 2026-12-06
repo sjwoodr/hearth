@@ -138,6 +138,8 @@ export function setupApp(
     now?: () => Date;
     /** Ollama slots for the scheduler that wraps the fake model (default 1, as in production). */
     slots?: number;
+    /** Pinned Ollama slots for that scheduler (busy.ts), as with HEARTH_OLLAMA_PIN_SLOTS. */
+    pin?: { reply: number; background: number };
     /** What the model-loaded check answers (undefined: can't tell); omitted, the app has no check. */
     modelLoaded?: LoadedCheck;
     lookupWord?: LookupWord;
@@ -226,7 +228,7 @@ export function setupApp(
     return !!args;
   };
   // The real scheduler wraps the fake model, so route tests exercise real queueing and preemption.
-  const scheduler = createModelScheduler({ slots: opts.slots ?? 1 });
+  const scheduler = createModelScheduler({ slots: opts.slots ?? 1, pin: opts.pin });
   const chat: ChatFn = async function* (messages, signal, o) {
     model.calls.push(messages);
     await model.gate;

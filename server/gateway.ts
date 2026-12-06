@@ -8,6 +8,9 @@
 //                                                  without the token it would expose Ollama to it
 //   X-Hearth-Priority: reply | background          absent means background
 //   X-Hearth-User: <user id>                       for turns between users
+//   X-Hearth-Slot-First: background                optional, for a reply on a model of its own (the
+//                                                  translation popup): with pinned slots it takes the
+//                                                  background slot first, leaving the chat its slot
 // Differences from plain Ollama:
 //   - a streamed reply waiting for a slot first gets lines {"hearth":{"queued":<position>}}
 //   - a preempted background call gets {"error":"preempted"} (HTTP 409, or as a stream line)
@@ -55,6 +58,8 @@ type Forward = (c: Context, path: string, body: string | undefined, signal?: Abo
 /** What a scheduled request asks for, read from its headers and body. */
 type Call = {
   priority: 'reply' | 'background';
+  /** X-Hearth-Slot-First: background. */
+  backgroundSlotFirst: boolean;
   userId?: number;
   body: string;
   path: string;
@@ -67,24 +72,38 @@ async function readCall(c: Context): Promise<Call | Response> {
   if (priority !== 'reply' && priority !== 'background') {
     return c.json({ error: 'X-Hearth-Priority must be "reply" or "background".' }, 400);
   }
+  const slotFirst = c.req.header('x-hearth-slot-first');
+  if (slotFirst !== undefined && slotFirst !== 'background') {
+    return c.json({ error: 'X-Hearth-Slot-First must be "background" when sent.' }, 400);
+  }
   const userHeader = c.req.header('x-hearth-user');
   const userId = userHeader && /^\d+$/.test(userHeader) ? Number(userHeader) : undefined;
   const body = await c.req.text();
   try {
     // Ollama streams unless told not to.
     const streamed = (JSON.parse(body) as { stream?: boolean }).stream !== false;
-    return { priority, userId, body, path: new URL(c.req.url).pathname, streamed };
+    return { priority, backgroundSlotFirst: slotFirst === 'background', userId, body, path: new URL(c.req.url).pathname, streamed };
   } catch {
     return c.json({ error: 'The request body must be JSON.' }, 400);
   }
 }
 
+/**
+ * The body with the slot the scheduler pinned the call to in Ollama's options (`id_slot`), or as it
+ * came when the scheduler doesn't pin. The scheduler decides, so a slot the caller sent is replaced.
+ */
+export function withSlot(body: string, slot: number | undefined): string {
+  if (slot === undefined) return body;
+  const request = JSON.parse(body) as { options?: Record<string, unknown> };
+  return JSON.stringify({ ...request, options: { ...request.options, id_slot: slot } });
+}
+
 // A non-streamed call (background jobs): one answer, or 409 if a reply preempted it.
 async function proxyOnce(c: Context, call: Call, scheduler: ModelScheduler, forward: Forward) {
-  const lease = await scheduler.lease(call.priority, { userId: call.userId, signal: c.req.raw.signal });
+  const lease = await scheduler.lease(call.priority, { userId: call.userId, signal: c.req.raw.signal, backgroundSlotFirst: call.backgroundSlotFirst });
   try {
     if (lease.isPreempted()) return c.json({ error: PREEMPTED }, 409);
-    const res = await forward(c, call.path, call.body, lease.signal);
+    const res = await forward(c, call.path, withSlot(call.body, lease.slot), lease.signal);
     const text = await res.text();
     // However the abort surfaced (a rejected fetch, or an error response), preempted is the answer.
     if (lease.isPreempted()) return c.json({ error: PREEMPTED }, 409);
@@ -110,6 +129,7 @@ function proxyStream(c: Context, call: Call, scheduler: ModelScheduler, forward:
       lease = await scheduler.lease(call.priority, {
         userId: call.userId,
         signal: clientGone,
+        backgroundSlotFirst: call.backgroundSlotFirst,
         onQueued: (position) => void line({ hearth: { queued: position } }),
       });
     } catch {
@@ -117,7 +137,9 @@ function proxyStream(c: Context, call: Call, scheduler: ModelScheduler, forward:
     }
     try {
       if (lease.isPreempted()) return void (await line({ error: PREEMPTED }));
-      const res = await forward(c, call.path, call.body, lease.signal);
+      // For the caller's debug view; a caller that doesn't know it ignores the line.
+      if (lease.slot !== undefined) void line({ hearth: { slot: lease.info } });
+      const res = await forward(c, call.path, withSlot(call.body, lease.slot), lease.signal);
       await writes;
       if (!res.ok || !res.body) return void (await line({ error: `Ollama returned ${res.status}: ${await res.text()}` }));
       for await (const chunk of res.body) await s.write(chunk);
@@ -133,11 +155,13 @@ function proxyStream(c: Context, call: Call, scheduler: ModelScheduler, forward:
 }
 
 // Bytes as Ollama sends them (speech audio, which streams as it's made), the slot held until the last
-// one is through or the caller goes away.
+// one is through or the caller goes away. Speech runs on its own model: with pinned slots it takes the
+// background slot when it can, leaving the reply slot and its chat cache to chat, and the body (no
+// Ollama options) goes on unchanged.
 async function proxyBytes(c: Context, call: Call, scheduler: ModelScheduler, forward: Forward) {
   let lease;
   try {
-    lease = await scheduler.lease(call.priority, { userId: call.userId, signal: c.req.raw.signal });
+    lease = await scheduler.lease(call.priority, { userId: call.userId, signal: c.req.raw.signal, backgroundSlotFirst: true });
   } catch {
     return c.json({ error: 'The caller went away.' }, 503); // left while queued; nobody reads this
   }

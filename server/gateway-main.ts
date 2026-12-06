@@ -1,7 +1,7 @@
 // Runs the model gateway (server/gateway.ts): `pnpm gateway`. Optional for one hearth process,
 // which schedules in-process; needed once several processes share Ollama.
 import { serve } from '@hono/node-server';
-import { createModelScheduler } from './busy.ts';
+import { createModelScheduler, describeSlots } from './busy.ts';
 import { config } from './config.ts';
 import { setLogFormat } from './logging.ts';
 import { createGateway } from './gateway.ts';
@@ -17,13 +17,18 @@ if (!config.gatewayToken) {
 }
 
 startMetrics('gateway');
-const scheduler = createModelScheduler({ slots: config.ollamaSlots, ...schedulerHooks });
+const scheduler = createModelScheduler({
+  slots: config.ollamaSlots,
+  pin: config.ollamaPinSlots,
+  slotIdleMs: config.ollamaSlotIdleMs,
+  ...schedulerHooks,
+});
 watchScheduler(scheduler);
 watchOllama(probeModels(config.ollamaUrl, false));
 const app = createGateway({ upstream: config.ollamaUrl, token: config.gatewayToken, scheduler });
 
 const server = serve({ fetch: app.fetch, hostname: config.gatewayHost, port: config.gatewayPort }, (info) => {
-  const slots = `${config.ollamaSlots} slot${config.ollamaSlots === 1 ? '' : 's'}`;
+  const slots = describeSlots(config.ollamaSlots, config.ollamaPinSlots, config.ollamaSlotIdleMs);
   console.log(`hearth gateway listening on http://${info.address}:${info.port} (Ollama ${config.ollamaUrl}, ${slots})`);
 });
 // Replies streaming through the gateway get to finish before it stops.

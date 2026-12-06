@@ -72,7 +72,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     // A server from before there was a speed per language sends none: normal speed.
     if (me.settings?.speechRates) setSpeechRates(me.settings.speechRates);
   }, [me.settings?.speechRates]);
-  const saveSettings = async (patch: { showTimes: boolean }) => {
+  const saveSettings = async (patch: { showTimes?: boolean; showSlots?: boolean }) => {
     const before = settings;
     setSettings((s) => ({ ...s, ...patch }));
     try {
@@ -773,6 +773,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             name={me.name}
             assistant={assistantName}
             showTimes={settings.showTimes}
+            showSlots={!!me.isAdmin && !!settings.showSlots}
             drawTiers={me.drawTiers ?? []}
             drawEdit={me.drawEdit}
             onCreated={(id) => {

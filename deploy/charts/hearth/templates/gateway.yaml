@@ -35,6 +35,10 @@ spec:
             - {name: HEARTH_GATEWAY_PORT, value: {{ .Values.gateway.port | quote }}}
             - {name: OLLAMA_URL, value: {{ .Values.ollama.url | quote }}}
             - {name: HEARTH_OLLAMA_SLOTS, value: {{ .Values.ollama.slots | quote }}}
+            {{- with .Values.ollama.pinSlots }}
+            - {name: HEARTH_OLLAMA_PIN_SLOTS, value: {{ . | quote }}}
+            - {name: HEARTH_OLLAMA_SLOT_IDLE_MINUTES, value: {{ $.Values.ollama.slotIdleMinutes | quote }}}
+            {{- end }}
             - {name: HEARTH_LOG_FORMAT, value: json}
             {{- include "hearth.tzEnv" . | nindent 12 }}
             - name: HEARTH_GATEWAY_TOKEN
