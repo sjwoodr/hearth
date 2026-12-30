@@ -922,7 +922,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   `kyutai/pocket-tts-without-voice-cloning`), so the image's prefetch loads each voice through each model:
   loading them through the English model only left the French server failing at start offline. Image
   (`deploy/pocket-tts/`, CI builds it beside hearth's, same tag): python:3.12-slim, PyTorch's CPU wheels
-  (2.15.0) then pocket-tts 4.0.1, weights and 22 voices baked in, `HF_HUB_OFFLINE=1`, 2.84 GB unpacked.
+  (2.15.0) then pocket-tts 4.0.1 with tokenizers pinned to 0.23.3 (1.0 dropped `get_vocab_size`, which broke the build on 2026-12-29), weights and 22 voices baked in, `HF_HUB_OFFLINE=1`, 2.84 GB unpacked.
   Measured in Docker with no network, 4 CPUs, `OMP_NUM_THREADS=4`, 1.5 GiB: ready in ~5 s, 6.7-7× real time
   (English Eve, French Estelle and Jane), ~0.8 GiB each; through a scratch hearth, first byte 114-146 ms.
   int8 works without torchao (pocket-tts falls back). Chart: `pocketTts.enabled` (off by default), a

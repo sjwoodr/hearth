@@ -10,9 +10,11 @@ ARG POCKET_TTS_VERSION=4.0.1
 ARG TORCH_VERSION=2.15.0
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 HF_HOME=/opt/hf PYTHONUNBUFFERED=1
 
-# PyTorch's CPU wheels first: from the default index it pulls ~3 GB of CUDA libraries.
+# PyTorch's CPU wheels first: from the default index it pulls ~3 GB of CUDA libraries. tokenizers stays below 1.0:
+# pocket-tts 4.0.1 asks for >=0.21 and calls Tokenizer.get_vocab_size(), which 1.0 dropped (the build broke on
+# 2026-12-29 when 1.0.1 came out).
 RUN pip install --index-url https://download.pytorch.org/whl/cpu "torch==${TORCH_VERSION}" \
- && pip install "pocket-tts==${POCKET_TTS_VERSION}"
+ && pip install "pocket-tts==${POCKET_TTS_VERSION}" "tokenizers==0.23.3"
 
 COPY deploy/pocket-tts/prefetch.py /opt/prefetch.py
 RUN python /opt/prefetch.py && chmod -R a+rX /opt/hf
