@@ -16,7 +16,7 @@ placeholders.
 **1. The main server (Windows, NVIDIA).** In an admin PowerShell, in a copy of [`win/`](win/README.md):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12 -Release master-1154-3d0df00 -Models kroma,klein,flux3
+powershell -ExecutionPolicy Bypass -File .\setup-sd-cpp.ps1 -Backend cuda12 -Release master-1352-400a530 -Models kroma,klein,flux3
 powercfg /change standby-timeout-ac 0      # don't sleep while plugged in (the lid stays open)
 powercfg /change hibernate-timeout-ac 0
 C:\sd\start-sd-cpp.ps1                     # when you want pictures; .\stop-sd-cpp.ps1, .\status-sd-cpp.ps1
@@ -30,7 +30,7 @@ hearth sees it as off).
 
 ```bash
 sudo apt install git cmake build-essential libvulkan-dev glslc spirv-headers   # to build sd.cpp (see linux/)
-sd.cpp/linux/setup-sd-cpp.sh --release master-1154-3d0df00 --models kroma,klein   # Enter: ~/src/other/sd.cpp
+sd.cpp/linux/setup-sd-cpp.sh --release master-1352-400a530 --models kroma,klein   # Enter: ~/src/other/sd.cpp
 cp <the main server's api-key.txt> ~/src/other/sd.cpp/api-key.txt && chmod 600 ~/src/other/sd.cpp/api-key.txt
 echo 'SD_IDLE_UNLOAD=300' > ~/src/other/sd.cpp/sd-cpp.env    # unload after 5 idle minutes, not 30
 loginctl enable-linger "$USER"                                # user services outlive logins and start at boot
@@ -82,7 +82,7 @@ a picture on FLUX.3 says drawing is off.
 With NetworkPolicies, let the api pod reach both on TCP 1234 (an `ipBlock` for each address; the backup on the
 node itself works the same way, as the model gateway on the host network does).
 
-Two sd-server rules to know (this release; the Notes in [`win/`](win/README.md) and [`linux/`](linux/README.md)): it
+Two sd-server rules to know (found on `master-1154`, not rechecked since; the Notes in [`win/`](win/README.md) and [`linux/`](linux/README.md)): it
 answers only requests addressed to an IP address or `localhost`, so give hearth addresses, not names; and a picture
 request naming a file it doesn't have leaves it answering nothing until it's restarted. hearth checks the files are
 there before asking, so keep each catalog file in its right slot (`diffusion_model`, `llm`, `vae`).
@@ -96,8 +96,21 @@ backup is drawing it, and the caption says where it was drawn.
 
 | | sd.cpp release | Released | Build | Where |
 |---|---|---|---|---|
-| Windows | `master-1154-3d0df00` | 2026-11-28 | the release's CUDA 12 build | an RTX 4060 laptop (8 GB): `sd-cli`, and `sd-server` for hearth's drawing |
-| Linux | `master-1039-290148d` | 2026-11-01 | the release's Vulkan build | the mini PC's Radeon 780M: `sd-cli` |
+| Windows | `master-1352-400a530` | 2026-12-27 | the release's CUDA 12 build | an RTX 4060 laptop (8 GB): `sd-server`, hearth's main image server (since 2026-12-30) |
+| Linux | `master-1352-400a530` | 2026-12-27 | built from source, Vulkan | the mini PC's Radeon 780M: `sd-server`, hearth's backup (since 2026-12-30) |
+| Windows | `master-1154-3d0df00` | 2026-11-28 | the release's CUDA 12 build | the same laptop: `sd-cli`, and `sd-server` until 2026-12-30 |
+| Linux | `master-1154-3d0df00` | 2026-11-28 | built from source, Vulkan | the mini PC: the backup until 2026-12-30 |
+| Linux | `master-1039-290148d` | 2026-11-01 | the release's Vulkan build | the mini PC: `sd-cli` |
+
+**Use `master-1352` or later with LoRAs on Kroma** (2026-12-30). On `master-1154` a LoRA on a model that doesn't fit
+the card (Kroma's 10 GB on the laptop's 8 GB) is applied at run time, and that tipped the server into reloading Kroma
+from disk in small pieces on every step: a picture with a character LoRA took 200-290 s on the laptop, the same
+picture without it 29 s, on a freshly started server. `--lora-apply-mode immediately` there crashed the server on the
+first step. On `master-1352` (whose changes include LoRA merging with weights off the GPU, Krea 2's LoRA deltas and a
+fused CUDA path for runtime LoRAs), with no new settings: the same LoRA picture 33.6 s warm (71 s with the first load,
+50.8 s after a switch from klein, byte-identical to the warm one), without it 36.8 s; klein 27.6 s, a klein change
+17.1 s. On the mini PC, from cold: Kroma with the LoRA 177 s (Kroma alone was 189 s on `master-1154`), klein 46.7 s.
+A seed drew the same composition on both machines, as before.
 
 The same prompt and seed with the same Kroma files (`kroma-v0.3.1-turbo-opd-Q6_K`, Qwen3-VL-4B Q8_0, the Wan 2.1
 VAE) drew nearly identical pictures on the two, 115 commits and CUDA against Vulkan apart. A seed fixes the starting
@@ -111,14 +124,17 @@ shirt number, the shorts, a goalpost; PSNR 16-18 dB between any two), and the 78
 the 4060 than to CUDA's. Each GPU and backend sums and rounds in its own order, and the steps build on each other.
 
 The Linux setup was also tested building `master-1154-3d0df00` from source, for Vulkan and the CPU, on Ubuntu 24.04
-(the mini PC), and that build is the backup server now.
+(the mini PC). `master-1352-400a530` was built with the setup's build commands for Vulkan (468 s), with a newer
+shaderc `glslc` (2026.6) on the `PATH` ahead of Ubuntu 24.04's 2023.8, as a precaution; the older one wasn't tried.
 
 ## Going back to one of these
 
 The setups take the latest release unless told otherwise, so if pictures start to differ:
 
 ```
-.\setup-sd-cpp.ps1 -Release master-1154-3d0df00        # Windows
+.\setup-sd-cpp.ps1 -Release master-1352-400a530        # Windows
+./setup-sd-cpp.sh --release master-1352-400a530          # Linux (built from source on Ubuntu 24.04)
+.\setup-sd-cpp.ps1 -Release master-1154-3d0df00        # Windows (LoRAs on Kroma slow, above)
 ./setup-sd-cpp.sh --release master-1154-3d0df00          # Linux (built from source on Ubuntu 24.04)
 ./setup-sd-cpp.sh --release master-1039-290148d          # Linux (its Ubuntu 24.04 build runs as is)
 ```
