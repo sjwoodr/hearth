@@ -42,6 +42,14 @@ const readLocked = (): number | 'new' | null => {
   const match = /^#\/locked\/(\d+|new)$/.exec(location.hash);
   return match ? (match[1] === 'new' ? 'new' : Number(match[1])) : null;
 };
+/**
+ * Reloads hearth. From a private or locked chat it comes back to a new normal chat instead of reopening that one (which
+ * would ask for the PIN again, or start an empty private chat): the chat leaves the address first (owner's call, 2026-12-30).
+ */
+function reloadApp() {
+  if (onPrivatePage() || readLocked() !== null) history.replaceState(null, '', location.pathname + location.search);
+  location.reload();
+}
 /** Typed in Search chats, this lists locked chats instead (they're never in the chat list or searched). */
 const isLockedWord = (query: string) => query.trim().toLowerCase() === 'locked';
 
@@ -462,6 +470,10 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const active = conversations.find((c) => c.id === activeId);
   const spanText = span ? chatSpan(span.first, span.last) : '';
 
+  // In a private or locked chat, reloading is the way out to a new chat (reloadApp), and the ↻ always shows.
+  const leavesChat = !showMemories && (privateChat !== null || lockedChat !== null);
+  const reloadLabel = leavesChat ? 'Reload and start a new chat' : 'Reload hearth';
+
   return (
     <div className={`chat-app${sidebarOpen ? ' sidebar-open' : ''}`}>
       <aside className="sidebar" aria-label="Chats">
@@ -469,7 +481,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           <h1 className="brand">
             {/* Tapping the name reloads (the open chat is in the URL hash, so it stays open): the only
                 way to reload in the Home Screen app, which has no browser toolbar. */}
-            <button type="button" title="Reload hearth" onClick={() => location.reload()}>
+            <button type="button" title="Reload hearth" onClick={reloadApp}>
               {/* Decorative next to the name: the favicon's small-size version of the app icon. */}
               <img src="/favicon.svg" alt="" width="28" height="28" />
               hearth
@@ -657,9 +669,9 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             {!showMemories && spanText && <span className="chat-span">({spanText})</span>}
           </span>
           {!showMemories && privateChat === null && context && <ContextMeter context={context} />}
-          {/* Shown only when hearth runs as a Home Screen app (no browser toolbar, so no reload); the
-              name at the top of the chat list reloads too. */}
-          <button type="button" className="icon reload" aria-label="Reload hearth" title="Reload" onClick={() => location.reload()}>
+          {/* Shown when hearth runs as a Home Screen app (no browser toolbar, so no reload; the name at the top of the
+              chat list reloads too), and always in a private or locked chat, as the quick way out to a new chat. */}
+          <button type="button" className="icon reload" aria-label={reloadLabel} title={leavesChat ? reloadLabel : 'Reload'} onClick={reloadApp}>
             ↻
           </button>
           {/* At the far right, where it never moves: the meter comes and goes with the page. */}
@@ -675,7 +687,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
         {updated && (
           <p className="notice banner" role="status">
             A new version of hearth is out.
-            <button type="button" className="link" onClick={() => mayLeave() && location.reload()}>
+            <button type="button" className="link" onClick={() => mayLeave() && reloadApp()}>
               Reload
             </button>
           </p>

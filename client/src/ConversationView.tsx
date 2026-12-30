@@ -17,7 +17,7 @@ import { imageFiles, MAX_ATTACHMENTS, shrinkImage } from './images.ts';
 import { MessageMarkdown } from './Markdown.tsx';
 import { WordLookup } from './WordLookup.tsx';
 import { SpeakButton } from './SpeakButton.tsx';
-import { DrawingCard, pictureOf, picturesVersion, watchPictures, type PictureKey } from './DrawingCard.tsx';
+import { DrawingCards, pictureOf, picturesVersion, watchPictures, type PictureKey } from './DrawingCard.tsx';
 import { DeleteMessageDialog } from './DeleteMessageDialog.tsx';
 import type { Drawing, DrawTier } from '../../shared/drawing.ts';
 import { speechText } from '../../shared/speech.ts';
@@ -1218,7 +1218,7 @@ const MessageBubble = memo(function MessageBubble({
       {body}
       {role === 'assistant' && message.sources?.length ? <Sources sources={message.sources} /> : null}
       {role === 'assistant' && !streaming && message.drawing ? (
-        <DrawingCard
+        <DrawingCards
           messageId={recordsDrawing && id !== undefined && id > 0 ? id : undefined}
           pictureKey={pictureKey ?? id}
           drawing={message.drawing}

@@ -21,6 +21,18 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.20.0] - 2026-12-30
+
+- **Draw another keeps the picture you have.** Under a picture, Redraw draws it again in its place (what Draw another
+  used to do), and Draw another now opens a new card below it, filled in from that picture, so you can change the
+  description, shape or quality before drawing. Both pictures stay, and each one is remembered on the reply after a
+  reload, up to six more per card.
+- **The assistant recognises itself in pictures.** When a picture is drawn with a LoRA that draws the assistant (admins
+  mark it in the catalog), it's told the person in the picture is itself, so its comment is about how it came out
+  rather than about your looks.
+- **Reloading from a private or locked chat starts a new chat.** The reload button (and tapping hearth's name) used to
+  reopen the private or locked chat, asking for your PIN again; now it comes back to a new normal chat.
+
 ## [0.19.0] - 2026-12-29
 
 - **Pictures can use a LoRA.** Admins can list LoRAs for a drawing model in the catalog (the chart's

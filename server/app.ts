@@ -159,6 +159,7 @@ export function createApp(opts: AppOptions) {
     describeImages: opts.describeImages,
     chat: opts.chat,
     systemPrompt: (user) => opts.systemPrompt(assistantNameFor(db, user.id, opts.assistantName ?? 'hearth')),
+    assistantName: (user) => assistantNameFor(db, user.id, opts.assistantName ?? 'hearth'),
   });
   registerDrawingRoutes(authed, db, opts.drawing, eyes);
 

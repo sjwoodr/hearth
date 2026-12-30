@@ -1706,3 +1706,165 @@ describe('LoRAs', () => {
     expect(readDrawing({ ...base, state: 'offered', loras: ['mossy'] })).not.toHaveProperty('loras');
   });
 });
+
+// ── more pictures from one card: Draw another ──
+
+describe('more pictures from one card (Draw another)', () => {
+  const draw = async (ctx: Awaited<ReturnType<typeof setup>>, body: object, cookie = ctx.alice): Promise<Response> =>
+    call(ctx.app, cookie, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', ...body });
+  const done = async (res: Response) => (await events(res)).find((e) => e.type === 'done')!;
+
+  it('records each new one on the reply, in order, apart from the first, and redraws one in its place', async () => {
+    const ctx = await setup();
+    const { messageId } = await offered(ctx);
+    const alice = userId(ctx.db, 'alice');
+    expect(await done(await draw(ctx, { messageId, seed: 1 }))).not.toHaveProperty('extra');
+    expect(await done(await draw(ctx, { messageId, seed: 2, extra: 'new', prompt: 'A blue lighthouse.', shape: 'portrait' }))).toMatchObject({ seed: 2, extra: 0 });
+    expect(await done(await draw(ctx, { messageId, seed: 3, extra: 'new' }))).toMatchObject({ seed: 3, extra: 1 });
+    expect(getDrawing(ctx.db, alice, messageId)).toMatchObject({
+      prompt: DESCRIPTION,
+      seed: 1,
+      extra: [
+        { prompt: 'A blue lighthouse.', shape: 'portrait', state: 'drawn', seed: 2, tier: 'fast' },
+        { prompt: DESCRIPTION, shape: 'square', state: 'drawn', seed: 3, tier: 'fast' },
+      ],
+    });
+    // Redraw the first more picture: only it changes.
+    expect(await done(await draw(ctx, { messageId, seed: 9, extra: 0, prompt: 'A blue lighthouse.' }))).toMatchObject({ seed: 9, extra: 0 });
+    expect(getDrawing(ctx.db, alice, messageId)!.extra!.map((e) => e.seed)).toEqual([9, 3]);
+    // Redraw the card's first picture: the more pictures stay.
+    await done(await draw(ctx, { messageId, seed: 5 }));
+    expect(getDrawing(ctx.db, alice, messageId)).toMatchObject({ seed: 5, extra: [{ seed: 9 }, { seed: 3 }] });
+    // Every picture went to the image server.
+    expect(ctx.server.submits().map((r) => r.body!.seed)).toEqual([1, 2, 3, 9, 5]);
+  });
+
+  it("refuses a seventh, one that isn't there, a change, a slot that isn't one, and another user's reply", async () => {
+    const ctx = await setup(TIERED); // klein changes pictures, for the change refused below
+    withAll(ctx.server);
+    const { messageId } = await offered(ctx);
+    await draw(ctx, { messageId }).then(events);
+    const refused = async (body: object, status: number, error?: string) => {
+      const res = await draw(ctx, { messageId, ...body });
+      expect(res.status, JSON.stringify(body)).toBe(status);
+      if (error) expect(((await res.json()) as { error: string }).error).toBe(error);
+    };
+    await refused({ extra: 0 }, 404); // none drawn yet
+    for (let i = 0; i < 6; i++) await draw(ctx, { messageId, extra: 'new' }).then(events);
+    await refused({ extra: 'new' }, 400, 'A card keeps up to 6 more pictures. Redraw one of them instead.');
+    await refused({ extra: 6 }, 400, 'Say which picture: a new one, or one already drawn.');
+    await refused({ extra: -1 }, 400);
+    await refused({ extra: 'another' }, 400);
+    await refused({ extra: 1.5 }, 400);
+    await refused({ extra: 'new', source: PNG, change: CHANGE }, 400, 'Another picture is drawn new, not changed.');
+    setRole(ctx.db, 'bob', 'admin');
+    expect((await draw(ctx, { messageId, extra: 0 }, ctx.bob)).status).toBe(404);
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!.extra).toHaveLength(6);
+    expect(ctx.server.submits()).toHaveLength(7);
+  });
+
+  it("never carries an offer to change a picture onto the more pictures drawn from its card", async () => {
+    const ctx = await setup();
+    const id = await newChat(ctx.app, ctx.alice);
+    ctx.model.draws = [{ prompt: DESCRIPTION, edit: 'picture', change: CHANGE }];
+    ctx.model.reply = ['Here it is, darker.'];
+    await say(ctx.app, ctx.alice, id, 'Make the sky stormy.');
+    const messageId = (await messagesOf(ctx.app, ctx.alice, id)).at(-1)!.id;
+    await draw(ctx, { messageId }).then(events);
+    await draw(ctx, { messageId, extra: 'new' }).then(events);
+    const recorded = getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!;
+    expect(recorded).toMatchObject({ edit: 'picture', change: CHANGE });
+    expect(recorded.extra![0]).not.toHaveProperty('edit');
+    expect(recorded.extra![0]).not.toHaveProperty('change');
+  });
+
+  it('in a private chat records nothing, gives a new one no index, and keeps one it was given', async () => {
+    const ctx = await setup();
+    const before = JSON.stringify(ctx.db.prepare('SELECT * FROM messages').all());
+    expect(await done(await draw(ctx, { extra: 'new' }))).not.toHaveProperty('extra');
+    expect(await done(await draw(ctx, { extra: 2 }))).toMatchObject({ extra: 2 });
+    expect(JSON.stringify(ctx.db.prepare('SELECT * FROM messages').all())).toBe(before);
+  });
+
+  it('keeps what the model saw on the picture it saw, by its seed', async () => {
+    const ctx = await setup();
+    const { messageId } = await offered(ctx);
+    const alice = userId(ctx.db, 'alice');
+    ctx.model.description = 'The first lighthouse.';
+    await draw(ctx, { messageId, seed: 1 }).then(events);
+    ctx.model.description = 'A second, bluer lighthouse.';
+    await draw(ctx, { messageId, seed: 2, extra: 'new' }).then(events);
+    expect(getDrawing(ctx.db, alice, messageId)).toMatchObject({ seen: 'The first lighthouse.', extra: [{ seed: 2, seen: 'A second, bluer lighthouse.' }] });
+    // A look at a picture that's since been redrawn (another seed) changes nothing.
+    saveLook(ctx.db, alice, messageId, 99, { seen: 'stale' }, 0);
+    saveLook(ctx.db, alice, messageId, 2, { seen: 'stale' }, 1);
+    expect(getDrawing(ctx.db, alice, messageId)!.extra![0]!.seen).toBe('A second, bluer lighthouse.');
+    expect(getDrawing(ctx.db, alice, messageId)!.extra).toHaveLength(1);
+  });
+
+  it('tells the model about each, numbered from 2, and reads a card without them as it always did', () => {
+    const first = { prompt: 'A lighthouse.', shape: 'square', state: 'drawn', seed: 1, seen: 'A lighthouse at dusk.' } as const;
+    const long = 'A green lighthouse '.repeat(40).trim();
+    const read = (extra: object[]) => withDrawing({ role: 'assistant', content: '' }, { ...first, extra } as never)[1]!.content;
+    expect(read([])).toBe(withDrawing({ role: 'assistant', content: '' }, first)[1]!.content);
+    expect(read([])).toBe('The card was shown under your reply, and they drew the picture and saw it.\nYou looked at the picture. It shows: A lighthouse at dusk.');
+    expect(read([{ ...first, seed: 2, seen: 'Another at night.', comment: 'Moody!' }, { prompt: 'A red lighthouse.', shape: 'square', state: 'drawn', seed: 3, loras: ['ink'] }])).toBe(
+      'The card was shown under your reply, and they drew the picture and saw it.\nYou looked at the picture. It shows: A lighthouse at dusk.' +
+        '\n\nPicture 2: they drew another one from your card, from the same description.\nYou looked at the picture. It shows: Another at night.\nYou told them: Moody!' +
+        '\n\nPicture 3: they drew another one from your card, with the description changed to: «A red lighthouse.».\nIt was drawn with the LoRA ink.',
+    );
+    expect(read([{ prompt: long, shape: 'square', state: 'drawn', seed: 4 }])).toContain(`«${long.slice(0, 400).trimEnd()}…»`);
+  });
+
+  it("reads them back from a private chat's page: drawn ones only, never nested or a change, at most 6", () => {
+    const one = (n: number, more: object = {}) => ({ prompt: `Picture ${n}.`, shape: 'square', state: 'drawn', seed: n, ...more });
+    const read = readDrawing({ ...one(1), extra: [one(2), one(3, { state: 'offered' }), one(4, { edit: 'photo', change: 'y' }), one(5, { extra: [one(6)] }), 'junk'] })!;
+    expect(read.extra!.map((e) => e.prompt)).toEqual(['Picture 2.', 'Picture 5.']);
+    expect(read.extra![1]).not.toHaveProperty('extra');
+    expect(readDrawing({ ...one(1), extra: Array.from({ length: 9 }, (_, i) => one(i + 2)) })!.extra).toHaveLength(6);
+    expect(readDrawing({ ...one(1), state: 'offered', extra: [one(2)] })).not.toHaveProperty('extra');
+    expect(readDrawing({ ...one(1), extra: 'nope' })).not.toHaveProperty('extra');
+  });
+});
+
+// ── a picture of the assistant: a LoRA that draws it ──
+
+describe('a picture of the assistant (a LoRA marked assistant)', () => {
+  /** LORA_CATALOG with mossy marked as drawing the assistant. */
+  const SELF_CATALOG = LORA_CATALOG.replace('"trigger":"  mossy creature "', '"trigger":"  mossy creature ","assistant":true');
+
+  it('is read from the catalog, refused when malformed, and never sent to the page', () => {
+    expect(SELF_CATALOG).not.toBe(LORA_CATALOG);
+    const kroma = drawingCatalog({ ...CONFIG, catalog: SELF_CATALOG })[1]!;
+    expect(kroma.loras!.map((l) => [l.name, l.assistant])).toEqual([['mossy', true], ['ink', undefined]]);
+    const bad = JSON.stringify([{ id: 'k', recipe: 'krea2-turbo', models: KROMA, loras: [{ name: 'a', path: 'a.safetensors', assistant: 'yes' }] }]);
+    expect(() => drawingCatalog({ ...CONFIG, catalog: bad })).toThrow(/assistant must be true or false/);
+    const service = serviceOn(withLoras(fakeImageServer()), { ...LORA_TIERED, catalog: SELF_CATALOG });
+    expect(JSON.stringify(service.tiersFor(user('admin')))).not.toContain('assistant');
+    expect(service.selfPortrait('hires', ['mossy'])).toEqual({ trigger: 'mossy creature' });
+    expect(service.selfPortrait('hires', ['ink'])).toBeUndefined();
+    expect(service.selfPortrait('fast', ['mossy'])).toBeUndefined();
+  });
+
+  it('tells the model the person drawn is itself, looking and commenting, only when that LoRA drew it', async () => {
+    const ctx = await setup({ ...LORA_TIERED, catalog: SELF_CATALOG });
+    withLoras(ctx.server);
+    const { messageId } = await offered(ctx);
+    const look = async (body: object) => {
+      ctx.model.reply = ['Nice.'];
+      await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', tier: 'hires', messageId, comment: true, ...body }));
+      return { seen: ctx.model.describeCalls.at(-1)![0]!.content, comment: ctx.model.calls.at(-1)![1]!.content };
+    };
+    const self = await look({ loras: ['mossy', 'ink'] });
+    expect(self.seen).toContain('The person described as «mossy creature» is you: this is a picture of you, so describe them as yourself ("me", "I").');
+    expect(self.comment).toContain("[This is the picture you just drew for alice. It's a picture of you, hearth, as alice imagines you: the person described as «mossy creature» is you, not alice.");
+    for (const loras of [[], ['ink']]) {
+      const other = await look({ loras });
+      expect(other.seen, JSON.stringify(loras)).not.toContain('is you');
+      expect(other.comment, JSON.stringify(loras)).not.toContain('picture of you');
+    }
+    // A more picture drawn with it is a picture of the assistant too.
+    const extra = await look({ loras: ['mossy'], extra: 'new' });
+    expect(extra.comment).toContain('is you, not alice.');
+  });
+});

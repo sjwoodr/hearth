@@ -30,7 +30,8 @@ lists the models (`id`, `label`, `recipe`, `models`: slot → file id from the s
 `review: true` for a model whose licence asks for a review of what's drawn, `steps`, `cfgScale`, and `loras`:
 `[{name, label, path, strength, trigger}]`, LoRA files in the server's `models/loras` that the card offers as boxes to
 tick for that model, e.g. `{name: watercolor, label: Watercolor, path: watercolor_v2.safetensors, strength: 0.8,
-trigger: wtrclr painting}`). The LoRA files stay on the image server; the chart only names them. A picture's
+trigger: wtrclr painting}`; `assistant: true` on one that draws the assistant itself, so the model knows a picture
+with it shows itself). The LoRA files stay on the image server; the chart only names them. A picture's
 card offers two tiers, `drawing.fast` and `drawing.hires`, each `{model: <catalog id>, users: everyone|admins}`
 (defaults: the first model for `drawing.users`, the second for admins); an admin changes them in Settings, and
 a model that needs review is admins only in any tier. Without a catalog, `recipe` and `models` (empty: hearth's

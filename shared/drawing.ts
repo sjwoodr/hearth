@@ -94,7 +94,18 @@ export type Drawing = {
   seen?: string;
   /** What it told them about the picture, when the card asked it to comment. */
   comment?: string;
+  /**
+   * More pictures drawn from this card (its Draw another), in order, each recorded as a drawing of its own: always
+   * `drawn`, with its own description, shape, tier, LoRAs and seed, and what the model saw and said. Never nested.
+   */
+  extra?: Drawing[];
 };
+
+/** How many more pictures one reply's card may keep (Draw another), past the first. */
+export const MAX_EXTRA_PICTURES = 6;
+/** Which picture of a card a drawing is for: the first (none), another one already recorded (its index), or a new one. */
+export type DrawingSlot = number | 'new';
+export const isExtraIndex = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) < MAX_EXTRA_PICTURES;
 
 /** How long what the model saw in a picture, and what it said about it, may be. */
 export const MAX_SEEN_CHARS = 1200;

@@ -425,7 +425,7 @@ sd.cpp versions tested, to go back to if pictures start to differ. Set:
 | Setting | |
 |---|---|
 | `HEARTH_DRAWING_URL` | `sd-server`'s address, e.g. `http://192.168.1.20:1234`. Empty: off. |
-| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. `edits`: whether it can change a picture it's given (default: by recipe, true for `flux2-klein-4b` and `flux3-klein`). `loras`: LoRAs the card offers for that model, each `{"name": "watercolor", "label": "Watercolor", "path": "watercolor_v2.safetensors", "strength": 0.8, "trigger": "wtrclr painting"}` (`path` as the image server's `/sdapi/v1/loras` lists it, `strength` 0 to 2, default 1; `label` defaults to the name; `trigger` optional; see "LoRAs" below). Empty: the single model below, hearth's Kroma and FLUX.3. |
+| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. `edits`: whether it can change a picture it's given (default: by recipe, true for `flux2-klein-4b` and `flux3-klein`). `loras`: LoRAs the card offers for that model, each `{"name": "watercolor", "label": "Watercolor", "path": "watercolor_v2.safetensors", "strength": 0.8, "trigger": "wtrclr painting"}` (`path` as the image server's `/sdapi/v1/loras` lists it, `strength` 0 to 2, default 1; `label` defaults to the name; `trigger` optional; `"assistant": true` for one that draws the assistant itself; see "LoRAs" below). Empty: the single model below, hearth's Kroma and FLUX.3. |
 | `HEARTH_DRAWING_FAST`, `HEARTH_DRAWING_HIRES`, `HEARTH_DRAWING_EDIT` | Each one's starting model, by catalog id: the tiers', and Changes' (the model behind Change it, which must be able to change pictures). Default: the catalog's first for Fast, its second for Hi-Res, Fast's for Changes if it can change pictures (`off`: no Hi-Res, or no Change it). |
 | `HEARTH_DRAWING_FAST_USERS`, `HEARTH_DRAWING_HIRES_USERS`, `HEARTH_DRAWING_EDIT_USERS` | Who may use each to start with: `admins` or `everyone`. Default: `HEARTH_DRAWING_USERS` for Fast, admins for Hi-Res, Fast's for Changes. |
 | `HEARTH_DRAWING_USERS` | Fast's default users when `HEARTH_DRAWING_FAST_USERS` is empty: `admins` (default) or `everyone`. Someone who may use neither tier sees the card without its buttons. |
@@ -465,7 +465,17 @@ for new pictures only, not Change it. The files live on the image server (its `m
 chart: hearth only names one, and only after that server lists it in `/sdapi/v1/loras`, as a picture naming a file it
 lacks can wedge sd-server. A LoRA the main server lacks sends that picture to the backup if the backup has it; when
 neither has it, the card says so and nothing is sent (and the log says once which server lacks which file). Who may
-tick one follows the tier: a LoRA on a model marked `review` is for admins only, like the model.
+tick one follows the tier: a LoRA on a model marked `review` is for admins only, like the model. A LoRA marked
+`assistant: true` draws the assistant itself (one made from how you picture it): when a picture used it, the model is
+told the person in it (the one its trigger words describe) is itself, both when it looks at the picture and when it
+comments, so it talks about how it came out as itself rather than complimenting you on your looks.
+
+**Redraw and Draw another.** Under a picture, Redraw draws it again with the next seed, in its place. Draw another opens
+a new card below it, filled in from that picture (description, shape, tier, LoRAs, a fresh seed) with the description
+open to change, and Cancel to drop it; its picture is kept beside the first, with its own Redraw and Draw another. A
+reply keeps up to six more pictures this way. Each is recorded on the reply like the first (description, seed, what the
+model saw), so after a reload each card says it was drawn and offers Draw it again, and the model reads them as
+pictures 2, 3 and so on. They're always drawn new from a description; Change it stays on the first card.
 
 The chart's `drawing` values set these (the key from a Secret, `drawing.apiKeySecret`; the backup's under
 `drawing.fallback`). hearth checks the
@@ -973,7 +983,9 @@ the prompt gets the same send times and break note as a saved chat (all or none:
 order or ahead of the server's clock and the chat goes without them). It still reads what hearth already remembers
 about you (recall and always-remembered memories), so it knows who "my boss" is, but learns nothing
 new. The view is greyer, with a lock in the title bar and a note at the top. Leaving it (or reloading
-or closing the tab) ends it, and the page asks first once it has messages. A long private chat drops
+or closing the tab) ends it, and the page asks first once it has messages. The ↻ in the title bar, always shown in a
+private or locked chat, is the quick way out: it reloads hearth into a new normal chat, without asking, instead of
+reopening this one (a locked chat would ask for the PIN again). A long private chat drops
 its oldest messages to fit, since there's no summary. A reply stops when its connection closes,
 because nobody could come back for it. An image works on its own message (and a Regenerate) but isn't
 described, so later turns only know one was there. Web search works as usual (asked for, then

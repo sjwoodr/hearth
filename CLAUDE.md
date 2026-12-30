@@ -1174,6 +1174,29 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     the owner's character LoRA on Kroma): the box only under Hi-Res and only for the admin, ticking and unticking the
     words, the request, the PNG's own metadata showing the LoRA applied, the caption, and Draw it again after a reload
     byte-identical (82 s cold, 38.5 s warm); the card at phone width, light and dark.
+  - **Redraw and Draw another; more pictures per card** (2026-12-30, owner's design: Draw another drew again in place with
+    no chance to edit, so that became **Redraw**, and Draw another opens a new card below, filled in from the picture
+    with the next seed and the description open, its picture kept beside the first; owner chose "recorded" over
+    page-only). `drawing.extra` (up to `MAX_EXTRA_PICTURES`, 6): each a plain drawn picture (never an edit offer, never
+    nested), recorded by `recordPicture` (one read-and-write; a redraw of the first keeps them); `POST /drawing` takes
+    `extra: 'new' | <index>` and answers the index in `done` (a private chat's page numbers its own). The model reads
+    them after the first as "Picture 2: they drew another one from your card, from the same description / with the
+    description changed to: «…»" (clipped at 400 characters) plus what it saw; a card without them reads exactly as
+    before, so cached chats don't change. Looks are kept per picture by seed (`saveLook(…, slot)`). The page:
+    `DrawingCards` holds the first card and the others (`cid`s `x<i>` recorded, `d<n>` opened here, Cancel drops one
+    not yet drawn); `pictureOf` returns the latest picture under a reply, so "the last picture" for Change it includes
+    them. Mutation-checked (28 sabotages, all caught after a test that an edit offer's fields never reach its more
+    pictures). In Chromium against the GPU laptop: Redraw and Draw another, the new card filled in and on the picture's
+    tier with the next seed, Cancel, Hi-Res with a LoRA on the new card, Redraw of the second by its index, and after a
+    reload both cards drawn and Draw it again by index and seed (11 checks).
+  - **A LoRA marked `assistant: true` draws the assistant itself** (2026-12-30, owner's report: comments on pictures of
+    the assistant said "you look so nice", "your hair…", taking it for the user). `selfPortrait` → `lookAt(asked, self)`
+    ("The person described as «trigger» is you: this is a picture of you, so describe them as yourself") and
+    `commentOn(…, self)` ("It's a picture of you, <name>, as <user> imagines you: … is you, not <user>"). Probe on the
+    owner's character LoRA picture (in profile, live model, x4 each; ad hoc, scratchpad): before, 4/4 comments called her
+    "she" (a stranger); after, 4/4 descriptions in the first person and 4/4 comments as the one pictured (1/4 invented a
+    trait of the user's). In the browser check a picture of it facing the viewer got "I am standing… my blonde hair" and
+    a comment about "that glow hitting my hair".
   - **Not measured:** how reliably the real model calls it when asked, and stays quiet otherwise ("picture this").
 - **System prompt** (`prompts/system.md`) is re-read on every message. It tells the model to write
   symbols as plain characters, but Gemma still emitted LaTeX (`$\rightarrow$`) in 3 of 115 replies, so

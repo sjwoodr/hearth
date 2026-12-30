@@ -29,12 +29,14 @@ type Env = { Variables: { user: SessionUser } };
 import {
   DRAWING_ROLES,
   isEditSource,
+  isExtraIndex,
   isLoraName,
   isSeed,
   isShape,
   isTier,
   MAX_COMMENT_CHARS,
   MAX_DRAWING_PROMPT_CHARS,
+  MAX_EXTRA_PICTURES,
   MAX_PICTURE_LORAS,
   MAX_SEED,
   MAX_SEEN_CHARS,
@@ -46,6 +48,7 @@ import {
   withTrigger,
   type Drawing,
   type DrawingRole,
+  type DrawingSlot,
   type DrawingState,
   type DrawLora,
   type DrawTier,
@@ -83,7 +86,14 @@ export type DrawingModel = {
  * models/loras), sent as sd-server's `lora` with its `strength` (0 to 2). The file stays on the image server; hearth only
  * names it, and only once that server lists it (a picture naming a file it lacks can wedge sd-server).
  */
-export type DrawingLora = DrawLora & { path: string; strength: number };
+export type DrawingLora = DrawLora & {
+  path: string;
+  strength: number;
+  /** It draws the assistant itself (a LoRA made from how the user pictures it), so looking at the picture, it knows it's them. */
+  assistant?: boolean;
+};
+/** Who a picture shows, when one of its LoRAs draws the assistant: the words that drew them, if the LoRA has any. */
+export type SelfPortrait = { trigger?: string };
 /** A tier's model, or the model that changes pictures (none: off; Hi-Res and Changes only), and who may use it. */
 export type TierSetting = { model: string | null; users: DrawingUsers };
 /** What an admin sets: Fast, Hi-Res and Changes (shared/drawing.ts, DRAWING_ROLES). */
@@ -195,14 +205,29 @@ export function editNote(name: string, history: ChatMessage[]): string {
   return `[The last picture you drew for ${name} is on their screen. If ${name} wants it changed, call draw_picture with edit "picture", change (one short sentence: what to change, and to keep the rest) and prompt (the whole picture again with the change); leave edit out only for a different picture.]`;
 }
 
-/** The tool's answer for a stored drawing: what became of the card, and once drawn, what it saw and said about it. */
-function outcome(drawing: Drawing): string {
-  if (drawing.state !== 'drawn') return OUTCOME[drawing.state];
-  const what = drawing.edit ? (drawing.edited ? EDITED : DRAWN_NEW) : OUTCOME.drawn;
+/** What a drawn picture used, and what the model saw and said about it. */
+function aboutDrawn(drawing: Drawing): string {
   const loras = drawing.loras?.length ? `\nIt was drawn with the LoRA${drawing.loras.length > 1 ? 's' : ''} ${drawing.loras.join(', ')}.` : '';
   const seen = drawing.seen ? `\nYou looked at the picture. It shows: ${drawing.seen}` : '';
   const said = drawing.comment ? `\nYou told them: ${drawing.comment}` : '';
-  return what + loras + seen + said;
+  return loras + seen + said;
+}
+/** How much of an extra picture's changed description the model reads back (what it saw says the rest). */
+const EXTRA_DESCRIPTION_CHARS = 400;
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max).trimEnd()}…` : text);
+
+/**
+ * The tool's answer for a stored drawing: what became of the card, and once drawn, what it saw and said about it; then
+ * each more picture they drew from the card (Draw another), numbered from 2. A card with none reads as it always did.
+ */
+function outcome(drawing: Drawing): string {
+  if (drawing.state !== 'drawn') return OUTCOME[drawing.state];
+  const what = drawing.edit ? (drawing.edited ? EDITED : DRAWN_NEW) : OUTCOME.drawn;
+  const more = (drawing.extra ?? []).map((e, i) => {
+    const how = e.prompt === drawing.prompt ? 'from the same description' : `with the description changed to: «${clip(e.prompt, EXTRA_DESCRIPTION_CHARS)}»`;
+    return `\n\nPicture ${i + 2}: they drew another one from your card, ${how}.${aboutDrawn(e)}`;
+  });
+  return what + aboutDrawn(drawing) + more.join('');
 }
 
 /**
@@ -244,6 +269,20 @@ function loraNames(value: unknown): string[] | undefined {
 }
 /** A drawing as a browser sends it back with a private chat's history; null if it isn't a well-formed one. */
 export function readDrawing(value: unknown): Drawing | null {
+  const read = readOne(value);
+  if (!read) return null;
+  // More pictures drawn from the card: each a drawn picture of its own, never an offer to change one, never nested.
+  const list = (value as { extra?: unknown }).extra;
+  const extra = Array.isArray(list)
+    ? list
+        .slice(0, MAX_EXTRA_PICTURES)
+        .map(readOne)
+        .filter((e): e is Drawing => !!e && e.state === 'drawn' && !e.edit)
+    : [];
+  return extra.length && read.state === 'drawn' ? { ...read, extra } : read;
+}
+
+function readOne(value: unknown): Drawing | null {
   const d = value as Partial<Drawing> | null;
   if (!d || typeof d !== 'object' || typeof d.prompt !== 'string' || !isShape(d.shape) || !STATES.includes(d.state as DrawingState)) return null;
   const prompt = d.prompt.trim();
@@ -290,9 +329,18 @@ export function setDrawing(db: DB, userId: number, messageId: number, drawing: D
 // `image_note`. When the card asks for it, the model also says a sentence or two about it (`comment`), shown under the
 // picture and kept beside what it saw.
 
+/** Who the assistant is in a picture of itself: the person its LoRA's words drew, else the main person. */
+const whoIsYou = (self: SelfPortrait) => (self.trigger ? `person described as «${self.trigger}»` : 'main person in it');
+
+// A picture drawn with a LoRA of the assistant shows the assistant: told nothing, the model took the person for a
+// stranger (4 of 4 comments said "she", on the owner's character LoRA) or, in the owner's chats, for the user ("you look
+// so nice"). Told who it is, it described the picture as itself 4 of 4 ("I am sitting on…") and its comments spoke as the
+// one pictured 4 of 4 ("seeing myself sitting there…"; live model, 2026-12-30, ad hoc).
 /** What the model is asked about a finished picture. */
-const lookAt = (asked: string) =>
-  `You made this picture with an image model, from this description: «${asked}». For the record (this isn't shown to ` +
+const lookAt = (asked: string, self?: SelfPortrait) =>
+  `You made this picture with an image model, from this description: «${asked}». ` +
+  (self ? `The ${whoIsYou(self)} is you: this is a picture of you, so describe them as yourself ("me", "I"). ` : '') +
+  `For the record (this isn't shown to ` +
   "anyone; it stands in for the picture in your conversation from now on), describe in two or three sentences what " +
   'the picture actually shows, including where the main things are relative to each other, and say plainly anything ' +
   'that came out differently from the description: something missing or added, something in the wrong place, garbled ' +
@@ -300,15 +348,17 @@ const lookAt = (asked: string) =>
 // The comment goes by what the picture was seen to show, never by what was asked: told the request, the model
 // praised "that single sheet of pastry" on a picture whose top was still separate puffs (3 of 3), while the plain
 // description, asked the same, said the request wasn't followed (3 of 3).
-const commentOn = (name: string, seen: string) =>
-  `[This is the picture you just drew for ${name}.${seen ? ` You looked at it closely first, and it shows: ${seen}` : ''}] ` +
+const commentOn = (name: string, seen: string, self?: SelfPortrait, assistant?: string) =>
+  `[This is the picture you just drew for ${name}.` +
+  (self ? ` It's a picture of you${assistant ? `, ${assistant},` : ''} as ${name} imagines you: the ${whoIsYou(self)} is you, not ${name}.` : '') +
+  `${seen ? ` You looked at it closely first, and it shows: ${seen}` : ''}] ` +
   'What do you think of how it came out? Say it to them in a sentence or two, in your own words.';
 
 export type DrawingEyes = {
-  /** What a finished picture shows, as text for later turns (background priority). */
-  describe: (image: string, asked: string) => Promise<string>;
+  /** What a finished picture shows, as text for later turns (background priority); `self` when it's a picture of the assistant. */
+  describe: (image: string, asked: string, self?: SelfPortrait) => Promise<string>;
   /** A sentence or two about it in the assistant's own voice, from what it saw (`seen`), streamed (as a reply: they're watching). */
-  comment: (image: string, seen: string, user: SessionUser, signal: AbortSignal) => AsyncIterable<string>;
+  comment: (image: string, seen: string, user: SessionUser, signal: AbortSignal, self?: SelfPortrait) => AsyncIterable<string>;
 };
 
 /** The model's eyes on its pictures: `describeImages` for what they show, `chat` (with the user's assistant's prompt) for a comment. */
@@ -316,16 +366,18 @@ export function drawingEyes(deps: {
   describeImages?: (messages: ChatMessage[]) => Promise<string>;
   chat: ChatFn;
   systemPrompt: (user: SessionUser) => string;
+  /** What this user calls the assistant, to tell it the picture is of it. */
+  assistantName?: (user: SessionUser) => string;
 }): DrawingEyes | undefined {
   const { describeImages } = deps;
   if (!describeImages) return undefined;
   return {
-    describe: async (image, asked) => (await describeImages([{ role: 'user', content: lookAt(asked), images: [image] }])).slice(0, MAX_SEEN_CHARS),
-    comment: (image, seen, user, signal) =>
+    describe: async (image, asked, self) => (await describeImages([{ role: 'user', content: lookAt(asked, self), images: [image] }])).slice(0, MAX_SEEN_CHARS),
+    comment: (image, seen, user, signal, self) =>
       deps.chat(
         [
           { role: 'system', content: deps.systemPrompt(user) },
-          { role: 'user', content: commentOn(user.name, seen), images: [image] },
+          { role: 'user', content: commentOn(user.name, seen, self, deps.assistantName?.(user)), images: [image] },
         ],
         signal,
         { userId: user.id },
@@ -333,11 +385,36 @@ export function drawingEyes(deps: {
   };
 }
 
-/** What the model saw in this message's picture (and said about it), kept only if that picture is still the one recorded. */
-export function saveLook(db: DB, userId: number, messageId: number, seed: number, look: { seen?: string; comment?: string }): void {
+/**
+ * What the model saw in this message's picture (and said about it): the card's first picture, or its extra picture
+ * `slot`. Kept only if that picture is still the one recorded (same seed).
+ */
+export function saveLook(db: DB, userId: number, messageId: number, seed: number, look: { seen?: string; comment?: string }, slot?: number): void {
   const now = getDrawing(db, userId, messageId);
-  if (!now || now.state !== 'drawn' || now.seed !== seed) return;
-  setDrawing(db, userId, messageId, { ...now, ...(look.seen ? { seen: look.seen } : {}), ...(look.comment ? { comment: look.comment } : {}) });
+  const target = slot === undefined ? now : now?.extra?.[slot];
+  if (!now || !target || target.state !== 'drawn' || target.seed !== seed) return;
+  const looked = { ...target, ...(look.seen ? { seen: look.seen } : {}), ...(look.comment ? { comment: look.comment } : {}) };
+  setDrawing(db, userId, messageId, slot === undefined ? looked : { ...now, extra: now.extra!.map((e, i) => (i === slot ? looked : e)) });
+}
+
+/**
+ * Records a picture drawn from a message's card, read and written at once: the first picture (`slot` undefined; the card's
+ * more pictures stay), a more picture already recorded (its index), or a new one (appended, up to MAX_EXTRA_PICTURES).
+ * Its index among the more pictures, or undefined for the first one (or when there's no room or no such card).
+ */
+function recordPicture(db: DB, userId: number, messageId: number, slot: DrawingSlot | undefined, picture: Drawing): number | undefined {
+  const now = getDrawing(db, userId, messageId);
+  if (!now) return undefined;
+  if (slot === undefined) {
+    setDrawing(db, userId, messageId, { ...picture, ...(now.extra?.length ? { extra: now.extra } : {}) });
+    return undefined;
+  }
+  const extra = [...(now.extra ?? [])];
+  const at = slot === 'new' ? extra.length : slot;
+  if (at >= MAX_EXTRA_PICTURES || at > extra.length) return undefined;
+  extra[at] = picture;
+  setDrawing(db, userId, messageId, { ...now, extra });
+  return at;
 }
 
 // ── the image server ──
@@ -388,6 +465,8 @@ export type DrawingService = {
   editFor: (user: SessionUser) => string | undefined;
   /** The catalog an admin picks from. */
   catalog: DrawingModel[];
+  /** When a picture of `tier`'s model drawn with these LoRAs shows the assistant (a LoRA marked `assistant`): who it is in it. */
+  selfPortrait: (tier: Tier, loras: string[]) => SelfPortrait | undefined;
   /** Each tier's model and who may use it: the defaults, with an admin's choice over them. */
   tiers: () => Tiers;
   /** An admin's change to the tiers, for everyone; an error to show, or undefined once saved. */
@@ -485,8 +564,9 @@ function catalogEntry(raw: unknown, at: number): DrawingModel {
 }
 
 /**
- * A catalog entry's `loras`: [{name, label?, path, strength?, trigger?}], each a LoRA file on the image server (`path`,
- * as its /sdapi/v1/loras lists it) at `strength` (0 to 2, default 1), with the words it was trained on (`trigger`).
+ * A catalog entry's `loras`: [{name, label?, path, strength?, trigger?, assistant?}], each a LoRA file on the image server
+ * (`path`, as its /sdapi/v1/loras lists it) at `strength` (0 to 2, default 1), with the words it was trained on (`trigger`);
+ * `assistant: true` for one that draws the assistant itself.
  * Throws on anything malformed, as the rest of the catalog does.
  */
 function catalogLoras(raw: unknown, where: string): DrawingLora[] {
@@ -503,7 +583,8 @@ function catalogLoras(raw: unknown, where: string): DrawingLora[] {
     if (e.trigger !== undefined && (typeof e.trigger !== 'string' || e.trigger.trim().length > 200)) throw new Error(`${at} (${e.name}): trigger must be some words.`);
     const label = typeof e.label === 'string' && e.label.trim() ? e.label.trim() : e.name;
     const trigger = typeof e.trigger === 'string' ? e.trigger.trim() : '';
-    return { name: e.name, label, path: e.path.trim(), strength, ...(trigger ? { trigger } : {}) };
+    if (e.assistant !== undefined && typeof e.assistant !== 'boolean') throw new Error(`${at} (${e.name}): assistant must be true or false.`);
+    return { name: e.name, label, path: e.path.trim(), strength, ...(trigger ? { trigger } : {}), ...(e.assistant ? { assistant: true } : {}) };
   });
   const names = loras.map((l) => l.name);
   const twice = names.find((n, i) => names.indexOf(n) !== i);
@@ -865,6 +946,10 @@ export function drawingService(
     mayUse,
     editFor: (user) => (mayUse(user, 'edit') ? modelOf('edit')!.label : undefined),
     catalog,
+    selfPortrait(tier, names) {
+      const self = modelOf(tier)?.loras?.find((l) => l.assistant && names.includes(l.name));
+      return self ? (self.trigger ? { trigger: self.trigger } : {}) : undefined;
+    },
     tiers,
     setTiers(change, by) {
       const c = change as { [R in DrawingRole]?: { model?: unknown; users?: unknown } } | null;
@@ -956,15 +1041,19 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     seed: number;
     user: SessionUser;
     messageId?: number;
+    /** Which of the card's more pictures it is; none for the first. */
+    slot?: number;
+    /** It's a picture of the assistant (a LoRA of it was used): who it is in it. */
+    self?: SelfPortrait;
     wantsComment: boolean;
     send: (event: object) => unknown;
     signal?: AbortSignal;
   }) {
-    const { image, asked, seed, user, messageId, wantsComment, send, signal } = p;
+    const { image, asked, seed, user, messageId, slot, self, wantsComment, send, signal } = p;
     // What it shows first: the comment is written from that, as the request alone fooled it.
     let seen = '';
     try {
-      seen = (await eyes!.describe(image, asked)).trim();
+      seen = (await eyes!.describe(image, asked, self)).trim();
     } catch (err) {
       console.error("drawing: couldn't look at a finished picture:", err instanceof Error ? err.message : err);
     }
@@ -972,7 +1061,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     let comment = '';
     if (wantsComment) {
       try {
-        for await (const piece of eyes!.comment(image, seen, user, signal ?? new AbortController().signal)) {
+        for await (const piece of eyes!.comment(image, seen, user, signal ?? new AbortController().signal, self)) {
           if (comment.length + piece.length > MAX_COMMENT_CHARS) break;
           comment += piece;
           void send({ type: 'comment', text: piece });
@@ -982,7 +1071,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       }
       comment = plainSymbols(comment.trim());
     }
-    if (messageId && (seen || comment)) saveLook(db, user.id, messageId, seed, { seen, comment });
+    if (messageId && (seen || comment)) saveLook(db, user.id, messageId, seed, { seen, comment }, slot);
     await send({ type: 'seen', ...(seen ? { seen } : {}), ...(comment ? { comment } : {}) });
   }
 
@@ -1005,6 +1094,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       change?: unknown;
       comment?: unknown;
       loras?: unknown;
+      extra?: unknown;
     } | null;
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS)
@@ -1046,6 +1136,14 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     if (body.messageId !== undefined && !messageId) return c.json({ error: 'Not found' }, 404);
     const offered = messageId ? getDrawing(db, user.id, messageId) : undefined;
     if (messageId && !offered) return c.json({ error: 'Not found' }, 404);
+    // Which picture of the card: the first (none), another one already drawn (its index, for Redraw), or a new one
+    // (Draw another). More pictures are always drawn new from a description, never a change.
+    const extra: DrawingSlot | undefined = body.extra === 'new' || isExtraIndex(body.extra) ? body.extra : undefined;
+    if (body.extra !== undefined && extra === undefined) return c.json({ error: 'Say which picture: a new one, or one already drawn.' }, 400);
+    if (extra !== undefined && source) return c.json({ error: 'Another picture is drawn new, not changed.' }, 400);
+    if (offered && typeof extra === 'number' && !offered.extra?.[extra]) return c.json({ error: 'Not found' }, 404);
+    if (offered && extra === 'new' && (offered.extra?.length ?? 0) >= MAX_EXTRA_PICTURES)
+      return c.json({ error: `A card keeps up to ${MAX_EXTRA_PICTURES} more pictures. Redraw one of them instead.` }, 400);
     // The card sends the seed in its box (random, or one the user typed); without one, a random seed.
     if (body.seed !== undefined && !isSeed(body.seed)) return c.json({ error: `A seed is a whole number from 0 to ${MAX_SEED}.` }, 400);
     const seed = body.seed ?? randomSeed();
@@ -1068,10 +1166,27 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
           { prompt: change ?? prompt, width, height, seed, tier, ...(source ? { source } : {}), ...used },
           { onProgress: (p) => void send({ type: 'progress', ...p }), onBackup: () => void send({ type: 'backup' }), signal: stop.signal },
         );
-        if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed, tier, ...used, ...kept, ...(source ? { edited: true } : {}) });
-        await send({ type: 'done', image, seed, width, height, tier, ...used, ...(source ? { edited: true } : {}) });
+        // The first picture keeps the offer's own fields (an edit and its change); more pictures are plain drawings.
+        const picture: Drawing = { prompt, shape, state: 'drawn', seed, tier, ...used, ...(extra === undefined ? { ...kept, ...(source ? { edited: true } : {}) } : {}) };
+        // Its index among the card's more pictures: the one the server gave it, or (a private chat, nothing recorded) the one asked for.
+        const slot = messageId ? recordPicture(db, user.id, messageId, extra, picture) : typeof extra === 'number' ? extra : undefined;
+        await send({ type: 'done', image, seed, width, height, tier, ...used, ...(source ? { edited: true } : {}), ...(slot !== undefined ? { extra: slot } : {}) });
         // A stored chat's look is kept even if the page goes away; a private chat's goes only to the page, so it stops with it.
-        if (eyes) await look({ image, asked: change ?? prompt, seed, user, messageId, wantsComment: body.comment === true, send, ...(messageId ? {} : { signal: stop.signal }) });
+        // A new more picture that couldn't be recorded (the card filled up meanwhile) has nowhere to keep it.
+        const keepLookOn = extra === undefined || slot !== undefined ? messageId : undefined;
+        if (eyes)
+          await look({
+            image,
+            asked: change ?? prompt,
+            seed,
+            user,
+            messageId: keepLookOn,
+            slot,
+            ...(loras.length && !source ? { self: service.selfPortrait(tier, loras) } : {}),
+            wantsComment: body.comment === true,
+            send,
+            ...(messageId ? {} : { signal: stop.signal }),
+          });
       } catch (err) {
         await send({ type: 'error', error: err instanceof Error ? err.message : "Couldn't draw that." });
       } finally {

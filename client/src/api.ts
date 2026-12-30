@@ -282,7 +282,7 @@ export type DrawEvent =
   | { type: 'backup' }
   | ({ type: 'progress' } & DrawProgress)
   | { type: 'working' }
-  | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier; loras?: string[]; edited?: boolean }
+  | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier; loras?: string[]; edited?: boolean; extra?: number }
   // After the picture: the model's comment as it writes it (when the card asked), then what it saw and said, in full.
   | { type: 'comment'; text: string }
   | { type: 'seen'; seen?: string; comment?: string }
@@ -448,7 +448,7 @@ export const api = {
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
   /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. `loras`: the tier's LoRAs ticked on the card. */
   async *draw(
-    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean; loras?: string[] },
+    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean; loras?: string[]; extra?: number | 'new' },
     signal?: AbortSignal,
   ) {
     yield* readEvents<DrawEvent>(await send('POST', '/api/drawing', body, signal));

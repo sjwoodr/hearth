@@ -6,13 +6,17 @@
 // is remembered in this browser. An offer to change a picture (a photo they sent, or one drawn here) offers both:
 // Change it, with the Changes model (an admin's setting, `drawEdit`) and the picture this page still holds (`source`),
 // or Draw a new one from the description, with either tier; without the picture (a reload) there's only drawing it new.
+// Redraw draws the picture again with a new seed, in its place; Draw another opens a card of its own below, filled in
+// from it (the description open to edit), whose picture is kept beside the first (`DrawingCards`, up to
+// MAX_EXTRA_PICTURES more per reply, each recorded on the reply as one of its drawing's `extra`).
 // LoRAs: a box for each one the chosen tier's model has (the catalog's, set in the chart). Ticking one adds its trigger
 // words to the description, so the box shows exactly what's sent; the picture records which were used, and Draw it again
 // uses them again.
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import {
   DEFAULT_SEED,
   isSeed,
+  MAX_EXTRA_PICTURES,
   MAX_DRAWING_PROMPT_CHARS,
   MAX_SEED,
   randomSeed,
@@ -22,6 +26,7 @@ import {
   withoutTrigger,
   withTrigger,
   type Drawing,
+  type DrawingSlot,
   type DrawLora,
   type DrawTier,
   type Shape,
@@ -37,7 +42,7 @@ import { pictureToChange, shapeOf } from './images.ts';
 // still knows it was drawn, and with what; how long it took, for the caption; and whether it was a change.
 const drawn = new Map<
   PictureKey,
-  { url: string; type: string; seed?: number; tier?: Tier; loras?: string[]; took?: number; backup?: boolean; edited?: boolean; comment?: string }
+  { url: string; type: string; at?: number; seed?: number; tier?: Tier; loras?: string[]; took?: number; backup?: boolean; edited?: boolean; comment?: string }
 >();
 // Pictures folded away on this page (the ▸ on their bar), by reply, so a folded one stays folded when you come back.
 const folded = new Set<PictureKey>();
@@ -55,8 +60,12 @@ export const watchPictures = (watcher: () => void) => {
   return () => void watchers.delete(watcher);
 };
 export const picturesVersion = () => picturesSeen;
-/** The picture drawn on this page for a reply, while it's still here. */
-export const pictureOf = (key: PictureKey): string | undefined => drawn.get(key)?.url;
+/** The picture drawn on this page for a reply, while it's still here: the latest of its card's pictures (`<key>:<card>` for the more ones). */
+export const pictureOf = (key: PictureKey): string | undefined => {
+  let latest: { url: string; at?: number } | undefined;
+  for (const [k, v] of drawn) if ((k === key || String(k).startsWith(`${key}:`)) && (!latest || (v.at ?? 0) > (latest.at ?? 0))) latest = v;
+  return latest?.url;
+};
 
 /** A reply's place in the page's picture memory: its id, or for a locked chat `locked:<chat>:<id>`. */
 export type PictureKey = number | string;
@@ -175,15 +184,23 @@ type Props = {
   drawTiers: DrawTier[];
   /** The model that changes pictures (an admin's Changes setting), if this user may change them: its name. */
   drawEdit?: string;
-  /** What became of the card, for the message it belongs to. */
-  onChange?: (drawing: Drawing) => void;
+  /** What became of the card, for the message it belongs to; for one of its more pictures, with its index (or 'new' when nothing gave one). */
+  onChange?: (drawing: Drawing, slot?: DrawingSlot) => void;
+  /** Which picture of the reply's card this is: the first (none), a more one already recorded (its index), or a new one. */
+  slot?: DrawingSlot;
+  /** The seed a new card starts with (Draw another passes the next one, so it isn't the same picture again). */
+  seedStart?: number;
+  /** Draw another: a new card below, from this picture's description and settings and the next seed. */
+  onDrawAnother?: (template: Drawing, seed: number) => void;
+  /** A new card's Cancel, before it has drawn anything. */
+  onCancel?: () => void;
   /** For an offer to change a picture: that picture, while this page still has it (a photo's data: URL or a drawn one's blob: URL). */
   source?: string;
   /** What the assistant is called, for its comment on a picture. */
   assistant?: string;
 };
 
-export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdit, onChange, source, assistant = 'hearth' }: Props) {
+export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdit, onChange, source, assistant = 'hearth', slot, seedStart, onDrawAnother, onCancel }: Props) {
   const canDraw = drawTiers.length > 0;
   const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
   // Change it needs an offer to change, the picture on this page, and a Changes model this user may use.
@@ -205,7 +222,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
   const [byBackup, setByBackup] = useState(kept?.backup);
   // The next picture's seed, in its box: every card starts at DEFAULT_SEED (42), so the card for "the same, but with
   // a red door" keeps the first one's composition; re-rolled after each picture, so Draw another draws something new.
-  const [nextSeed, setNextSeed] = useState(() => String(DEFAULT_SEED));
+  const [nextSeed, setNextSeed] = useState(() => String(seedStart ?? DEFAULT_SEED));
   const [tier, setTier] = useState<Tier | undefined>(() => tierFor(drawTiers, drawing.tier));
   // What drew the last picture: Draw it again uses it, as a seed only repeats a picture on the same model.
   const [drawnTier, setDrawnTier] = useState<Tier | undefined>(drawing.tier ?? kept?.tier);
@@ -217,7 +234,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
   const [hidden, setHidden] = useState(() => pictureKey !== undefined && folded.has(pictureKey));
   // Removed with the × on its bar: gone from the page, and the card says so (the same seed draws it again).
   const [removed, setRemoved] = useState(false);
-  const [editing, setEditing] = useState(false);
+  // A new card from Draw another opens with its description ready to change.
+  const [editing, setEditing] = useState(slot === 'new');
   // `backup`: the slower backup server took it (the main one is off), for Hi-Res or not, which decides how long it'll be.
   const [working, setWorking] = useState<{ since: number; progress: DrawProgress | null; stop: AbortController; backup?: { hires: boolean } } | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -274,6 +292,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
     const asked = commentOn;
     let backup = false;
     let record: Drawing | undefined;
+    let placed: DrawingSlot | undefined = slot;
     setCommenting(false);
     setWorking({ since: Date.now(), progress: null, stop });
     try {
@@ -293,6 +312,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
         shape,
         ...(mode === 'new' && use ? { tier: use } : {}),
         ...(loras.length ? { loras } : {}),
+        ...(slot !== undefined ? { extra: slot } : {}),
         ...(messageId !== undefined ? { messageId } : {}),
         seed: again ?? seedOf(nextSeed) ?? randomSeed(),
         ...(picture ? { source: picture, change: change.trim() } : {}),
@@ -315,6 +335,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
             if (old) URL.revokeObjectURL(old.url);
             drawn.set(pictureKey, {
               ...made,
+              at: Date.now(),
               seed: event.seed,
               took: ms,
               backup,
@@ -349,7 +370,9 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
             ...offer,
             ...(edited ? { edited: true } : {}),
           };
-          onChange?.(record);
+          // A more picture's index: the server's, once it has recorded one; else as it was ('new' in a private chat).
+          placed = event.extra ?? slot;
+          onChange?.(record, placed);
         } else if (event.type === 'comment') {
           if (current()) setComment((c) => (c ?? '') + event.text);
         } else if (event.type === 'seen' && record && current()) {
@@ -360,7 +383,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
             if (entry) entry.comment = event.comment;
           }
           // What it saw and said goes on the record, so a private chat sends it back with the rest.
-          onChange?.({ ...record, ...(event.seen ? { seen: event.seen } : {}), ...(event.comment ? { comment: event.comment } : {}) });
+          onChange?.({ ...record, ...(event.seen ? { seen: event.seen } : {}), ...(event.comment ? { comment: event.comment } : {}) }, placed);
         }
       }
     } catch (err) {
@@ -420,6 +443,14 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
   function drawNew() {
     setPicked('new');
     setState('offered');
+  }
+
+  /** Draw another: a card of its own below, from what drew this picture, with the next seed. */
+  function another() {
+    onDrawAnother?.(
+      { prompt: prompt.trim(), shape, state: 'offered', ...(drawnTier ? { tier: drawnTier } : {}), ...(drawnLoras.length ? { loras: drawnLoras } : {}) },
+      seedOf(nextSeed) ?? randomSeed(),
+    );
   }
 
   async function decline() {
@@ -482,8 +513,19 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
             Download
           </a>
           {canDraw && !working && (
-            <button type="button" className="link" disabled={seedOf(nextSeed) === undefined} onClick={() => void draw(undefined, editedLast && canChange ? 'change' : 'new')}>
-              {editedLast && canChange ? 'Change it again' : 'Draw another'}
+            <button
+              type="button"
+              className="link"
+              disabled={seedOf(nextSeed) === undefined}
+              title={editedLast && canChange ? undefined : 'Draws it again with the seed below, in place of this one'}
+              onClick={() => void draw(undefined, editedLast && canChange ? 'change' : 'new')}
+            >
+              {editedLast && canChange ? 'Change it again' : 'Redraw'}
+            </button>
+          )}
+          {canDraw && !working && onDrawAnother && (
+            <button type="button" className="link" title="A new card below, from this description, to change before drawing; this picture stays" onClick={another}>
+              Draw another
             </button>
           )}
           <span className="small muted">
@@ -532,6 +574,11 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
                 Draw a new one
               </button>
             )}
+            {onDrawAnother && !editedLast && (
+              <button type="button" className="link" onClick={another}>
+                Draw another
+              </button>
+            )}
           </div>
         )}
         {status}
@@ -563,8 +610,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
       : `Changing pictures isn't open to you here, so this draws a new one from the description.`;
   const text = changing ? change : prompt;
   return (
-    <div className="drawing-card" role="group" aria-label={drawing.edit ? `A change to the ${which}` : 'Picture to draw'}>
-      <p className="drawing-head">{!drawing.edit ? 'A picture to draw' : changing ? `A change to ${which === 'photo' ? 'your photo' : 'the picture'}` : 'A new picture, with the change'}</p>
+    <div className="drawing-card" role="group" aria-label={slot === 'new' ? 'Another picture to draw' : drawing.edit ? `A change to the ${which}` : 'Picture to draw'}>
+      <p className="drawing-head">{slot === 'new' ? 'Another picture' : !drawing.edit ? 'A picture to draw' : changing ? `A change to ${which === 'photo' ? 'your photo' : 'the picture'}` : 'A new picture, with the change'}</p>
       {canChange && canDraw && (
         <div className="drawing-shapes drawing-how" role="radiogroup" aria-label="How">
           {(['change', 'new'] as const).map((h) => (
@@ -657,9 +704,15 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
               <button type="button" className="link" onClick={() => setEditing((e) => !e)}>
                 {editing ? 'Done editing' : 'Edit'}
               </button>
-              <button type="button" className="link" onClick={() => void decline()}>
-                No thanks
-              </button>
+              {onCancel ? (
+                <button type="button" className="link" onClick={onCancel}>
+                  Cancel
+                </button>
+              ) : (
+                <button type="button" className="link" onClick={() => void decline()}>
+                  No thanks
+                </button>
+              )}
             </div>
           )}
           {!working && (
@@ -676,5 +729,79 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
       {status}
       {problem}
     </div>
+  );
+}
+
+/** One of a card's more pictures on the page: its place on the page (`cid`), its recorded index (or 'new' until it has one), its drawing. */
+type ExtraCard = { cid: string; slot: DrawingSlot; drawing: Drawing; seed?: number };
+
+/**
+ * A reply's card and the more pictures drawn from it (Draw another), each a card of its own below the first: recorded
+ * ones from the drawing's `extra`, and new ones opened on this page (dropped by Cancel until they've drawn). The message
+ * gets one drawing back, the first picture's with its `extra`, so a private chat sends them all back with its history.
+ */
+export function DrawingCards(props: Props) {
+  const { drawing, pictureKey, onChange } = props;
+  const { extra: recorded, ...first } = drawing;
+  const main = useRef<Drawing>(first);
+  const [cards, setCards] = useState<ExtraCard[]>(() => (recorded ?? []).map((d, i) => ({ cid: `x${i}`, slot: i, drawing: d })));
+  const list = useRef(cards);
+  const opened = useRef(0);
+
+  /** The message's drawing: the first picture's, with every more picture that has an index, in order. */
+  function emit(now: ExtraCard[]) {
+    const extra = now
+      .filter((c): c is ExtraCard & { slot: number } => typeof c.slot === 'number')
+      .sort((a, b) => a.slot - b.slot)
+      .map((c) => c.drawing);
+    onChange?.({ ...main.current, ...(extra.length ? { extra } : {}) });
+  }
+  function apply(now: ExtraCard[], tell = true) {
+    list.current = now;
+    setCards(now);
+    if (tell) emit(now);
+  }
+  const room = cards.length < MAX_EXTRA_PICTURES;
+  const drawAnother = room
+    ? (template: Drawing, seed: number) => apply([...list.current, { cid: `d${opened.current++}`, slot: 'new', drawing: template, seed }], false)
+    : undefined;
+  /** A more picture drawn or looked at: its record, at the index it was given (a private chat's next free one). */
+  const changed = (cid: string) => (record: Drawing, slot?: DrawingSlot) =>
+    apply(
+      list.current.map((c) => {
+        if (c.cid !== cid) return c;
+        const taken = list.current.filter((o) => typeof o.slot === 'number').map((o) => o.slot as number);
+        const at = typeof slot === 'number' ? slot : typeof c.slot === 'number' ? c.slot : taken.length ? Math.max(...taken) + 1 : 0;
+        return { ...c, drawing: record, slot: at };
+      }),
+    );
+
+  return (
+    <>
+      <DrawingCard
+        {...props}
+        drawing={first}
+        onChange={(d) => {
+          const { extra: _extra, ...rest } = d;
+          main.current = rest;
+          emit(list.current);
+        }}
+        onDrawAnother={drawAnother}
+      />
+      {cards.map((c) => (
+        <DrawingCard
+          key={c.cid}
+          {...props}
+          source={undefined}
+          pictureKey={pictureKey === undefined ? undefined : `${pictureKey}:${c.cid}`}
+          drawing={c.drawing}
+          slot={c.slot}
+          seedStart={c.seed}
+          onChange={changed(c.cid)}
+          onDrawAnother={drawAnother}
+          onCancel={c.slot === 'new' ? () => apply(list.current.filter((o) => o.cid !== c.cid), false) : undefined}
+        />
+      ))}
+    </>
   );
 }
