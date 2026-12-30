@@ -20,8 +20,39 @@ export const TIERS = ['fast', 'hires'] as const;
 export type Tier = (typeof TIERS)[number];
 export const TIER_LABEL: Record<Tier, string> = { fast: 'Fast', hires: 'Hi-Res' };
 export const isTier = (value: unknown): value is Tier => value === 'fast' || value === 'hires';
-/** A tier this user may draw with, its model's name, and whether that model can change a picture (`edits`). */
-export type DrawTier = { id: Tier; model: string; edits?: boolean };
+/**
+ * A LoRA a catalog model can draw with (server/drawing.ts, the catalog's `loras`), as the card shows it: a box to tick per
+ * picture. `name` is what the card sends and the drawing records; `label` is the box's text; `trigger`, the words the LoRA
+ * was trained on, which ticking the box adds to the description (`withTrigger`).
+ */
+export type DrawLora = { name: string; label: string; trigger?: string };
+/** A LoRA's name in the catalog, as it's sent and recorded: a word like watercolor or ink-v2. */
+export const isLoraName = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(value);
+/** The most LoRAs one picture may use. */
+export const MAX_PICTURE_LORAS = 4;
+
+/** A tier this user may draw with, its model's name, whether that model can change a picture (`edits`), and its LoRAs. */
+export type DrawTier = { id: Tier; model: string; edits?: boolean; loras?: DrawLora[] };
+
+/**
+ * The description with a LoRA's trigger words at its start, unless it already has them anywhere (in any case): what the
+ * card shows when its box is ticked, and what the server makes sure of before sending the picture.
+ */
+export function withTrigger(prompt: string, trigger: string | undefined): string {
+  const t = trigger?.trim();
+  if (!t || prompt.toLowerCase().includes(t.toLowerCase())) return prompt;
+  return prompt.trim() ? `${t}, ${prompt.trimStart()}` : t;
+}
+
+/** The description without the trigger words `withTrigger` put at its start (unticking the box); words anywhere else stay. */
+export function withoutTrigger(prompt: string, trigger: string | undefined): string {
+  const t = trigger?.trim();
+  if (!t) return prompt;
+  const start = prompt.trimStart();
+  if (start.toLowerCase() === t.toLowerCase()) return '';
+  const lead = `${t}, `;
+  return start.toLowerCase().startsWith(lead.toLowerCase()) ? start.slice(lead.length) : prompt;
+}
 
 /**
  * What an admin sets in Settings (server/drawing.ts): the card's two tiers, and the model that changes a picture (the
@@ -44,9 +75,9 @@ export const isEditSource = (value: unknown): value is EditSource => value === '
 export type DrawingState = 'offered' | 'drawn' | 'declined';
 /**
  * What a reply offered to draw (`messages.drawing`), and what became of it; once drawn, `seed` and `tier`, to draw it
- * again the same (a seed only repeats a picture on the same model). An offer to change a picture also has `edit` (which
- * picture) and `change` (the instruction for the editor; `prompt` is still the whole picture, to draw it new instead),
- * and `edited` once the picture was changed rather than drawn new.
+ * again the same (a seed only repeats a picture on the same model), and `loras`, the LoRAs it was drawn with. An offer
+ * to change a picture also has `edit` (which picture) and `change` (the instruction for the editor; `prompt` is still the
+ * whole picture, to draw it new instead), and `edited` once the picture was changed rather than drawn new.
  */
 export type Drawing = {
   prompt: string;
@@ -54,6 +85,8 @@ export type Drawing = {
   state: DrawingState;
   seed?: number;
   tier?: Tier;
+  /** The catalog names of the LoRAs the picture was drawn with, so Draw it again ticks the same boxes. */
+  loras?: string[];
   edit?: EditSource;
   change?: string;
   edited?: boolean;

@@ -22,7 +22,7 @@ import {
   type DrawingConfig,
   type DrawProgress,
 } from './drawing.ts';
-import { DEFAULT_SEED } from '../shared/drawing.ts';
+import { DEFAULT_SEED, withoutTrigger, withTrigger } from '../shared/drawing.ts';
 import { openDb, type DB } from './db.ts';
 import type { ChatMessage } from './ollama.ts';
 import type { SessionUser } from './sessions.ts';
@@ -67,6 +67,8 @@ function fakeImageServer() {
     key: undefined as string | undefined,
     recipes: ['krea2-turbo', 'flux1-schnell'],
     files: [...Object.values(KROMA), 'diffusion_models/flux1-schnell.gguf'],
+    /** Its models/loras, as GET /sdapi/v1/loras lists them (`path`). */
+    loras: [] as string[],
     refuse: undefined as { status: number; body: object } | undefined,
     script: DONE,
     jobs: new Map<string, { polls: number; cancelled: boolean }>(),
@@ -83,6 +85,7 @@ function fakeImageServer() {
       if (server.key && auth !== `Bearer ${server.key}`) return Response.json({ error: 'unauthorized' }, { status: 401 });
       if (path === '/sdcpp/v1/recipes') return Response.json({ recipes: server.recipes.map((id) => ({ id })), errors: [] });
       if (path === '/sdcpp/v1/model-files') return Response.json({ files: server.files.map((id) => ({ id, name: id.split('/').pop() })), errors: [] });
+      if (path === '/sdapi/v1/loras') return Response.json(server.loras.map((file) => ({ name: file.replace(/\.[^.]+$/, ''), path: file })));
       if (path === '/sdcpp/v1/img_gen') {
         if (server.refuse) return Response.json(server.refuse.body, { status: server.refuse.status });
         const id = `job_${++made}`;
@@ -1475,5 +1478,231 @@ describe('the image server setups', () => {
     // And klein's, as the owner's catalog names it.
     expect(win.klein!.slice().sort()).toEqual(['diffusion_models/flux-2-klein-4b-Q8_0.gguf', 'text_encoders/Qwen3-4B-Q8_0.gguf', 'vae/flux2-vae.safetensors']);
     expect(linux.klein).toEqual(win.klein);
+  });
+});
+
+// ── LoRAs: a catalog model's own, ticked per picture on the card ──
+
+/** A made-up character LoRA and a style one at 0.6, on Kroma; klein has none. */
+const LORA_CATALOG = JSON.stringify([
+  { id: 'klein', label: 'FLUX.2 klein 4B', recipe: 'flux2-klein-4b', models: KLEIN },
+  {
+    id: 'kroma',
+    recipe: 'krea2-turbo',
+    models: KROMA,
+    review: true,
+    loras: [
+      { name: 'mossy', label: 'Mossy', path: 'mossy_v1_s1500.safetensors', trigger: '  mossy creature ' },
+      { name: 'ink', path: 'styles/ink.safetensors', strength: 0.6 },
+    ],
+  },
+]);
+const LORA_TIERED: Partial<DrawingConfig> = { catalog: LORA_CATALOG, fast: { users: 'everyone' } };
+/** A server with every catalog model and both LoRA files. */
+const withLoras = (server: ReturnType<typeof fakeImageServer>) => {
+  withAll(server).loras.push('mossy_v1_s1500.safetensors', 'styles/ink.safetensors');
+  return server;
+};
+const loraCalls = (server: ReturnType<typeof fakeImageServer>) => server.requests.filter((r) => r.url.endsWith('/sdapi/v1/loras')).length;
+
+describe('LoRAs', () => {
+  it('are read from a catalog entry: a label from the name, strength 1 and no trigger unless given', () => {
+    const kroma = drawingCatalog({ ...CONFIG, catalog: LORA_CATALOG })[1]!;
+    expect(kroma.loras).toEqual([
+      { name: 'mossy', label: 'Mossy', path: 'mossy_v1_s1500.safetensors', strength: 1, trigger: 'mossy creature' },
+      { name: 'ink', label: 'ink', path: 'styles/ink.safetensors', strength: 0.6 },
+    ]);
+    expect(drawingCatalog({ ...CONFIG, catalog: LORA_CATALOG })[0]).not.toHaveProperty('loras');
+    // hearth's own catalog (no HEARTH_DRAWING_CATALOG) has none.
+    expect(drawingCatalog(CONFIG).every((m) => !m.loras)).toBe(true);
+  });
+
+  it('stop the start when malformed, as the rest of the catalog does', () => {
+    const one = (loras: unknown) => () => drawingCatalog({ ...CONFIG, catalog: JSON.stringify([{ id: 'k', recipe: 'krea2-turbo', models: KROMA, loras }]) });
+    expect(one({ name: 'a', path: 'a.safetensors' })).toThrow(/loras must be a list/);
+    expect(one(['a'])).toThrow(/LoRA 1 isn't an object/);
+    expect(one([{ name: 'a b', path: 'a.safetensors' }])).toThrow(/name must be a word/);
+    expect(one([{ name: 'a' }])).toThrow(/\(a\) names no file/);
+    expect(one([{ name: 'a', path: '  ' }])).toThrow(/names no file/);
+    expect(one([{ name: 'a', path: 'a.safetensors', strength: 2.5 }])).toThrow(/strength must be a number from 0 to 2/);
+    expect(one([{ name: 'a', path: 'a.safetensors', strength: -0.1 }])).toThrow(/strength/);
+    expect(one([{ name: 'a', path: 'a.safetensors', strength: '1' }])).toThrow(/strength/);
+    expect(one([{ name: 'a', path: 'a.safetensors', trigger: 7 }])).toThrow(/trigger must be some words/);
+    expect(one([{ name: 'a', path: 'a.safetensors' }, { name: 'a', path: 'b.safetensors' }])).toThrow(/names the LoRA a twice/);
+    expect(one([{ name: 'a', path: 'a.safetensors', strength: 0 }, { name: 'b', path: 'b.safetensors', strength: 2 }])).not.toThrow();
+  });
+
+  it("put the trigger words at the description's start once, and take off only those", () => {
+    expect(withTrigger('A woman reading in a garden.', 'mossy creature')).toBe('mossy creature, A woman reading in a garden.');
+    expect(withTrigger('A Mossy Creature reading in a garden.', 'mossy creature')).toBe('A Mossy Creature reading in a garden.');
+    expect(withTrigger('   ', 'mossy creature')).toBe('mossy creature');
+    expect(withTrigger('A garden.', undefined)).toBe('A garden.');
+    expect(withTrigger('A garden.', '  ')).toBe('A garden.');
+    expect(withoutTrigger('mossy creature, A woman reading in a garden.', 'mossy creature')).toBe('A woman reading in a garden.');
+    expect(withoutTrigger('Mossy Creature, a garden.', 'mossy creature')).toBe('a garden.');
+    expect(withoutTrigger('mossy creature', 'mossy creature')).toBe('');
+    // Words they wrote themselves, elsewhere, stay.
+    expect(withoutTrigger('A garden with a mossy creature, at dusk.', 'mossy creature')).toBe('A garden with a mossy creature, at dusk.');
+    expect(withoutTrigger(withTrigger('A garden.', 'mossy creature'), 'mossy creature')).toBe('A garden.');
+  });
+
+  it("reach the card with each tier: name, label and trigger, never the file or its strength", () => {
+    const service = serviceOn(withLoras(fakeImageServer()), LORA_TIERED);
+    expect(service.tiersFor(user('admin'))).toEqual([
+      { id: 'fast', model: 'FLUX.2 klein 4B', edits: true },
+      {
+        id: 'hires',
+        model: 'Kroma (Krea 2 turbo)',
+        loras: [
+          { name: 'mossy', label: 'Mossy', trigger: 'mossy creature' },
+          { name: 'ink', label: 'ink' },
+        ],
+      },
+    ]);
+    expect(service.tiersFor(user('user'))).toEqual([{ id: 'fast', model: 'FLUX.2 klein 4B', edits: true }]);
+  });
+
+  it('are sent with the picture at their strength, with the trigger words added, only when ticked', async () => {
+    const server = withLoras(fakeImageServer());
+    const service = serviceOn(server, LORA_TIERED);
+    await service.draw({ ...SQUARE, tier: 'hires', prompt: 'A woman reading.', loras: ['mossy', 'ink'] });
+    await service.draw({ ...SQUARE, tier: 'hires', prompt: 'mossy creature in the rain.', loras: ['mossy'] });
+    await service.draw({ ...SQUARE, tier: 'hires', prompt: 'A cat.' });
+    expect(server.submits().map((r) => [r.body!.prompt, r.body!.lora])).toEqual([
+      [
+        'mossy creature, A woman reading.',
+        [
+          { path: 'mossy_v1_s1500.safetensors', multiplier: 1 },
+          { path: 'styles/ink.safetensors', multiplier: 0.6 },
+        ],
+      ],
+      ['mossy creature in the rain.', [{ path: 'mossy_v1_s1500.safetensors', multiplier: 1 }]],
+      ['A cat.', undefined],
+    ]);
+    await expect(service.draw({ ...SQUARE, tier: 'hires', loras: ['nope'] })).rejects.toThrow(/Kroma \(Krea 2 turbo\) has no LoRA called nope/);
+    await expect(service.draw({ ...SQUARE, loras: ['mossy'] })).rejects.toThrow(/FLUX.2 klein 4B has no LoRA called mossy/);
+    await expect(service.draw({ ...SQUARE, source: PNG, loras: ['mossy'] })).rejects.toThrow(/only for new pictures/);
+    expect(server.submits()).toHaveLength(3);
+  });
+
+  it("are never sent to a server that doesn't list them: the backup draws if it has them, else nothing is sent", async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = twoServers();
+    withAll(s.main).loras.push('styles/ink.safetensors'); // no mossy on the main server
+    withLoras(s.backup);
+    const service = withBackup(s, LORA_TIERED);
+    // Without the LoRA (or with one it has) the main server draws.
+    await service.draw({ ...SQUARE, tier: 'hires' });
+    await service.draw({ ...SQUARE, tier: 'hires', loras: ['ink'] });
+    expect([s.main.submits().length, s.backup.submits().length]).toEqual([2, 0]);
+    const backedUp = vi.fn();
+    await service.draw({ ...SQUARE, tier: 'hires', loras: ['mossy'] }, { onBackup: backedUp });
+    expect([s.main.submits().length, s.backup.submits().length]).toEqual([2, 1]);
+    expect(backedUp).toHaveBeenCalledOnce();
+    expect(errors.mock.calls.map((c) => c.join(' '))).toEqual(["drawing: the image server can't draw: it has no LoRA mossy_v1_s1500.safetensors"]);
+    // Neither has it: refused before anything goes out, saying which.
+    s.backup.loras.length = 0;
+    const alone = withBackup(s, LORA_TIERED);
+    await expect(alone.draw({ ...SQUARE, tier: 'hires', loras: ['mossy'] })).rejects.toThrow("The image server doesn't have the LoRA Mossy.");
+    expect([s.main.submits().length, s.backup.submits().length]).toEqual([2, 1]);
+    // The main server alone, off: off, as ever.
+    s.main.down = true;
+    await expect(serviceOn(s.main, LORA_TIERED).draw({ ...SQUARE, tier: 'hires', loras: ['mossy'] })).rejects.toThrow(/isn't answering/);
+    errors.mockRestore();
+  });
+
+  it('are asked about only for a model that has them, with the check, at most every 30 seconds', async () => {
+    let clock = 0;
+    const server = withLoras(fakeImageServer());
+    const service = serviceOn(server, LORA_TIERED, () => clock);
+    await service.draw(SQUARE); // klein: no LoRAs, no check of them
+    expect(loraCalls(server)).toBe(0);
+    await service.draw({ ...SQUARE, tier: 'hires', loras: ['mossy'] });
+    await service.draw({ ...SQUARE, tier: 'hires', loras: ['ink'] });
+    expect(loraCalls(server)).toBe(1);
+    clock += 31_000;
+    await service.draw({ ...SQUARE, tier: 'hires', loras: ['mossy'] });
+    expect(loraCalls(server)).toBe(2);
+    // A server that won't list them draws Kroma still, without LoRAs.
+    const lost = withAll(fakeImageServer());
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const quiet = serviceOn(lost, { ...LORA_TIERED, fast: { model: 'kroma' } });
+    expect(await quiet.available(user('admin'))).toBe(true);
+    await expect(quiet.draw({ ...SQUARE, loras: ['ink'] })).rejects.toThrow(/doesn't have the LoRA ink/);
+    errors.mockRestore();
+  });
+
+  it('are checked by the route, recorded on the reply and drawn again; the model reads that they were used', async () => {
+    const ctx = await setup({ ...LORA_TIERED });
+    withLoras(ctx.server);
+    const { app, alice, bob, db } = ctx;
+    const draw = async (cookie: string, body: object) => call(app, cookie, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', ...body });
+
+    const me = (await (await call(app, alice, 'GET', '/me')).json()) as { drawTiers: { id: string; loras?: unknown }[] };
+    expect(me.drawTiers.find((t) => t.id === 'hires')!.loras).toEqual([
+      { name: 'mossy', label: 'Mossy', trigger: 'mossy creature' },
+      { name: 'ink', label: 'ink' },
+    ]);
+    for (const [loras, error] of [
+      [['nope'], 'Hi-Res has no LoRA called nope.'],
+      [['mossy', 'mossy'], 'Choose up to 4 different LoRAs.'],
+      [['a', 'b', 'c', 'd', 'e'], 'Choose up to 4 different LoRAs.'],
+      ['mossy', 'Choose up to 4 different LoRAs.'],
+      [['../x'], 'Choose up to 4 different LoRAs.'],
+    ] as const) {
+      const res = await draw(alice, { tier: 'hires', loras });
+      expect(res.status, JSON.stringify(loras)).toBe(400);
+      expect(await res.json()).toEqual({ error });
+    }
+    expect((await draw(alice, { loras: ['mossy'] })).status).toBe(400); // Fast (klein) has none
+    expect((await draw(alice, { source: PNG, change: CHANGE, loras: ['mossy'] })).status).toBe(400);
+    // bob can't reach Hi-Res at all: refused for the tier, before the LoRAs.
+    expect((await draw(bob, { tier: 'hires', loras: ['mossy'] })).status).toBe(403);
+    expect(ctx.server.submits()).toHaveLength(0);
+
+    const { messageId } = await offered(ctx);
+    const done = (await events(await draw(alice, { tier: 'hires', messageId, seed: 7, loras: ['mossy'] }))).find((e) => e.type === 'done');
+    expect(done).toMatchObject({ type: 'done', tier: 'hires', seed: 7, loras: ['mossy'] });
+    expect(getDrawing(db, userId(db, 'alice'), messageId)).toMatchObject({ state: 'drawn', seed: 7, tier: 'hires', loras: ['mossy'] });
+    expect(ctx.server.submits().at(-1)!.body).toMatchObject({ prompt: `mossy creature, ${DESCRIPTION}`, lora: [{ path: 'mossy_v1_s1500.safetensors', multiplier: 1 }] });
+    // A picture without them records none.
+    const plain = await offered(ctx);
+    await events(await draw(alice, { tier: 'hires', messageId: plain.messageId }));
+    expect(getDrawing(db, userId(db, 'alice'), plain.messageId)).not.toHaveProperty('loras');
+
+    const later = withDrawing({ role: 'assistant', content: 'Here it is.' }, getDrawing(db, userId(db, 'alice'), messageId)!);
+    expect(later[1]!.content).toMatch(/^The card was shown under your reply, and they drew the picture and saw it\.\nIt was drawn with the LoRA mossy\./);
+    expect(withDrawing({ role: 'assistant', content: '' }, { prompt: 'x', shape: 'square', state: 'drawn', loras: ['mossy', 'ink'] })[1]!.content).toMatch(/\nIt was drawn with the LoRAs mossy, ink\.$/);
+  });
+
+  it("aren't taken as missing after a picture without them, when no check has asked yet", async () => {
+    // No backup: a picture without LoRAs goes straight out, unchecked; what it tells about the server says nothing of its LoRAs.
+    const server = withLoras(fakeImageServer());
+    const service = serviceOn(server, LORA_TIERED);
+    await service.draw({ ...SQUARE, tier: 'hires' });
+    await service.draw({ ...SQUARE, tier: 'hires', loras: ['mossy'] });
+    expect(server.submits().map((r) => r.body!.lora)).toEqual([undefined, [{ path: 'mossy_v1_s1500.safetensors', multiplier: 1 }]]);
+  });
+
+  it('are refused with a change, even on a model that changes pictures and has them', async () => {
+    const catalog = JSON.stringify([{ id: 'klein', recipe: 'flux2-klein-4b', models: KLEIN, loras: [{ name: 'ink', path: 'styles/ink.safetensors' }] }]);
+    const ctx = await setup({ catalog });
+    withLoras(ctx.server);
+    const res = await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', source: PNG, change: CHANGE, loras: ['ink'] });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'LoRAs are only for new pictures.' });
+    // The same LoRA on a new picture from that model is fine.
+    expect((await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', loras: ['ink'] }))).find((e) => e.type === 'done')).toMatchObject({ loras: ['ink'] });
+    expect(ctx.server.submits()).toHaveLength(1);
+  });
+
+  it("are read back from a private chat's drawing when well formed, and only on a drawn one", () => {
+    const base = { prompt: 'x', shape: 'square', state: 'drawn' };
+    expect(readDrawing({ ...base, loras: ['mossy', 'ink'] })).toMatchObject({ loras: ['mossy', 'ink'] });
+    expect(readDrawing({ ...base, loras: ['mossy', 'mossy'] })).not.toHaveProperty('loras');
+    expect(readDrawing({ ...base, loras: ['a b'] })).not.toHaveProperty('loras');
+    expect(readDrawing({ ...base, loras: 'mossy' })).not.toHaveProperty('loras');
+    expect(readDrawing({ ...base, loras: [] })).not.toHaveProperty('loras');
+    expect(readDrawing({ ...base, state: 'offered', loras: ['mossy'] })).not.toHaveProperty('loras');
   });
 });

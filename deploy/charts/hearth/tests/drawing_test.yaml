@@ -153,6 +153,23 @@ tests:
           content: {name: HEARTH_DRAWING_EDIT}
           any: true
         template: api.yaml
+  - it: passes a catalog entry's LoRAs through as they're given
+    documentSelector: {path: kind, value: Deployment}
+    set:
+      drawing.url: "http://192.0.2.20:1234"
+      drawing.catalog:
+        - id: kroma
+          recipe: krea2-turbo
+          models: {diffusion_model: diffusion_models/kroma.gguf}
+          review: true
+          loras: [{name: watercolor, label: Watercolor, path: watercolor_v2.safetensors, strength: 0.8, trigger: wtrclr painting}]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HEARTH_DRAWING_CATALOG
+            value: '[{"id":"kroma","loras":[{"label":"Watercolor","name":"watercolor","path":"watercolor_v2.safetensors","strength":0.8,"trigger":"wtrclr painting"}],"models":{"diffusion_model":"diffusion_models/kroma.gguf"},"recipe":"krea2-turbo","review":true}]'
+        template: api.yaml
   - it: refuses a catalog entry without its files
     set:
       drawing.url: "http://192.0.2.20:1234"

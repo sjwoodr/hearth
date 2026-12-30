@@ -403,6 +403,9 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .drawing-comment { margin: 0.5rem 0 0.2rem; padding-left: 0.6rem; border-left: 3px solid var(--accent); font-size: 0.95rem; overflow-wrap: anywhere; }
 .drawing-comment strong { margin-right: 0.3rem; }
 .drawing-comment-choice { display: flex; align-items: center; gap: 0.45rem; margin: 0.1rem 0 0.5rem; font-size: 0.85rem; color: var(--muted); }
+/* The tier model's LoRAs: a box each, ticked per picture. */
+.drawing-loras { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin: 0.1rem 0 0.4rem; }
+.drawing-lora { display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; }
 .drawing-source { display: block; max-width: min(12rem, 60%); max-height: 9rem; width: auto; height: auto; margin: 0.1rem 0 0.5rem; border-radius: 8px; border: 1px solid var(--border); }
 .drawing-bar { display: flex; align-items: center; gap: 0.5rem; min-height: 1.8rem; }
 .drawing-bar .drawing-remove { margin-left: auto; }

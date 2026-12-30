@@ -425,7 +425,7 @@ sd.cpp versions tested, to go back to if pictures start to differ. Set:
 | Setting | |
 |---|---|
 | `HEARTH_DRAWING_URL` | `sd-server`'s address, e.g. `http://192.168.1.20:1234`. Empty: off. |
-| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. `edits`: whether it can change a picture it's given (default: by recipe, true for `flux2-klein-4b` and `flux3-klein`). Empty: the single model below, hearth's Kroma and FLUX.3. |
+| `HEARTH_DRAWING_CATALOG` | The models hearth can draw with, as JSON: `[{"id": "klein", "label": "FLUX.2 klein 4B", "recipe": "flux2-klein-4b", "models": {"diffusion_model": "…", "llm": "…", "vae": "…"}}, {"id": "kroma", "recipe": "krea2-turbo", "models": {…}, "review": true}]`. Recipes from `/sdcpp/v1/recipes`, file ids from `/sdcpp/v1/model-files`; `steps` and `cfgScale` override the recipe's own. `review: true`: the model's licence asks for a review of what's drawn, so only admins use it. `edits`: whether it can change a picture it's given (default: by recipe, true for `flux2-klein-4b` and `flux3-klein`). `loras`: LoRAs the card offers for that model, each `{"name": "watercolor", "label": "Watercolor", "path": "watercolor_v2.safetensors", "strength": 0.8, "trigger": "wtrclr painting"}` (`path` as the image server's `/sdapi/v1/loras` lists it, `strength` 0 to 2, default 1; `label` defaults to the name; `trigger` optional; see "LoRAs" below). Empty: the single model below, hearth's Kroma and FLUX.3. |
 | `HEARTH_DRAWING_FAST`, `HEARTH_DRAWING_HIRES`, `HEARTH_DRAWING_EDIT` | Each one's starting model, by catalog id: the tiers', and Changes' (the model behind Change it, which must be able to change pictures). Default: the catalog's first for Fast, its second for Hi-Res, Fast's for Changes if it can change pictures (`off`: no Hi-Res, or no Change it). |
 | `HEARTH_DRAWING_FAST_USERS`, `HEARTH_DRAWING_HIRES_USERS`, `HEARTH_DRAWING_EDIT_USERS` | Who may use each to start with: `admins` or `everyone`. Default: `HEARTH_DRAWING_USERS` for Fast, admins for Hi-Res, Fast's for Changes. |
 | `HEARTH_DRAWING_USERS` | Fast's default users when `HEARTH_DRAWING_FAST_USERS` is empty: `admins` (default) or `everyone`. Someone who may use neither tier sees the card without its buttons. |
@@ -455,6 +455,17 @@ only takes effect with a model that doesn't need review. Someone who may use one
 drawing keeps its tier with its seed, so Draw it again uses the same model (a seed repeats a picture only on
 the same model). The server holds one model at a time: the first picture after a switch between tiers waits
 for it to load (up to a minute). Pages already open learn of an admin's change the next time they're opened.
+
+**LoRAs.** A catalog model can list LoRAs (`loras`, above), and the card then shows a box for each one under the tier
+that uses that model, labelled from the catalog. Ticking one adds its trigger words to the start of the description
+(unless they're already in it), so the box you can edit shows exactly what's sent; unticking takes them off again.
+The picture goes to the image server with the LoRA at its strength, the drawing keeps which LoRAs it used with its seed
+(so Draw it again uses them again, and the model reads later that they were used), and the caption names them. They're
+for new pictures only, not Change it. The files live on the image server (its `models/loras`), never in hearth or the
+chart: hearth only names one, and only after that server lists it in `/sdapi/v1/loras`, as a picture naming a file it
+lacks can wedge sd-server. A LoRA the main server lacks sends that picture to the backup if the backup has it; when
+neither has it, the card says so and nothing is sent (and the log says once which server lacks which file). Who may
+tick one follows the tier: a LoRA on a model marked `review` is for admins only, like the model.
 
 The chart's `drawing` values set these (the key from a Secret, `drawing.apiKeySecret`; the backup's under
 `drawing.fallback`). hearth checks the

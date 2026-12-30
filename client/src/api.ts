@@ -282,7 +282,7 @@ export type DrawEvent =
   | { type: 'backup' }
   | ({ type: 'progress' } & DrawProgress)
   | { type: 'working' }
-  | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier; edited?: boolean }
+  | { type: 'done'; image: string; seed: number; width: number; height: number; tier?: Tier; loras?: string[]; edited?: boolean }
   // After the picture: the model's comment as it writes it (when the card asked), then what it saw and said, in full.
   | { type: 'comment'; text: string }
   | { type: 'seen'; seen?: string; comment?: string }
@@ -446,9 +446,9 @@ export const api = {
   lockedSuggestTitle: async (id: number, key: string, avoid: string[], signal: AbortSignal) =>
     (await send('POST', `/api/locked/${id}/title-suggestion`, { key, avoid }, signal)).json() as Promise<{ title: string }>,
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
-  /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. */
+  /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. `loras`: the tier's LoRAs ticked on the card. */
   async *draw(
-    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean },
+    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean; loras?: string[] },
     signal?: AbortSignal,
   ) {
     yield* readEvents<DrawEvent>(await send('POST', '/api/drawing', body, signal));

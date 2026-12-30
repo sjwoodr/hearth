@@ -6,6 +6,9 @@
 // is remembered in this browser. An offer to change a picture (a photo they sent, or one drawn here) offers both:
 // Change it, with the Changes model (an admin's setting, `drawEdit`) and the picture this page still holds (`source`),
 // or Draw a new one from the description, with either tier; without the picture (a reload) there's only drawing it new.
+// LoRAs: a box for each one the chosen tier's model has (the catalog's, set in the chart). Ticking one adds its trigger
+// words to the description, so the box shows exactly what's sent; the picture records which were used, and Draw it again
+// uses them again.
 import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SEED,
@@ -16,7 +19,10 @@ import {
   SHAPE_LABEL,
   SHAPES,
   TIER_LABEL,
+  withoutTrigger,
+  withTrigger,
   type Drawing,
+  type DrawLora,
   type DrawTier,
   type Shape,
   type Tier,
@@ -29,7 +35,10 @@ import { pictureToChange, shapeOf } from './images.ts';
 // chat's are numbered within that chat, so their keys say which (`locked:<chat>:<id>`) to stay apart from stored ones.
 // With its seed and tier, so a card rebuilt from a record that never heard of the picture (a private chat stores none)
 // still knows it was drawn, and with what; how long it took, for the caption; and whether it was a change.
-const drawn = new Map<PictureKey, { url: string; type: string; seed?: number; tier?: Tier; took?: number; backup?: boolean; edited?: boolean; comment?: string }>();
+const drawn = new Map<
+  PictureKey,
+  { url: string; type: string; seed?: number; tier?: Tier; loras?: string[]; took?: number; backup?: boolean; edited?: boolean; comment?: string }
+>();
 // Pictures folded away on this page (the ▸ on their bar), by reply, so a folded one stays folded when you come back.
 const folded = new Set<PictureKey>();
 
@@ -95,8 +104,9 @@ function seedOf(text: string): number | undefined {
  * The caption's first sentence: how long the picture took and its seed. Timed from Draw to the picture, waiting and
  * loading included, as "Answered in" under the reply times only the reply (and Draw another times each picture anew).
  */
-function aboutPicture(took: number | undefined, seed: number | undefined, backup?: boolean, edited?: boolean): string {
-  const time = took !== undefined ? `${edited ? 'Changed' : 'Drawn'} in ${(took / 1000).toFixed(1)} seconds${backup ? ' on the backup server' : ''}` : '';
+function aboutPicture(took: number | undefined, seed: number | undefined, backup?: boolean, edited?: boolean, loras: string[] = []): string {
+  const what = loras.length ? ` with ${loras.join(' and ')}` : '';
+  const time = took !== undefined ? `${edited ? 'Changed' : 'Drawn'} in ${(took / 1000).toFixed(1)} seconds${what}${backup ? ' on the backup server' : ''}` : '';
   if (time) return seed !== undefined ? `${time}, seed ${seed}. ` : `${time}. `;
   return seed !== undefined ? `Seed ${seed}. ` : '';
 }
@@ -199,6 +209,10 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
   const [tier, setTier] = useState<Tier | undefined>(() => tierFor(drawTiers, drawing.tier));
   // What drew the last picture: Draw it again uses it, as a seed only repeats a picture on the same model.
   const [drawnTier, setDrawnTier] = useState<Tier | undefined>(drawing.tier ?? kept?.tier);
+  // The LoRAs ticked for the next picture (a picture drawn earlier keeps its own, as its description has their trigger
+  // words), and the ones the last picture used (Draw it again uses those).
+  const [ticked, setTicked] = useState<string[]>(() => kept?.loras ?? drawing.loras ?? []);
+  const [drawnLoras, setDrawnLoras] = useState<string[]>(kept?.loras ?? drawing.loras ?? []);
   const [picture, setPicture] = useState(kept ?? null);
   const [hidden, setHidden] = useState(() => pictureKey !== undefined && folded.has(pictureKey));
   // Removed with the × on its bar: gone from the page, and the card says so (the same seed draws it again).
@@ -232,6 +246,19 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
     };
   }, [drawing.edit, source, shapePicked]);
 
+  /** A tier's LoRAs (its model's, from the catalog). */
+  const lorasOf = (t: Tier | undefined): DrawLora[] => drawTiers.find((x) => x.id === t)?.loras ?? [];
+  /** Of `names`, the ones the tier's model has. */
+  const onTier = (names: string[], t: Tier | undefined) => names.filter((n) => lorasOf(t).some((l) => l.name === n));
+  /** The labels to say a picture was drawn with. */
+  const labelsOf = (names: string[], t: Tier | undefined) => names.map((n) => lorasOf(t).find((l) => l.name === n)?.label ?? n);
+
+  /** Ticks or unticks a LoRA, adding its trigger words to the description or taking them off. */
+  function tick(lora: DrawLora, on: boolean) {
+    setTicked((now) => (on ? [...now.filter((n) => n !== lora.name), lora.name] : now.filter((n) => n !== lora.name)));
+    setPrompt((p) => (on ? withTrigger(p, lora.trigger) : withoutTrigger(p, lora.trigger)));
+  }
+
   /** The offer's own fields, kept on whatever becomes of the card. */
   const offer = drawing.edit ? { edit: drawing.edit, change: change.trim() || drawing.prompt } : {};
 
@@ -259,10 +286,13 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
           throw new Error('gone');
         });
       }
+      // The LoRAs: the ones ticked, or for the same picture again the ones it used, as far as the tier still has them.
+      const loras = mode === 'new' ? onTier(again !== undefined ? drawnLoras : ticked, use) : [];
       const body = {
         prompt: prompt.trim(),
         shape,
         ...(mode === 'new' && use ? { tier: use } : {}),
+        ...(loras.length ? { loras } : {}),
         ...(messageId !== undefined ? { messageId } : {}),
         seed: again ?? seedOf(nextSeed) ?? randomSeed(),
         ...(picture ? { source: picture, change: change.trim() } : {}),
@@ -283,7 +313,15 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
           if (pictureKey !== undefined) {
             const old = drawn.get(pictureKey);
             if (old) URL.revokeObjectURL(old.url);
-            drawn.set(pictureKey, { ...made, seed: event.seed, took: ms, backup, edited, ...(event.tier ?? use ? { tier: event.tier ?? use } : {}) });
+            drawn.set(pictureKey, {
+              ...made,
+              seed: event.seed,
+              took: ms,
+              backup,
+              edited,
+              ...(event.tier ?? use ? { tier: event.tier ?? use } : {}),
+              ...(event.loras?.length ? { loras: event.loras } : {}),
+            });
             picturesChanged();
           }
           setPicture(made);
@@ -295,6 +333,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
           setSeed(event.seed);
           setNextSeed(String(randomSeed()));
           setDrawnTier(event.tier ?? use);
+          setDrawnLoras(event.loras ?? []);
           setState('drawn');
           // The picture is in: the card is free again while the assistant looks at it (and comments, if asked).
           setWorking(null);
@@ -306,6 +345,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
             state: 'drawn',
             seed: event.seed,
             ...(event.tier ?? use ? { tier: event.tier ?? use } : {}),
+            ...(event.loras?.length ? { loras: event.loras } : {}),
             ...offer,
             ...(edited ? { edited: true } : {}),
           };
@@ -346,6 +386,10 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
   }
 
   function chooseTier(t: Tier) {
+    // LoRAs the new tier's model doesn't have come off, trigger words and all.
+    lorasOf(tier)
+      .filter((l) => ticked.includes(l.name) && !lorasOf(t).some((x) => x.name === l.name))
+      .forEach((l) => tick(l, false));
     setTier(t);
     try {
       localStorage.setItem(TIER_KEY, t);
@@ -443,7 +487,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
             </button>
           )}
           <span className="small muted">
-            {aboutPicture(took, seed, byBackup, editedLast)}Not kept anywhere: download it to keep it.
+            {aboutPicture(took, seed, byBackup, editedLast, labelsOf(drawnLoras, drawnTier))}Not kept anywhere: download it to keep it.
           </span>
           {canDraw && !working && <SeedBox value={nextSeed} onChange={setNextSeed} disabled={!!working} />}
           {canDraw && !working && (
@@ -587,6 +631,16 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
                 >
                   {TIER_LABEL[t.id]}
                 </button>
+              ))}
+            </div>
+          )}
+          {!changing && lorasOf(tier).length > 0 && (
+            <div className="drawing-loras" role="group" aria-label="LoRAs">
+              {lorasOf(tier).map((l) => (
+                <label key={l.name} className="check drawing-lora" title={l.trigger ? `A LoRA: adds “${l.trigger}” to the description` : 'A LoRA'}>
+                  <input type="checkbox" checked={ticked.includes(l.name)} disabled={!!working} onChange={(e) => tick(l, e.target.checked)} />
+                  {l.label}
+                </label>
               ))}
             </div>
           )}

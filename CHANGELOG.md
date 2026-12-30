@@ -21,6 +21,14 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.19.0] - 2026-12-29
+
+- **Pictures can use a LoRA.** Admins can list LoRAs for a drawing model in the catalog (the chart's
+  `drawing.catalog`, each one's file on the image server), and the picture card then shows a box for each one under
+  the tier that uses that model. Ticking it adds the LoRA's trigger words to the description, so you see exactly what's
+  sent, and the picture is drawn with it; Draw it again uses it again, and the caption says it was used. A LoRA follows
+  its model: on a model only admins may use, only admins see it.
+
 ## [0.18.0] - 2026-12-06
 
 - **Replies don't stop to re-read your chat.** hearth can now keep chat replies and its background work (memories,

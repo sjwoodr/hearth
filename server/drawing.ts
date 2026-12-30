@@ -29,11 +29,13 @@ type Env = { Variables: { user: SessionUser } };
 import {
   DRAWING_ROLES,
   isEditSource,
+  isLoraName,
   isSeed,
   isShape,
   isTier,
   MAX_COMMENT_CHARS,
   MAX_DRAWING_PROMPT_CHARS,
+  MAX_PICTURE_LORAS,
   MAX_SEED,
   MAX_SEEN_CHARS,
   randomSeed,
@@ -41,9 +43,11 @@ import {
   SHAPES,
   TIER_LABEL,
   TIERS,
+  withTrigger,
   type Drawing,
   type DrawingRole,
   type DrawingState,
+  type DrawLora,
   type DrawTier,
   type EditSource,
   type Shape,
@@ -71,7 +75,15 @@ export type DrawingModel = {
   review: boolean;
   /** It can change a picture it's given (sd-server's ref_images): FLUX.2 klein can, Kroma can't. */
   edits: boolean;
+  /** LoRAs to draw with, each ticked per picture on the card (only the catalog lists them). */
+  loras?: DrawingLora[];
 };
+/**
+ * A LoRA for a catalog model: its file as the image server's GET /sdapi/v1/loras lists it (`path`, a file in its
+ * models/loras), sent as sd-server's `lora` with its `strength` (0 to 2). The file stays on the image server; hearth only
+ * names it, and only once that server lists it (a picture naming a file it lacks can wedge sd-server).
+ */
+export type DrawingLora = DrawLora & { path: string; strength: number };
 /** A tier's model, or the model that changes pictures (none: off; Hi-Res and Changes only), and who may use it. */
 export type TierSetting = { model: string | null; users: DrawingUsers };
 /** What an admin sets: Fast, Hi-Res and Changes (shared/drawing.ts, DRAWING_ROLES). */
@@ -187,9 +199,10 @@ export function editNote(name: string, history: ChatMessage[]): string {
 function outcome(drawing: Drawing): string {
   if (drawing.state !== 'drawn') return OUTCOME[drawing.state];
   const what = drawing.edit ? (drawing.edited ? EDITED : DRAWN_NEW) : OUTCOME.drawn;
+  const loras = drawing.loras?.length ? `\nIt was drawn with the LoRA${drawing.loras.length > 1 ? 's' : ''} ${drawing.loras.join(', ')}.` : '';
   const seen = drawing.seen ? `\nYou looked at the picture. It shows: ${drawing.seen}` : '';
   const said = drawing.comment ? `\nYou told them: ${drawing.comment}` : '';
-  return what + seen + said;
+  return what + loras + seen + said;
 }
 
 /**
@@ -224,6 +237,11 @@ export function getDrawing(db: DB, userId: number, messageId: number): Drawing |
 export const parseDrawing = (json: string | null): Drawing | null => (json ? (JSON.parse(json) as Drawing) : null);
 
 const STATES: readonly DrawingState[] = ['offered', 'drawn', 'declined'];
+/** LoRA names as a page or a request sends them: a list of up to MAX_PICTURE_LORAS different names, else undefined. */
+function loraNames(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_PICTURE_LORAS || !value.every(isLoraName)) return undefined;
+  return new Set(value).size === value.length ? value : undefined;
+}
 /** A drawing as a browser sends it back with a private chat's history; null if it isn't a well-formed one. */
 export function readDrawing(value: unknown): Drawing | null {
   const d = value as Partial<Drawing> | null;
@@ -233,7 +251,15 @@ export function readDrawing(value: unknown): Drawing | null {
   const looked = (value: unknown, max: number) => (typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : undefined);
   const seen = d.state === 'drawn' ? looked(d.seen, MAX_SEEN_CHARS) : undefined;
   const comment = d.state === 'drawn' ? looked(d.comment, MAX_COMMENT_CHARS) : undefined;
-  const read: Drawing = { prompt, shape: d.shape, state: d.state as DrawingState, ...(seen ? { seen } : {}), ...(comment ? { comment } : {}) };
+  const loras = d.state === 'drawn' ? loraNames(d.loras) : undefined;
+  const read: Drawing = {
+    prompt,
+    shape: d.shape,
+    state: d.state as DrawingState,
+    ...(loras?.length ? { loras } : {}),
+    ...(seen ? { seen } : {}),
+    ...(comment ? { comment } : {}),
+  };
   if (!isEditSource(d.edit)) return read;
   const change = typeof d.change === 'string' ? d.change.trim() : '';
   return {
@@ -334,8 +360,11 @@ export type DrawProgress =
   | { stage: 'drawing'; step: number; steps: number }
   | { stage: 'finishing' };
 
-/** `source`: the picture to change (PNG or JPEG, base64), sent as sd-server's ref_images; only to a model that edits. */
-export type DrawJob = { prompt: string; width: number; height: number; seed: number; tier?: Tier; source?: string };
+/**
+ * `source`: the picture to change (PNG or JPEG, base64), sent as sd-server's ref_images; only to a model that edits.
+ * `loras`: names of the tier model's LoRAs to draw with (new pictures only); their trigger words join the prompt.
+ */
+export type DrawJob = { prompt: string; width: number; height: number; seed: number; tier?: Tier; source?: string; loras?: string[] };
 export type DrawEvents = {
   onProgress?: (p: DrawProgress) => void;
   /** Said once, when the backup server takes the picture (the main one is off): it'll take minutes. */
@@ -397,7 +426,7 @@ export type DrawingConfig = {
   kroma?: { recipe: string; models: string };
   /** hearth's FLUX.3 Image Klein (config.ts), in the catalog the same way: never a default, an admin's choice. */
   flux3?: { recipe: string; models: string };
-  /** HEARTH_DRAWING_CATALOG: a JSON list of models (id, label, recipe, models, review, edits, steps, cfgScale). Empty: the configured model above, hearth's Kroma and FLUX.3. */
+  /** HEARTH_DRAWING_CATALOG: a JSON list of models (id, label, recipe, models, review, edits, steps, cfgScale, loras). Empty: the configured model above, hearth's Kroma and FLUX.3. */
   catalog?: string;
   /** Each tier's default model id and who may use it (HEARTH_DRAWING_FAST, _FAST_USERS, _HIRES, _HIRES_USERS; "off" turns Hi-Res off). */
   fast?: { model?: string; users?: DrawingUsers };
@@ -441,6 +470,7 @@ function catalogEntry(raw: unknown, at: number): DrawingModel {
   if (!models) throw new Error(`${where} (${e.id}) names no files (models).`);
   const steps = Number(e.steps) || undefined;
   const cfgScale = Number(e.cfgScale) || undefined;
+  const loras = catalogLoras(e.loras, `${where} (${e.id})`);
   return {
     id: e.id,
     label: typeof e.label === 'string' && e.label.trim() ? e.label.trim() : labelFor(e.recipe),
@@ -450,7 +480,35 @@ function catalogEntry(raw: unknown, at: number): DrawingModel {
     ...(cfgScale ? { cfgScale } : {}),
     review: e.review === true,
     edits: typeof e.edits === 'boolean' ? e.edits : EDIT_RECIPES.has(e.recipe),
+    ...(loras.length ? { loras } : {}),
   };
+}
+
+/**
+ * A catalog entry's `loras`: [{name, label?, path, strength?, trigger?}], each a LoRA file on the image server (`path`,
+ * as its /sdapi/v1/loras lists it) at `strength` (0 to 2, default 1), with the words it was trained on (`trigger`).
+ * Throws on anything malformed, as the rest of the catalog does.
+ */
+function catalogLoras(raw: unknown, where: string): DrawingLora[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error(`${where}: loras must be a list.`);
+  const loras = raw.map((l: unknown, i): DrawingLora => {
+    const e = l as Record<string, unknown> | null;
+    const at = `${where} LoRA ${i + 1}`;
+    if (!e || typeof e !== 'object') throw new Error(`${at} isn't an object.`);
+    if (!isLoraName(e.name)) throw new Error(`${at}: name must be a word like watercolor.`);
+    if (typeof e.path !== 'string' || !e.path.trim() || e.path.length > 200) throw new Error(`${at} (${e.name}) names no file (path).`);
+    const strength = e.strength === undefined ? 1 : e.strength;
+    if (typeof strength !== 'number' || !(strength >= 0 && strength <= 2)) throw new Error(`${at} (${e.name}): strength must be a number from 0 to 2.`);
+    if (e.trigger !== undefined && (typeof e.trigger !== 'string' || e.trigger.trim().length > 200)) throw new Error(`${at} (${e.name}): trigger must be some words.`);
+    const label = typeof e.label === 'string' && e.label.trim() ? e.label.trim() : e.name;
+    const trigger = typeof e.trigger === 'string' ? e.trigger.trim() : '';
+    return { name: e.name, label, path: e.path.trim(), strength, ...(trigger ? { trigger } : {}) };
+  });
+  const names = loras.map((l) => l.name);
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) throw new Error(`${where} names the LoRA ${twice} twice.`);
+  return loras;
 }
 
 /**
@@ -583,11 +641,13 @@ class Unreachable extends Error {}
 
 type ImageHost = {
   backup: boolean;
-  /** Whether it answers and has `m`'s recipe and every file, asked at most every 30 seconds per model. */
-  available: (m: DrawingModel) => Promise<boolean>;
-  /** Draws with `m`; throws Unreachable when the picture couldn't be submitted. */
-  draw: (m: DrawingModel, job: DrawJob, events: DrawEvents) => Promise<string>;
+  /** Whether it answers and has `m`'s recipe and every file (and each of `loras`), asked at most every 30 seconds per model. */
+  available: (m: DrawingModel, loras?: DrawingLora[]) => Promise<boolean>;
+  /** Draws with `m` and `loras`; throws Unreachable when the picture couldn't be submitted. Never sends a LoRA it doesn't list. */
+  draw: (m: DrawingModel, job: DrawJob, events: DrawEvents, loras: DrawingLora[]) => Promise<string>;
 };
+/** What a check found: whether the server can draw the model, and (for a model with LoRAs) which LoRA files it has. */
+type HostState = { up: boolean; loras?: Set<string> };
 
 /** One sd-server: its key, what it has, and its job API. The backup gets longer for a picture, and its own log lines. */
 function imageHost(
@@ -602,32 +662,54 @@ function imageHost(
     fetcher(`${base}${path}`, { ...init, headers: { ...headers, ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(timeout) });
 
   // Per model: a check that finishes after a switch doesn't speak for the new one.
-  let known: { up: boolean; at: number; model: string } | undefined;
-  let checking: { model: string; run: Promise<boolean> } | undefined;
+  let known: (HostState & { at: number; model: string }) | undefined;
+  let checking: { model: string; run: Promise<HostState> } | undefined;
   // Said once each time it changes, so a wrong key or a missing file shows up in the log without repeating.
   let lastProblem: string | undefined;
   const report = (problem: string | undefined) => {
     if (problem !== lastProblem && problem) console.error(`drawing: the ${backup ? 'backup ' : ''}image server can't draw: ${problem}`);
     lastProblem = problem;
   };
-  const check = async (m: DrawingModel): Promise<boolean> => {
+  const down: HostState = { up: false };
+  const check = async (m: DrawingModel): Promise<HostState> => {
     try {
       const [recipes, files] = await Promise.all([call('/sdcpp/v1/recipes', {}, CHECK_TIMEOUT_MS), call('/sdcpp/v1/model-files', {}, CHECK_TIMEOUT_MS)]);
       if (recipes.status === 401 || files.status === 401)
-        return report(`it refused hearth's key (${backup ? 'HEARTH_DRAWING_FALLBACK_API_KEY' : 'HEARTH_DRAWING_API_KEY'})`), false;
-      if (!recipes.ok || !files.ok) return report(`it answered ${recipes.ok ? files.status : recipes.status}`), false;
+        return report(`it refused hearth's key (${backup ? 'HEARTH_DRAWING_FALLBACK_API_KEY' : 'HEARTH_DRAWING_API_KEY'})`), down;
+      if (!recipes.ok || !files.ok) return report(`it answered ${recipes.ok ? files.status : recipes.status}`), down;
       const listed = ((await recipes.json()) as { recipes?: { id?: string }[] }).recipes ?? [];
       const present = new Set((((await files.json()) as { files?: { id?: string }[] }).files ?? []).map((f) => f.id));
-      if (!listed.some((r) => r.id === m.recipe)) return report(`it has no recipe ${m.recipe}`), false;
+      if (!listed.some((r) => r.id === m.recipe)) return report(`it has no recipe ${m.recipe}`), down;
       const missing = Object.values(m.models).filter((id) => !present.has(id));
-      if (missing.length) return report(`it has no file ${missing.join(', ')}`), false;
-      report(undefined);
-      return true;
+      if (missing.length) return report(`it has no file ${missing.join(', ')}`), down;
+      if (!m.loras?.length) return report(undefined), { up: true };
+      // The model's LoRAs, as its models/loras holds them: one it lacks only stops pictures that use it.
+      const res = await call('/sdapi/v1/loras', {}, CHECK_TIMEOUT_MS);
+      const loras = new Set(res.ok ? ((await res.json()) as { path?: string }[]).map((l) => l?.path).filter((p): p is string => typeof p === 'string') : []);
+      const lacking = m.loras.filter((l) => !loras.has(l.path));
+      report(!res.ok ? `it didn't list its LoRAs (it answered ${res.status})` : lacking.length ? `it has no LoRA ${lacking.map((l) => l.path).join(', ')}` : undefined);
+      return { up: true, loras };
     } catch {
       // Switched off or unreachable: the usual state for a laptop, not worth a log line.
-      return false;
+      return down;
     }
   };
+  /** What the server has for `m`: a recent check's answer, else a new check (one at a time per model). */
+  const stateOf = (m: DrawingModel): Promise<HostState> => {
+    // An answer without LoRAs (a submit, not a check) doesn't speak for a model that has them.
+    if (known && known.model === m.id && now() - known.at < CHECK_EVERY_MS && (known.loras || !m.loras?.length || !known.up)) return Promise.resolve(known);
+    if (checking?.model !== m.id) {
+      // Kept per model, so an answer for one tier's model never stands in for another's.
+      const run: Promise<HostState> = check(m).then((state) => {
+        known = { ...state, at: now(), model: m.id };
+        if (checking?.run === run) checking = undefined;
+        return state;
+      });
+      checking = { model: m.id, run };
+    }
+    return checking.run;
+  };
+  const lacks = (state: HostState, loras: DrawingLora[]) => loras.filter((l) => !state.loras?.has(l.path));
   const cancel = (id: string) => void call(`/sdcpp/v1/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => undefined);
   const gone = (model: string, unsent = false) => {
     known = { up: false, at: now(), model };
@@ -639,20 +721,19 @@ function imageHost(
 
   return {
     backup,
-    async available(m) {
-      if (known && known.model === m.id && now() - known.at < CHECK_EVERY_MS) return known.up;
-      if (checking?.model !== m.id) {
-        // Kept per model, so an answer for one tier's model never stands in for another's.
-        const run: Promise<boolean> = check(m).then((up) => {
-          known = { up, at: now(), model: m.id };
-          if (checking?.run === run) checking = undefined;
-          return up;
-        });
-        checking = { model: m.id, run };
-      }
-      return checking.run;
+    async available(m, loras = []) {
+      const state = await stateOf(m);
+      return state.up && !lacks(state, loras).length;
     },
-    async draw(m, job, events) {
+    async draw(m, job, events, loras) {
+      // A LoRA goes out only once this server has listed it: a picture naming a file it lacks can wedge sd-server.
+      if (loras.length) {
+        const state = await stateOf(m);
+        if (!state.up) throw gone(m.id, true);
+        const missing = lacks(state, loras);
+        if (missing.length)
+          throw new Error(`The ${backup ? 'backup ' : ''}image server doesn't have the LoRA ${missing.map((l) => l.label).join(', ')}.`);
+      }
       const sample = {
         ...(m.steps ? { sample_steps: m.steps } : {}),
         ...(m.cfgScale ? { guidance: { txt_cfg: m.cfgScale } } : {}),
@@ -671,6 +752,7 @@ function imageHost(
             output_format: 'png',
             ...(Object.keys(sample).length ? { sample_params: sample } : {}),
             ...(job.source ? { ref_images: [job.source] } : {}),
+            ...(loras.length ? { lora: loras.map((l) => ({ path: l.path, multiplier: l.strength })) } : {}),
             model: { recipe: m.recipe, models: m.models },
           }),
         });
@@ -686,7 +768,8 @@ function imageHost(
       }
       const { id } = (await submitted.json()) as { id?: string };
       if (!id) throw new Error('The image server gave no job for the picture.');
-      known = { up: true, at: now(), model: m.id };
+      // It took the picture, so it's up; what it had in models/loras stays as last checked.
+      known = { up: true, at: now(), model: m.id, ...(known?.model === m.id && known.loras ? { loras: known.loras } : {}) };
       const deadline = now() + (backup ? BACKUP_DRAW_TIMEOUT_MS : DRAW_TIMEOUT_MS);
       let said = '';
       let failures = 0;
@@ -765,7 +848,9 @@ export function drawingService(
   const tiersFor = (user: SessionUser): DrawTier[] =>
     TIERS.filter((t) => mayUse(user, t)).map((t) => {
       const m = modelOf(t)!;
-      return { id: t, model: m.label, ...(m.edits ? { edits: true } : {}) };
+      // The card's boxes: never the file or its strength, which stay between hearth and the image server.
+      const loras = m.loras?.map(({ name, label, trigger }) => ({ name, label, ...(trigger ? { trigger } : {}) }));
+      return { id: t, model: m.label, ...(m.edits ? { edits: true } : {}), ...(loras?.length ? { loras } : {}) };
     });
   const io = { fetcher, now, pollMs };
   const main = imageHost(config.url, config.apiKey, false, io);
@@ -815,16 +900,24 @@ export function drawingService(
       const m = modelOf(role);
       if (!m) throw new Error(`${ROLE_LABEL[role]} is switched off.`);
       if (job.source && !m.edits) throw new Error(`${m.label} can't change pictures.`);
-      // The main server, unless it can't draw this model and the backup can. One that turns out to be switched off
-      // when the picture is handed over passes it to the backup; a picture that fails later on the way fails.
-      const host = !backup || (await main.available(m)) || !(await backup.available(m)) ? main : backup;
+      // LoRAs are the tier model's own, for new pictures; their trigger words join the description if it lacks them.
+      if (job.source && job.loras?.length) throw new Error('LoRAs are only for new pictures.');
+      const loras = (job.loras ?? []).map((name) => {
+        const lora = m.loras?.find((l) => l.name === name);
+        if (!lora) throw new Error(`${m.label} has no LoRA called ${name}.`);
+        return lora;
+      });
+      const asked = { ...job, prompt: loras.reduce((p, l) => withTrigger(p, l.trigger), job.prompt) };
+      // The main server, unless it can't draw this model (with these LoRAs) and the backup can. One that turns out to
+      // be switched off when the picture is handed over passes it to the backup; a picture that fails later on the way fails.
+      const host = !backup || (await main.available(m, loras)) || !(await backup.available(m, loras)) ? main : backup;
       if (host.backup) events.onBackup?.();
       try {
-        return await host.draw(m, job, events);
+        return await host.draw(m, asked, events, loras);
       } catch (err) {
-        if (!(err instanceof Unreachable) || host.backup || !backup || !(await backup.available(m))) throw err;
+        if (!(err instanceof Unreachable) || host.backup || !backup || !(await backup.available(m, loras))) throw err;
         events.onBackup?.();
-        return backup.draw(m, job, events);
+        return backup.draw(m, asked, events, loras);
       }
     },
   };
@@ -911,6 +1004,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       source?: unknown;
       change?: unknown;
       comment?: unknown;
+      loras?: unknown;
     } | null;
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS)
@@ -937,6 +1031,17 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     if (source && !service.editFor(user))
       return c.json({ error: service.tiers().edit.model ? 'Changing pictures is only for admins here.' : 'Changing pictures is switched off.' }, 403);
     if (!source && !service.mayUse(user, tier)) return c.json({ error: `${TIER_LABEL[tier]} is only for admins here.` }, 403);
+    // The LoRAs ticked on the card: the tier model's own, for a new picture.
+    let loras: string[] = [];
+    if (body.loras !== undefined) {
+      const names = loraNames(body.loras);
+      if (!names) return c.json({ error: `Choose up to ${MAX_PICTURE_LORAS} different LoRAs.` }, 400);
+      if (source && names.length) return c.json({ error: 'LoRAs are only for new pictures.' }, 400);
+      const offeredHere = service.tiersFor(user).find((t) => t.id === tier)?.loras ?? [];
+      const unknown = names.find((n) => !offeredHere.some((l) => l.name === n));
+      if (unknown) return c.json({ error: `${TIER_LABEL[tier]} has no LoRA called ${unknown}.` }, 400);
+      loras = names;
+    }
     const messageId = body.messageId === undefined ? undefined : parseMessageId(body.messageId);
     if (body.messageId !== undefined && !messageId) return c.json({ error: 'Not found' }, 404);
     const offered = messageId ? getDrawing(db, user.id, messageId) : undefined;
@@ -958,12 +1063,13 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       // Something every few seconds, so no proxy on the way takes a long load for a dead connection.
       const alive = setInterval(() => void send({ type: 'working' }), KEEPALIVE_MS);
       try {
+        const used = loras.length ? { loras } : {};
         const image = await service.draw(
-          { prompt: change ?? prompt, width, height, seed, tier, ...(source ? { source } : {}) },
+          { prompt: change ?? prompt, width, height, seed, tier, ...(source ? { source } : {}), ...used },
           { onProgress: (p) => void send({ type: 'progress', ...p }), onBackup: () => void send({ type: 'backup' }), signal: stop.signal },
         );
-        if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed, tier, ...kept, ...(source ? { edited: true } : {}) });
-        await send({ type: 'done', image, seed, width, height, tier, ...(source ? { edited: true } : {}) });
+        if (messageId) setDrawing(db, user.id, messageId, { prompt, shape, state: 'drawn', seed, tier, ...used, ...kept, ...(source ? { edited: true } : {}) });
+        await send({ type: 'done', image, seed, width, height, tier, ...used, ...(source ? { edited: true } : {}) });
         // A stored chat's look is kept even if the page goes away; a private chat's goes only to the page, so it stops with it.
         if (eyes) await look({ image, asked: change ?? prompt, seed, user, messageId, wantsComment: body.comment === true, send, ...(messageId ? {} : { signal: stop.signal }) });
       } catch (err) {
