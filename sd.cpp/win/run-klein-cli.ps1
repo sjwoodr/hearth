@@ -16,7 +16,6 @@
 # at -LoraStrength (0 to 2, default 1). It must be made for FLUX.2 klein 4B, the model this script runs:
 # one for klein 9B, FLUX.3 or FLUX.1 won't fit. The server lists a LoRA as soon as it's in the folder, and the script
 # checks it's there before sending anything (it names the ones the server has if not). It works with -In.
-# run-flux3-cli.ps1 is the same for FLUX.3; run-kroma-cli.ps1 the same without -In, for Kroma (which can't change one).
 param(
   [string]$Prompt = 'Draw a picture of a football player flexing above an opponent who is lying face down on the football field, in a large stadium setting with a full crowd.',
   [string[]]$In = @(),                 # the picture(s) to change; none: text to image

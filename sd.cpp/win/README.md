@@ -12,9 +12,7 @@ it, in `C:\sd`.
 | `stop-sd-cpp.ps1` | Stops the task and any sd-server on port 1234. |
 | `logs-sd-cpp.ps1` | Shows the log and follows it (`-Tail 200`, `-NoFollow`, `-Previous`). |
 | `status-sd-cpp.ps1` | Running or not, which build, uptime, priority, RAM, the GPU memory it holds and whether it's busy. Exit 0 when running, 3 when not. |
-| `run-klein-cli.ps1`, `run-kroma-cli.ps1`, `run-flux3-cli.ps1` | Draw one picture on the running server with FLUX.2 klein, Kroma or FLUX.3 Image Klein, over the same API as hearth, into `out\` (below); klein's and FLUX.3's also change pictures you give them (`-In`). |
-| `run-kroma-edit-cli.ps1` | Changes a picture with Kroma and a non-commercial edit LoRA, for trying edits by hand (below); hearth doesn't use it. |
-| `run-klein9b-cli.ps1` | Draws one picture with FLUX.2 klein 9B (BFL's non-commercial licence, so for trying by hand; hearth doesn't use it), from a prompt only, with `-Lora` for LoRAs made for klein 9B. Its first lines say which files it needs (the setup doesn't fetch them). |
+| `run-klein-cli.ps1` | Draws one picture on the running server with FLUX.2 klein, over the same API as hearth, into `out\` (below): a check that the server works. It also changes pictures you give it (`-In`). |
 
 The scripts find everything relative to their own folder, so a root other than `C:\sd` works too
 (`-Root`), but there's one task name and one port per machine.
@@ -83,18 +81,17 @@ much the same, with a higher cap: hearth leaves who may use it to the admin, in 
 
 ## Drawing a picture from the command line
 
-`run-klein-cli.ps1`, `run-kroma-cli.ps1` and `run-flux3-cli.ps1` draw one picture on the running server
-(`start-sd-cpp.ps1`), the way hearth does: they check that the server has the model's recipe and files, send a request
-naming them (so the server loads that model for it), and poll the job until the picture is done, with each stage and
-its time. With no options they draw a test prompt at seed 42, 1024x768.
+`run-klein-cli.ps1` draws one picture on the running server (`start-sd-cpp.ps1`), the way hearth does: it checks that
+the server has klein's recipe and files, sends a request naming them (so the server loads that model for it), and
+polls the job until the picture is done, with each stage and its time. With no options it draws a test prompt at seed
+42, 1024x768.
 
 ```powershell
 C:\sd\run-klein-cli.ps1
-C:\sd\run-kroma-cli.ps1 -Prompt "a lighthouse at dusk, oil painting" -Seed 7 -Shape portrait -Open
+C:\sd\run-klein-cli.ps1 -Prompt "a lighthouse at dusk, oil painting" -Seed 7 -Shape portrait -Open
 C:\sd\run-klein-cli.ps1 -Seed -1                     # a random seed, printed and in the file name
-C:\sd\run-kroma-cli.ps1 -Server http://<machine>:1234 -KeyFile <its api-key.txt>   # another machine's server
+C:\sd\run-klein-cli.ps1 -Server http://<machine>:1234 -KeyFile <its api-key.txt>   # another machine's server
 C:\sd\run-klein-cli.ps1 -In photo.jpg -Prompt "Make it a snowy evening. Keep everything else the same."
-C:\sd\run-flux3-cli.ps1 -In scene.png,person.png -Prompt "Put the person from the second picture into the first."
 ```
 
 | Option | |
@@ -102,56 +99,21 @@ C:\sd\run-flux3-cli.ps1 -In scene.png,person.png -Prompt "Put the person from th
 | `-Prompt` | What to draw. |
 | `-Seed` | 42 by default; below 0 picks one at random. The same prompt, seed, shape and model draw the same picture again. |
 | `-Shape landscape\|square\|portrait` | 1024x768 (the default), 1024x1024 or 768x1024, hearth's three shapes. |
-| `-Steps` | Overrides the recipe's steps (klein 4, Kroma 8). |
+| `-Steps` | Overrides the recipe's 4 steps. |
 | `-Out` | Where to save the PNG. By default `out\<model>-<date>-<time>-seed<N>.png` beside the script. |
 | `-Server`, `-KeyFile` | `http://127.0.0.1:1234` and `api-key.txt` beside the script by default. A machine's name works: the script looks up its address (see Notes). |
 | `-Open` | Opens the picture when it's done. |
-| `-Uncensored` (FLUX.3 only) | Draws with AtomicChat's FLUX.3 files instead, to compare them with the same prompt and seed: their Q8_0 of the model (the same weights, quantized by them) and their Qwen3-VL-4B-Instruct with its refusal direction projected out of the weights (Apache 2.0). The setup doesn't fetch them: put [their](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF) `FLUX-3-Image-Klein-Q8_0.gguf` in `models\diffusion_models\` as `flux-3-image-klein-atomicchat-Q8_0.gguf` (on Windows its own name is the same file as the stock one) and [the encoder](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF) `Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf` in `models\text_encoders\`, then restart the server. The picture is saved as `flux3-uncensored-...`. hearth doesn't use them. |
-| `-In` (klein and FLUX.3) | Pictures to change, up to 10 (`-In scene.png,person.png`). Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG, so a photo's metadata (GPS included) stays on this machine. The result takes the first one's shape unless `-Shape` says otherwise; with `-In`, `-Prompt` says what to change. |
-| `-Lora`, `-LoraStrength` (klein, klein 9B, FLUX.3, Kroma) | A LoRA from the server's `models\loras`, named as `GET /sdapi/v1/loras` lists it, at a strength from 0 to 2 (default 1). It must be made for that model (klein 4B, klein 9B, FLUX.3 / Klein Base, or Krea 2 for Kroma, where Kroma's card says ones trained on Kroma's base carry over): one for another won't fit, and nothing checks that. The script checks the server lists it before sending anything. On the laptop, FLUX.3 with a relighting LoRA took ~3.4 s a step instead of ~2.5 (sd.cpp applies a LoRA as it draws). |
+| `-In` | Pictures to change, up to 10 (`-In scene.png,person.png`). Each is turned upright by its orientation tag, shrunk to about one megapixel and sent as PNG, so a photo's metadata (GPS included) stays on this machine. The result takes the first one's shape unless `-Shape` says otherwise; with `-In`, `-Prompt` says what to change. |
+| `-Lora`, `-LoraStrength` | A LoRA made for klein 4B from the server's `models\loras`, named as `GET /sdapi/v1/loras` lists it, at a strength from 0 to 2 (default 1). The script checks the server lists it before sending anything. |
 
 Ctrl-C cancels the job on the server. A refused key, a model the server doesn't have, a server that doesn't answer
-or one that stops answering ends the script with a message and exit code 1. klein's and FLUX.3's scripts are the same apart from
-the model block at the top, and Kroma's is the same without `-In` (Kroma alone can't change a picture), so each works
-on its own. klein on the laptop: a change at 1024x768 ~14 s warm, ~24 s with the model loading first. FLUX.3: a plain picture
-~31 s, a change at 1168x880 ~69 s (16 steps, ~3.4 s a step with a picture to change). Tested in Windows PowerShell 5.1 against the Linux backup's sd-server (a Radeon 780M):
-48 s with klein and 193 s with Kroma for a 1024x768 picture, both cold, and Ctrl-C stopped the job on the server;
-and on the GPU laptop itself: klein 8.6 s warm, Kroma 65.4 s including the switch from klein. The same request from
+or one that stops answering ends the script with a message and exit code 1. On the laptop: 8.6 s warm, a change at
+1024x768 ~14 s warm and ~24 s with the model loading first. Tested in Windows PowerShell 5.1 against the Linux backup's
+sd-server (a Radeon 780M): 48 s cold, and Ctrl-C stopped the job on the server. The same request from
 `run-klein-cli.sh` on Linux drew a byte-identical picture.
 
-### Changing a picture with Kroma and an edit LoRA
-
-`run-kroma-edit-cli.ps1` changes a picture with Kroma and a community LoRA, the Krea 2 General Edit V2, for trying
-edits by hand. hearth doesn't use it: the LoRA is free for non-commercial use only. It sends sd-server's Krea 2 edit
-recipe (`krea2-turbo-edit`) with Kroma's files, Qwen3-VL-4B's vision projector in the `llm_vision` slot and the LoRA,
-and otherwise works like FLUX.3's script with `-In`, except that `-In` and `-Prompt` are required, and `-LoraStrength`
-(0 to 2, default 1) sets the LoRA's weight. `-Lora` picks another edit LoRA by the name `GET /sdapi/v1/loras` lists,
-such as the same author's Krea 2 Identity Edit V2, which puts the person from one photo into a new scene, pose, outfit
-or light. Its card advises saying how much of the person shows ("full body", "sitting cross-legged on a log"),
-describing the outfit concretely, and saying where light lands. Use one of the two LoRAs at a time.
-
-```powershell
-C:\sd\run-kroma-edit-cli.ps1 -In photo.jpg -Prompt "Make it a snowy evening. Keep everything else the same."
-C:\sd\run-kroma-edit-cli.ps1 -In photo.jpg -Prompt "..." -Seed 7 -LoraStrength 0.8 -Open
-C:\sd\run-kroma-edit-cli.ps1 -In me.jpg -Lora krea2_identity_edit_v2.safetensors -Prompt "Full body, ..."
-```
-
-The setup doesn't fetch these files; put them in `models\` by hand (the identity LoRA only if you use it):
-
-| File | From | Licence |
-|---|---|---|
-| `text_encoders\mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf` (0.45 GB) | [Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF) | Apache 2.0 |
-| `loras\krea2_general_edit_v2.safetensors` (1.8 GB) | [conradlocke/krea2-identity-edit](https://huggingface.co/conradlocke/krea2-identity-edit) | its own, non-commercial, on top of Krea 2's |
-| `loras\krea2_identity_edit_v2.safetensors` (1.8 GB; `_r128` 0.91 GB and `_r64` 0.46 GB are smaller, near the same) | the same repo | the same |
-
-The server reads its model files when it starts, so restart it after adding the projector (or `POST
-/sdcpp/v1/models/refresh`); it lists LoRAs as soon as they're there. The script checks the recipe, the files and the
-LoRA before sending anything. On the laptop, a 1024x768 change took 123 s with the edit setup loading first and 97 s
-warm (8 steps at ~11 s, against ~3 s for Kroma alone), and the same request from `run-kroma-edit-cli.sh` on Linux
-drew a byte-identical picture. In the edit trial it kept Kroma's look but redrew more of the scene than FLUX.3 did
-(the camera, people in the background); the LoRA's ComfyUI settings (`ref_boost`, reference placement) have no
-equivalent in sd.cpp. The LoRA doesn't linger: a plain Kroma picture drawn right after came out byte-identical to one
-drawn before, its getting ready taking ~14 s instead of a few (41 s in all).
+Scripts for trying other models, LoRAs, edits and video by hand (Kroma, FLUX.3, the Kroma edit LoRA, klein 9B, Wan) are kept
+in a private workbench outside this repo; hearth doesn't use them.
 
 ## Notes (measured on an 8 GB RTX 4060 laptop with 32 GB of RAM)
 

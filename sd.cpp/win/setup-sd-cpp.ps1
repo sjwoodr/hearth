@@ -16,7 +16,7 @@
 #    GitHub's SHA-256, and a replaced build is kept as bin-<backend>.prev. A running sd-server or sd-cli holds its
 #    build's files, so the script stops and asks for that first (stop-sd-cpp.ps1). The old layout's one build, in
 #    bin, moves to bin-<its backend>. To remove a build, delete its folder.
-# 3. serve.cmd, the *-sd-cpp.ps1 scripts and the run-*-cli.ps1 scripts (klein, kroma, flux3) from this folder, when
+# 3. serve.cmd, the *-sd-cpp.ps1 scripts and run-klein-cli.ps1 from this folder, when
 #    they differ (the old copy is kept, dated).
 # 4. api-key.txt: a new random key when there's none. It's never printed: copy it into hearth's settings.
 # 5. A firewall rule, sd-server: TCP 1234 in, on Private networks (an admin shell only).
@@ -254,7 +254,7 @@ if (Same-Path $PSScriptRoot $Root) {
   Say "  running from $Root itself: nothing to copy"
 } else {
   $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-  foreach ($s in 'serve.cmd', 'start-sd-cpp.ps1', 'stop-sd-cpp.ps1', 'logs-sd-cpp.ps1', 'status-sd-cpp.ps1', 'run-klein-cli.ps1', 'run-kroma-cli.ps1', 'run-flux3-cli.ps1', 'run-kroma-edit-cli.ps1', 'run-klein9b-cli.ps1') {
+  foreach ($s in 'serve.cmd', 'start-sd-cpp.ps1', 'stop-sd-cpp.ps1', 'logs-sd-cpp.ps1', 'status-sd-cpp.ps1', 'run-klein-cli.ps1') {
     $src = Join-Path $PSScriptRoot $s
     $dst = Join-Path $Root $s
     if (-not (Test-Path $src)) { throw "$src is missing: run this from the sd.cpp\win folder of a hearth checkout" }
@@ -346,7 +346,7 @@ if (@($catalog['kroma'] | Where-Object { -not (Test-Path (Join-Path $modelDir $_
 $builds = @($backends | Where-Object { Test-Path (Join-Path $Root "bin-$_\sd-server.exe") })
 $others = @($builds | Select-Object -Skip 1)
 Say "  start the server:  $Root\start-sd-cpp.ps1   (the $($builds[0]) build$(if ($others) { "; -Backend $($others -join ' or ') for another" }); then status-sd-cpp.ps1, logs-sd-cpp.ps1, stop-sd-cpp.ps1)"
-Say "  draw a test picture: $Root\run-klein-cli.ps1, run-kroma-cli.ps1 or run-flux3-cli.ps1   (into $Root\out)"
+Say "  draw a test picture: $Root\run-klein-cli.ps1   (into $Root\out)"
 Say "  hearth's settings: HEARTH_DRAWING_URL=http://<this machine>:1234, and the key in $keyFile"
 if ($problems) { foreach ($p in $problems) { Write-Warning $p }; exit 2 }
 exit 0

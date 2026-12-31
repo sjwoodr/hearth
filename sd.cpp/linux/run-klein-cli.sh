@@ -15,8 +15,7 @@
 # out/klein-<date>-<time>-seed<N>.png next to this script unless --out says otherwise, and the key comes from
 # api-key.txt next to it. The same prompt, pictures, seed, shape and model draw the same picture again. Ctrl-C cancels
 # the job on the server. The server switches to klein for it (a load the first time), and keeps it until the idle
-# unload. run-flux3-cli.sh is the same for FLUX.3; run-kroma-cli.sh the same without --in, for Kroma (which can't
-# change one). Needs curl and jq, and ImageMagick for --in.
+# unload. Needs curl and jq, and ImageMagick for --in.
 # --lora NAME adds a LoRA from the server's models/loras, NAME as GET /sdapi/v1/loras lists it (my-lora.safetensors),
 # at --lora-strength (0 to 2, default 1). It must be made for FLUX.2 klein 4B, the model this script runs:
 # one for klein 9B, FLUX.3 or FLUX.1 won't fit. The server lists a LoRA as soon as it's in the folder, and the script
