@@ -10,6 +10,7 @@ import {
   extractLocked,
   LOCKED_MEMORY_BATCH,
   LOCKED_MEMORY_HOLD_MS,
+  LOCKED_MEMORY_PIECES,
   LOCKED_MEMORY_QUIET_MS,
   lockedFacts,
 } from './locked-memories.ts';
@@ -231,6 +232,112 @@ describe('reading a locked chat for locked memories', () => {
     const chat = lockedChat(store, alice.id, alice.key, [['user', 'I keep bees.']]);
     expect((await extractLocked(db, store, scripted({}), fakeEmbed(), bob.id, chat, bob.key)).read).toBe(0);
     await expect(extractLocked(db, store, scripted({}), fakeEmbed(), alice.id, chat, bob.key)).rejects.toThrow();
+  });
+});
+
+describe('reading a long locked chat in pieces', () => {
+  // About 600 tokens a message: a piece (what extraction reads at once, ~4,500 tokens) holds 7.
+  const long = (n: number): [('user' | 'assistant'), string][] =>
+    Array.from({ length: n }, (_, i) => [i % 2 ? 'assistant' : 'user', `«m${i + 1}» ${'word '.repeat(420)}`]);
+  const readIn = (prompts: ChatMessage[][]) =>
+    prompts.filter((m) => m[0]!.content.startsWith('You maintain')).map((m) => [...m[1]!.content.matchAll(/«m(\d+)»/g)].map((x) => Number(x[1])));
+
+  it('reads the oldest piece first, marks it read, and says more is left, until every message is read once', async () => {
+    const { db, store } = setup();
+    const alice = await userWithKey(db, store);
+    const chat = lockedChat(store, alice.id, alice.key, long(20));
+    const prompts: ChatMessage[][] = [];
+    const pieces: number[][] = [];
+    for (let i = 0; i < 10; i++) {
+      const before = prompts.length;
+      const r = await extractLocked(db, store, scripted({}, prompts), fakeEmbed(), alice.id, chat, alice.key);
+      const read = readIn(prompts.slice(before));
+      pieces.push(...read);
+      expect(store.read(alice.id, chat, alice.key)!.memoryThrough).toBe(read[0]!.at(-1));
+      if (!r.more) break;
+    }
+    expect(pieces.length).toBeGreaterThanOrEqual(3);
+    // Oldest first, in order, each message in exactly one piece, and no piece over what extraction reads at once.
+    expect(pieces.flat()).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(8);
+    expect(store.read(alice.id, chat, alice.key)!.memoryThrough).toBe(20);
+  });
+
+  async function readerFor(json: JsonFn, paused?: () => boolean) {
+    vi.useFakeTimers();
+    const { db, store } = setup();
+    const alice = await userWithKey(db, store);
+    let clock = 0;
+    const read = createLockedMemoryReader(db, store, json, fakeEmbed(), { now: () => clock, paused });
+    const tick = async (ms: number) => {
+      clock += ms;
+      await vi.advanceTimersByTimeAsync(ms);
+      await read.idle();
+    };
+    return { db, store, alice, read, tick };
+  }
+
+  it('reads a whole backlog in one read, up to its limit of pieces, and the rest after the next reply', async () => {
+    const prompts: ChatMessage[][] = [];
+    const t = await readerFor(scripted({}, prompts));
+    // ~7 messages a piece: more than LOCKED_MEMORY_PIECES pieces.
+    const total = 7 * (LOCKED_MEMORY_PIECES + 3);
+    const chat = lockedChat(t.store, t.alice.id, t.alice.key, long(total));
+    t.read(t.alice.id, chat, t.alice.key);
+    await t.tick(0);
+    expect(readIn(prompts)).toHaveLength(LOCKED_MEMORY_PIECES);
+    const through = t.store.read(t.alice.id, chat, t.alice.key)!.memoryThrough!;
+    expect(through).toBe(readIn(prompts).at(-1)!.at(-1));
+    expect(through).toBeLessThan(total);
+    expect(t.read.waiting()).toBe(0);
+    // The next reply's read carries on from there and finishes.
+    t.read(t.alice.id, chat, t.alice.key);
+    await t.tick(LOCKED_MEMORY_QUIET_MS);
+    expect(readIn(prompts).flat()).toEqual(Array.from({ length: total }, (_, i) => i + 1));
+    expect(t.store.read(t.alice.id, chat, t.alice.key)!.memoryThrough).toBe(total);
+  });
+
+  it('keeps the pieces already read when a later one is preempted, and carries on from there', async () => {
+    const prompts: ChatMessage[][] = [];
+    let preemptAt = 2;
+    const base = scripted({}, prompts);
+    const json: JsonFn = async (messages, schema) => {
+      if (schema === EXTRACTION_SCHEMA && readIn(prompts).length + 1 === preemptAt) {
+        preemptAt = 0;
+        throw new PreemptedError();
+      }
+      return base(messages, schema);
+    };
+    const t = await readerFor(json);
+    const chat = lockedChat(t.store, t.alice.id, t.alice.key, long(20));
+    t.read(t.alice.id, chat, t.alice.key);
+    await t.tick(0);
+    const first = readIn(prompts);
+    expect(first).toHaveLength(1);
+    expect(t.store.read(t.alice.id, chat, t.alice.key)!.memoryThrough).toBe(first[0]!.at(-1));
+    expect(t.read.waiting()).toBe(1);
+    await t.tick(LOCKED_MEMORY_QUIET_MS);
+    expect(readIn(prompts).flat()).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+  });
+
+  it('stops between pieces when paused, and carries on once it is not', async () => {
+    const prompts: ChatMessage[][] = [];
+    let paused = false;
+    const base = scripted({}, prompts);
+    const json: JsonFn = async (messages, schema) => {
+      const out = await base(messages, schema);
+      if (schema === EXTRACTION_SCHEMA) paused = true;
+      return out;
+    };
+    const t = await readerFor(json, () => paused);
+    const chat = lockedChat(t.store, t.alice.id, t.alice.key, long(20));
+    t.read(t.alice.id, chat, t.alice.key);
+    await t.tick(0);
+    expect(readIn(prompts)).toHaveLength(1);
+    expect(t.read.waiting()).toBe(1);
+    paused = false;
+    await t.tick(LOCKED_MEMORY_QUIET_MS);
+    expect(readIn(prompts)).toHaveLength(2);
   });
 });
 

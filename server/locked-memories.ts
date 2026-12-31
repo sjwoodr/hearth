@@ -12,6 +12,10 @@
 //   the chat said since it last read it; a new reply in that chat starts the wait over (its copy replaces the last),
 //   and LOCKED_MEMORY_BATCH unread messages read at once. The copy is zeroed when the read is done, fails, or has
 //   waited LOCKED_MEMORY_HOLD_MS. What a restart or a long wait skips is read after the chat's next reply.
+// - A read takes the unread messages in pieces, oldest first, each as much as normal extraction reads at once
+//   (TRANSCRIPT_BUDGET_TOKENS), and marks each piece read once its memories are written, up to LOCKED_MEMORY_PIECES a
+//   read (owner's call, 2026-12-31: a locked chat from before this, or a long one, is read whole, not just its newest
+//   stretch). A newer reply, a pause or a preemption stops it between pieces; the rest waits for the next read.
 // - Recalled in locked chats beside the normal memories, by the same rules (memories.ts `memoryContext`); "for now"
 //   ones don't ride on every reply as normal ones do: they're recalled when relevant, with their end date.
 import type { DB } from './db.ts';
@@ -20,7 +24,8 @@ import { job } from './metrics.ts';
 import type { EmbedFn, JsonFn } from './ollama.ts';
 import { assistantNameFor } from './persona.ts';
 import { DOC_PREFIX, MAX_MEMORY_CHARS, withEmbeddings, type LockedFact, type MemorySubject } from './memories.ts';
-import { decideMemories, MAX_EXISTING_SHOWN, memoriesToShow, transcriptOf, type Existing, type NewMemory, type Vectored } from './extract.ts';
+import { decideMemories, MAX_EXISTING_SHOWN, memoriesToShow, TRANSCRIPT_BUDGET_TOKENS, transcriptOf, type Existing, type NewMemory, type Vectored } from './extract.ts';
+import { estimateTokens } from '../shared/memory-budget.ts';
 import type { LockedBody, LockedStore } from './locked-chats.ts';
 import { localDay } from '../shared/for-now.ts';
 
@@ -100,13 +105,28 @@ export async function rewritten(memory: LockedMemory, content: string, embed: Em
   return { ...rest, content, updated_at: stamp(now), ...vectors };
 }
 
-export type LockedExtractResult = { read: number; added: number; updated: number; self: number; duplicates: number; unstated: number; fleeting: number };
+/** What one piece's read did; `more`: unread messages are left after it. */
+export type LockedExtractResult = {
+  read: number;
+  added: number;
+  updated: number;
+  self: number;
+  duplicates: number;
+  unstated: number;
+  fleeting: number;
+  more: boolean;
+};
 
-const NOTHING: LockedExtractResult = { read: 0, added: 0, updated: 0, self: 0, duplicates: 0, unstated: 0, fleeting: 0 };
+const NOTHING: LockedExtractResult = { read: 0, added: 0, updated: 0, self: 0, duplicates: 0, unstated: 0, fleeting: 0, more: false };
+
+/** A message as the extractor reads it: its words, or what stood for its images. */
+const readText = (m: { content: string; image_count?: number }) =>
+  m.content || (m.image_count ? `[${m.image_count === 1 ? 'an image' : `${m.image_count} images`}]` : '');
 
 /**
- * Reads what a locked chat said since it was last read and keeps what's worth remembering among the user's locked
- * memories, then marks the chat read. A preemption throws with nothing written, so a later read finds it all unread.
+ * Reads the oldest piece of what a locked chat said since it was last read (as much as normal extraction reads at once)
+ * and keeps what's worth remembering among the user's locked memories, then marks the chat read through that piece;
+ * `more` says whether unread messages are left. A preemption throws with nothing of the piece written.
  */
 export async function extractLocked(
   db: DB,
@@ -122,21 +142,32 @@ export async function extractLocked(
   const chat = store.read(userId, chatId, key);
   if (!chat) return NOTHING;
   const through = chat.memoryThrough ?? 0;
-  const since = chat.messages.filter((m) => m.id > through);
-  if (since.length === 0) return NOTHING;
+  const all = chat.messages.filter((m) => m.id > through);
+  if (all.length === 0) return NOTHING;
+  // The oldest piece that fits what extraction reads at once (at least one message; "[no extraction]" ones cost nothing).
+  let used = 0;
+  let end = 0;
+  for (; end < all.length; end++) {
+    const m = all[end]!;
+    if (m.no_extraction) continue;
+    used += estimateTokens(`${m.role}: ${readText(m)}`) + 8;
+    if (used > TRANSCRIPT_BUDGET_TOKENS && end > 0) break;
+  }
+  const since = all.slice(0, end);
+  const more = end < all.length;
   const lastId = since.at(-1)!.id;
   const markRead = (b: LockedBody) => ((b.memoryThrough ?? 0) === through ? { ...b, memoryThrough: lastId } : undefined);
   // "[no extraction]" and its reply are never read, but the chat is marked read past them.
   const unread = since.filter((m) => !m.no_extraction);
   if (unread.length === 0) {
     store.update(userId, chatId, key, markRead);
-    return NOTHING;
+    return { ...NOTHING, more };
   }
   const user = db.prepare('SELECT coalesce(display_name, username) AS name FROM users WHERE id = ?').get(userId) as { name: string } | undefined;
   if (!user) return NOTHING;
   const assistant = assistantNameFor(db, userId, opts.assistant ?? 'hearth');
   const { transcript, said } = transcriptOf(
-    unread.map((m) => ({ role: m.role, text: m.content || (m.image_count ? `[${m.image_count === 1 ? 'an image' : `${m.image_count} images`}]` : '') })),
+    unread.map((m) => ({ role: m.role, text: readText(m) })),
     user.name,
     assistant,
   );
@@ -232,6 +263,7 @@ export async function extractLocked(
     duplicates: decided.duplicates,
     unstated: decided.unstated,
     fleeting: decided.fleeting,
+    more,
   };
 }
 
@@ -241,6 +273,8 @@ export const LOCKED_MEMORY_QUIET_MS = 2 * 60_000;
 export const LOCKED_MEMORY_HOLD_MS = 10 * 60_000;
 /** Unread messages that are read at once, without waiting for the chat to go quiet. */
 export const LOCKED_MEMORY_BATCH = 12;
+/** The most pieces one read takes (each one extraction's worth of model calls); the rest waits for the next read. */
+export const LOCKED_MEMORY_PIECES = 10;
 
 /** A read waiting to start: the copy of the key it holds, and when the reply that brought it ended. */
 type Waiting = { key: Buffer; timer: ReturnType<typeof setTimeout>; firstAt: number };
@@ -293,14 +327,25 @@ export function createLockedMemoryReader(
       const started = Date.now();
       let retry = false;
       try {
-        const r = await extractLocked(db, store, json, embed, userId, chatId, entry.key, { assistant: opts.assistant });
-        if (r.read) {
-          job('memory', 'ok');
-          // Counts only: nothing of what was said or learned.
-          console.log(
-            `memory: locked chat ${chatId} done in ${((Date.now() - started) / 1000).toFixed(1)}s: read ${r.read}, added ${r.added}, ` +
-              `updated ${r.updated}, ${r.self} about the assistant, skipped ${r.duplicates} duplicate(s), ${r.unstated} not said by the user, ${r.fleeting} only for the day`,
-          );
+        // Piece by piece, oldest first, each marked read once written: stopped anywhere, the rest is read later.
+        for (let piece = 1; piece <= LOCKED_MEMORY_PIECES; piece++) {
+          const r = await extractLocked(db, store, json, embed, userId, chatId, entry.key, { assistant: opts.assistant });
+          if (r.read) {
+            job('memory', 'ok');
+            // Counts only: nothing of what was said or learned.
+            console.log(
+              `memory: locked chat ${chatId}${r.more || piece > 1 ? ` piece ${piece}` : ''} done in ${((Date.now() - started) / 1000).toFixed(1)}s: read ${r.read}, added ${r.added}, ` +
+                `updated ${r.updated}, ${r.self} about the assistant, skipped ${r.duplicates} duplicate(s), ${r.unstated} not said by the user, ${r.fleeting} only for the day` +
+                (r.more ? ', more to read' : ''),
+            );
+          }
+          if (!r.more) break;
+          // A newer reply's read carries on from here; a pause waits, as before the first piece.
+          if (waiting.has(id)) break;
+          if (opts.paused?.()) {
+            retry = true;
+            break;
+          }
         }
       } catch (err) {
         if (isPreempted(err)) {

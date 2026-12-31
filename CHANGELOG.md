@@ -21,6 +21,11 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.21.1] - 2026-12-31
+
+- **Long locked chats are read whole.** The first time you add to a locked chat from before locked memories, or after a
+  long stretch in one, hearth reads all of it for memories, a piece at a time, instead of only its most recent part.
+
 ## [0.21.0] - 2026-12-31
 
 - **Locked chats remember too, under the same lock.** What you share in a locked chat can now be remembered for your

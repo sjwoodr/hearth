@@ -658,7 +658,11 @@ request, 2026-12-31; the in-app release notes must never name it), which leaving
   display-name learning. The extractor is shown up to 40 locked memories then normal ones (`memoriesToShow`, the rest of
   80), renumbered 1..N; `updatable` lets it rewrite only locked ones, and an update aimed at a normal memory becomes a
   locked addition, so **a locked chat never changes a normal memory** (tested). Read through `memoryThrough` in the sealed
-  chat body, written in the same transaction as the memories and only if unchanged. `[no extraction]` now works in
+  chat body, written in the same transaction as the memories and only if unchanged. **In pieces, oldest first** (v0.21.1,
+  owner's call: a chat from before this would otherwise give only its newest ~4,500 tokens and mark the rest read):
+  each piece what extraction reads at once (`TRANSCRIPT_BUDGET_TOKENS`), marked read once written, up to
+  `LOCKED_MEMORY_PIECES` (10) a read; a newer reply, a pause or a preemption stops it between pieces (4 tests, 6
+  sabotages caught). `[no extraction]` now works in
   locked chats (`no_extraction` on the sealed message and its reply). Recall: `memoryContext(..., locked)` ranks them with
   the normal facts on the same query vector (embedding any without one), marked `locked: true` (their ids are their own:
   a riding normal memory with the same id doesn't hide one, tested), a locked "for now" one recalled as "(until X)" and

@@ -1049,7 +1049,10 @@ deleted with it.
 ciphertext per user (`locked_memories`, under the same key), recalled only in locked chats, beside your normal
 memories, and never seen by a normal or private chat, the worker or `bin/hearth`. The api reads a locked chat about
 two minutes after its last reply, with a copy of the key it holds for that wait only (at once when 12 messages are
-unread; given up after 10 minutes waiting, to be read after a later reply), and zeroes the copy when done. It's the
+unread; given up after 10 minutes waiting, to be read after a later reply), and zeroes the copy when done. It reads
+what's unread in pieces, oldest first, each as much as normal extraction reads at once (~4,500 tokens), marking each
+read as it goes, up to 10 pieces a read; so a locked chat from before this, or a long one, is read whole over its next
+replies, not just its newest stretch. A newer reply, a pause or a preemption stops it between pieces. It's the
 same extraction as a normal chat's (lasting, stated by you, near-duplicate and for-now checks, and the pass for facts
 about the assistant), shown your locked memories and your normal ones: a locked memory it may rewrite, a normal one
 never (a correction to one becomes a new locked memory). A message starting with `[no extraction]` and its reply are

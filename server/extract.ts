@@ -16,7 +16,7 @@ import { rewriteEnded } from './for-now.ts';
 const MAX_CHANGES = 8;
 /** How many of the user's memories the extractor is shown: past this, the ones closest to the chat. */
 export const MAX_EXISTING_SHOWN = 80;
-const TRANSCRIPT_BUDGET_TOKENS = 4500;
+export const TRANSCRIPT_BUDGET_TOKENS = 4500;
 
 // The limits bound the grammar so the model can't loop on items or one endless string. Lengths
 // are twice the stored limit: a string the grammar cuts off is over the limit and gets dropped by
