@@ -21,6 +21,13 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.20.2] - 2026-12-30
+
+- **A locked chat that locks takes you to a new chat.** When you leave the page or stop using it in a locked chat,
+  there's no PIN screen any more: hearth goes to a new chat and takes "locked" out of Search chats, so nothing of
+  your locked chats stays on screen. To carry on, search for **locked** again and enter your PIN. Private chats lock
+  as before.
+
 ## [0.20.1] - 2026-12-30
 
 - **Draw another opens its card at the end of the chat.** The new card used to appear under the reply it came from,

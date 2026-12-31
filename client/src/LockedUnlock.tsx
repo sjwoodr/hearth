@@ -1,24 +1,21 @@
 // Asking for the PIN that opens locked chats (server/locked-chats.ts): before opening or starting one when the page
-// doesn't hold their key, and as the lock screen when a locked chat locked itself (the page was hidden or idle; the
-// key and the transcript are gone from the page by then, so there's nothing behind it to hide). A modal dialog in the
-// body, like the private chat's lock (PrivateLock.tsx), and styled the same. Unlike that one, running out of tries
-// loses nothing: the chats are saved, so it only waits.
+// doesn't hold their key. A locked chat that locks while open isn't shown this: the page leaves it for a new chat
+// (ChatApp.tsx). A modal dialog in the body, like the private chat's lock (PrivateLock.tsx), and styled the same.
+// Unlike that one, running out of tries loses nothing: the chats are saved, so it only waits.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { PIN_MAX_DIGITS } from '../../shared/private-lock.ts';
 import { api, ApiError } from './api.ts';
 
 type Props = {
-  /** `lock`: a locked chat locked itself while open (Escape does nothing). `open`: asked first (Escape cancels). */
-  mode: 'lock' | 'open';
   onUnlocked: (key: string) => void;
-  /** Leave (lock) or Cancel (open). */
+  /** Cancel (or Escape). */
   onCancel: () => void;
   /** Locked chats need the PIN set (again): take them to Settings. */
   onSetup: () => void;
 };
 
-export function LockedUnlock({ mode, onUnlocked, onCancel, onSetup }: Props) {
+export function LockedUnlock({ onUnlocked, onCancel, onSetup }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [usePassword, setUsePassword] = useState(false);
@@ -62,7 +59,7 @@ export function LockedUnlock({ mode, onUnlocked, onCancel, onSetup }: Props) {
     }
   }
 
-  const heading = mode === 'lock' ? 'Locked chat locked' : 'Locked chats';
+  const heading = 'Locked chats';
   return createPortal(
     <dialog
       ref={dialog}
@@ -70,7 +67,7 @@ export function LockedUnlock({ mode, onUnlocked, onCancel, onSetup }: Props) {
       aria-labelledby="locked-unlock-title"
       onCancel={(e) => {
         e.preventDefault();
-        if (mode === 'open') onCancel();
+        onCancel();
       }}
     >
       {setup ? (
@@ -81,16 +78,14 @@ export function LockedUnlock({ mode, onUnlocked, onCancel, onSetup }: Props) {
             Open Settings
           </button>
           <button type="button" className="link" onClick={onCancel}>
-            {mode === 'lock' ? 'Leave' : 'Cancel'}
+            Cancel
           </button>
         </div>
       ) : (
         <form className="private-lock-card" onSubmit={submit}>
           <h1 id="locked-unlock-title">{heading}</h1>
           <p className="muted small">
-            {mode === 'lock'
-              ? 'It locked when you left the page or stopped using it. It’s saved: your PIN brings it back.'
-              : 'Your PIN opens your locked chats on this page until you leave it or stop using it.'}
+            Your PIN opens your locked chats on this page until you leave it or stop using it.
           </p>
           <label>
             {usePassword ? 'Your password' : 'Your PIN'}
@@ -132,7 +127,7 @@ export function LockedUnlock({ mode, onUnlocked, onCancel, onSetup }: Props) {
               {usePassword ? 'Use my PIN' : 'Forgot it? Use my password'}
             </button>
             <button type="button" className="link" onClick={onCancel}>
-              {mode === 'lock' ? 'Leave' : 'Cancel'}
+              Cancel
             </button>
           </div>
         </form>

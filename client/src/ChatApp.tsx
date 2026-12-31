@@ -434,10 +434,29 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   }, [privateChat, locked]);
   useEffect(() => showAgain, []);
 
-  // The locked chats' key goes when the page is hidden or idle, as a private chat locks. In a locked chat the lock
-  // screen comes up in its place (the transcript goes with the key); elsewhere the page only forgets it, and the
-  // list of locked chats loses its titles: hidden at once, shown again once it has redrawn without them, unless a
-  // private chat's lock is taking over the screen.
+  // A locked chat without the key (it locked: the page was hidden or idle, or the server refused the key; or the page
+  // came back to one by Back or a refresh) leaves for a new chat, with "locked" out of Search chats: nothing of the
+  // locked chats stays in view, and finding one again in Search chats asks for the PIN (owner's call, 2026-12-30; it
+  // was a lock screen in the chat's place). The URL is replaced, so Back doesn't come back to it.
+  const leaveLockedChat = () => {
+    history.replaceState(null, '', location.pathname + location.search);
+    leaveLocked();
+    setQuery((q) => (isLockedWord(q) ? '' : q));
+    setActiveId(undefined);
+    setFocusMessageId(undefined);
+    setSidebarOpen(false);
+    setError('');
+  };
+  const leaveLockedChatRef = useRef(leaveLockedChat);
+  leaveLockedChatRef.current = leaveLockedChat;
+  useEffect(() => {
+    if (lockedChat !== null && !lockedKey && !showMemories) leaveLockedChatRef.current();
+  }, [lockedChat, lockedKey, showMemories]);
+
+  // The locked chats' key goes when the page is hidden or idle, as a private chat locks. In a locked chat the page
+  // leaves it for a new chat (above, in the same update, so the transcript is never drawn again); elsewhere the page
+  // only forgets the key, and the list of locked chats loses its titles. Hidden at once, shown again once it has
+  // redrawn without them, unless a private chat's lock is taking over the screen.
   const inLockedChat = useRef(false);
   inLockedChat.current = lockedChat !== null && !showMemories;
   const privateLockComing = useRef(false);
@@ -449,7 +468,8 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
       stopSpeaking();
       for (const open of document.querySelectorAll<HTMLDialogElement>('#root dialog[open]')) open.close();
       setLockedKey(null);
-      if (!inLockedChat.current && !privateLockComing.current) requestAnimationFrame(() => showAgain());
+      if (inLockedChat.current) leaveLockedChatRef.current();
+      if (!privateLockComing.current) requestAnimationFrame(() => showAgain());
     });
   }, [lockedKey]);
   const unlockedLocked = (key: string) => {
@@ -711,25 +731,8 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
           </p>
         )}
         {locked && privateChat !== null && <PrivateLock onUnlocked={unlock} onEnded={endLockedChat} />}
-        {/* A locked chat without the key (it locked itself, or the page opened on one): only the PIN brings it back. */}
-        {lockedChat !== null && !lockedKey && !showMemories && !askingPin && (
-          <LockedUnlock
-            mode="lock"
-            onUnlocked={unlockedLocked}
-            onCancel={() => {
-              showAgain();
-              newChat();
-            }}
-            onSetup={() => {
-              showAgain();
-              newChat();
-              openPinSettings();
-            }}
-          />
-        )}
         {askingPin && (
           <LockedUnlock
-            mode="open"
             onUnlocked={(key) => {
               const { then } = askingPin;
               setAskingPin(null);
