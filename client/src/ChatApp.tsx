@@ -94,6 +94,10 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     }
   };
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  // The list has arrived at least once (an empty list and one not loaded yet look alike).
+  const [listLoaded, setListLoaded] = useState(false);
+  // Leaving a locked chat: their newest normal chat opens once the list is here.
+  const [wantLatest, setWantLatest] = useState(false);
   const [activeId, setActiveId] = useState(readHash);
   const [showMemories, setShowMemories] = useState(onMemoriesPage);
   // A private chat in progress: a fresh number per private chat, so starting another starts clean.
@@ -199,7 +203,10 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   );
 
   const refresh = useCallback(() => {
-    api.conversations().then(setConversations, handleError);
+    api.conversations().then((list) => {
+      setConversations(list);
+      setListLoaded(true);
+    }, handleError);
     setLockedListVersion((v) => v + 1);
   }, [handleError]);
 
@@ -439,9 +446,10 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   useEffect(() => showAgain, []);
 
   // A locked chat without the key (it locked: the page was hidden or idle, or the server refused the key; or the page
-  // came back to one by Back or a refresh) leaves for a new chat, with "locked" out of Search chats: nothing of the
-  // locked chats stays in view, and finding one again in Search chats asks for the PIN (owner's call, 2026-12-30; it
-  // was a lock screen in the chat's place). The URL is replaced, so Back doesn't come back to it.
+  // came back to one by Back or a refresh) leaves for their newest normal chat (a new one if they have none), with
+  // "locked" out of Search chats: nothing of the locked chats stays in view, and finding one again in Search chats asks
+  // for the PIN (owner's calls: 2026-12-30, it was a lock screen in the chat's place; 2026-12-31, the newest normal
+  // chat rather than a new one). The URL is replaced, so Back doesn't come back to it.
   const leaveLockedChat = () => {
     history.replaceState(null, '', location.pathname + location.search);
     leaveLocked();
@@ -450,7 +458,18 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     setFocusMessageId(undefined);
     setSidebarOpen(false);
     setError('');
+    setWantLatest(true);
   };
+  // Opened once the list is here (at once, unless the page has just loaded), and only if they haven't gone elsewhere
+  // meanwhile.
+  useEffect(() => {
+    if (!wantLatest || !listLoaded) return;
+    setWantLatest(false);
+    const latest = conversations[0];
+    if (!latest || activeId !== undefined || lockedChat !== null || privateChat !== null || showMemories) return;
+    history.replaceState(null, '', `#/c/${latest.id}`);
+    setActiveId(latest.id);
+  }, [wantLatest, listLoaded, conversations, activeId, lockedChat, privateChat, showMemories]);
   const leaveLockedChatRef = useRef(leaveLockedChat);
   leaveLockedChatRef.current = leaveLockedChat;
   useEffect(() => {

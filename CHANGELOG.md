@@ -21,6 +21,11 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.22.1] - 2026-12-31
+
+- **A locked chat that locks opens your latest chat.** When the screen locks or the page sits idle in a locked chat,
+  hearth now opens your most recent normal chat instead of a blank new one (a new chat only if you have none).
+
 ## [0.22.0] - 2026-12-31
 
 - **See how far a locked chat has been read for memories.** The end of a locked chat now says how far it has been

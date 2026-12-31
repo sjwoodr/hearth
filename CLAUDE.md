@@ -605,9 +605,10 @@ request, 2026-12-31; the in-app release notes must never name it), which leaving
   README). **The key lives in plain form only in the page and in a request**: `POST /locked/unlock` (in
   `private-lock.ts`, counted with the private lock's tries, `unlock:<id>`) hands it over; the page keeps it in React
   state, sends it in every locked route's body (never a URL or header), and drops it, with the transcript, when the page
-  is hidden or idle (`watchForLock`; in a locked chat the page leaves for a new chat with "locked" out of Search chats,
-  `leaveLockedChat`, as it does for any locked chat open without the key: Back, a refresh, a refused key; owner's call,
-  2026-12-30, it was a lock screen in the chat's place), and as soon as they leave the locked chats (no
+  is hidden or idle (`watchForLock`; in a locked chat the page leaves for their newest normal chat, a new chat if they
+  have none, with "locked" out of Search chats, `leaveLockedChat` then `wantLatest` once the list has loaded, as it does
+  for any locked chat open without the key: Back, a refresh, a refused key; owner's calls: 2026-12-30, it was a lock
+  screen in the chat's place; 2026-12-31, the newest normal chat, not a new one; checked in Chrome, 13 checks), and as soon as they leave the locked chats (no
   locked chat open and "locked" not in Search chats; owner's report, 2026-12-04: after New chat, "locked" showed the
   titles again and opened a chat with its transcript, no PIN). That effect runs only when being among them changes,
   never when the key arrives, or keeping a private chat as a locked one (key first, chat after) would ask twice.

@@ -1031,7 +1031,8 @@ included (`/api/locked/:id/title`, `/api/locked/:id/title-suggestion`, both with
 the rest, and it stays yours, since nothing retitles a locked chat (one given before the first message stays too, and
 the model's title after the first reply only replaces the one taken from the first message). Opening or starting one asks for your PIN (or password), and the server hands
 the page the key, which it keeps in memory only and sends in the body of every locked-chat request; when the page is
-hidden or idle for 5 minutes it forgets the key and the transcript and goes to a new chat, with **locked** taken out
+hidden or idle for 5 minutes it forgets the key and the transcript and opens your newest normal chat (a new chat if you
+have none), with **locked** taken out
 of Search chats: nothing of them stays on screen, and to carry on you search for **locked** again and give your PIN.
 Coming back to a locked chat by Back or a refresh does the same (there's no lock screen in a locked chat). It
 also forgets the key as soon as you leave the locked chats (no locked chat open and "locked" no longer in Search
