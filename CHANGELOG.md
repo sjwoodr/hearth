@@ -21,6 +21,11 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.20.4] - 2026-12-31
+
+- **A picture keeps drawing when you leave its chat.** Go to another chat mid-picture, or let a locked chat lock, and
+  the picture carries on; open the chat again within 5 minutes and its card picks it up, or shows it if it's done.
+
 ## [0.20.3] - 2026-12-30
 
 - **A picture keeps drawing when your screen locks.** If the connection drops while a picture is being drawn (a
@@ -30,9 +35,8 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
 ## [0.20.2] - 2026-12-30
 
 - **A locked chat that locks takes you to a new chat.** When you leave the page or stop using it in a locked chat,
-  there's no PIN screen any more: hearth goes to a new chat and takes "locked" out of Search chats, so nothing of
-  your locked chats stays on screen. To carry on, search for **locked** again and enter your PIN. Private chats lock
-  as before.
+  there's no PIN screen any more: hearth goes to a new chat, and nothing of your locked chats stays on screen. To
+  carry on, open it again and enter your PIN. Private chats lock as before.
 
 ## [0.20.1] - 2026-12-30
 
@@ -80,14 +84,13 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
 ## [0.17.2] - 2026-12-04
 
 - **Leaving your locked chats locks them again.** Once you leave them for a normal chat, a private chat or Memories,
-  or clear "locked" from the search, their names and what's in them need your PIN again. Before, they stayed open
+  their names and what's in them need your PIN again. Before, they stayed open
   until the page was hidden or idle for five minutes. Moving between locked chats still doesn't ask.
 
 ## [0.17.1] - 2026-12-04
 
-- **Leaving your locked chats clears the search.** With "locked" typed in Search chats, starting a new chat, a private
-  chat or going to Memories now empties the search box, so the list of locked chats no longer stays in the sidebar
-  beside a normal chat.
+- **Leaving your locked chats hides their list.** Starting a new chat, a private chat or going to Memories now takes
+  the list of locked chats out of the sidebar, so it no longer stays beside a normal chat.
 
 ## [0.17.0] - 2026-12-04
 
@@ -97,7 +100,7 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
 
 ## [0.16.0] - 2026-12-02
 
-- **Rename a locked chat.** Type "locked" in Search chats and unlock them, and ✎ beside each one renames it. Suggest
+- **Rename a locked chat.** Once they're unlocked, ✎ beside each one renames it. Suggest
   asks for a title, as it does for your other chats. The new name is sealed with the rest of the chat, and hearth never
   changes it after that.
 
@@ -107,8 +110,8 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   tap "Keep it as a locked chat" in a private chat. It's saved, but sealed with your PIN: nothing in hearth can read it
   without you, it's never searched or remembered, and it locks like a private chat when you leave the page or stop
   using it. Your PIN (or your password) opens it again, on any device.
-- **Type "locked" in Search chats to find them.** Locked chats never show in your chat list. Their names show once
-  you've unlocked them.
+- **Locked chats stay out of your chat list.** They never show there, and their names show only once you've
+  unlocked them.
 - **Your PIN now matters for more.** Locked chats need a PIN; if you set yours before today, change it once (the same PIN
   is fine) to start using them. Turning the PIN off deletes your locked chats, and hearth asks first. If you forget both
   your PIN and your password, nobody can open them.

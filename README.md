@@ -413,8 +413,9 @@ only its own description and whether you drew it (in later turns, so "make it bl
 server holds what it has sent, the finished picture included, **in memory only**, and the card picks it up again
 when the page shows or the connection comes back (`POST /api/drawing/resume`). It's kept 5 minutes after it's
 done, then dropped; a restart of hearth loses it (the card says so). **Stop** is its own request
-(`POST /api/drawing/stop`), so closing the page no longer cancels a picture: it finishes and is dropped unseen. In
-a locked chat a picture still stops when its connection does, or when the chat locks.
+(`POST /api/drawing/stop`), so closing the page no longer cancels a picture: it finishes and is dropped unseen.
+Leaving a chat mid-picture (or a locked chat locking) doesn't stop it either: open the chat again within those
+5 minutes and its card picks the picture up.
 
 It runs on [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server`, on another
 machine with a GPU: a CPU or an integrated GPU takes minutes a picture (~3 on the mini PC's 780M), while an

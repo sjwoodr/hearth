@@ -1235,9 +1235,14 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     replica wouldn't see them. The card (`watchStream`) reconnects when the page shows again after being hidden,
     after 25 s of silence (keep-alives every 10 s), or on a network error, waiting for the page to show and
     backing off, up to 8 tries without a new event; a refusal or a 404 is said, not retried. A page without `run`
-    (before the reload) gets the old stream byte for byte, and its request closing still cancels. **Locked
-    chats don't keep** (their key: `locked:`): the card goes when the chat locks, so its picture stops with it, and
-    unmounting stops it. Checked: 6 route tests and 4 unit tests, 11 server sabotages all caught; in Chrome
+    (before the reload) gets the old stream byte for byte, and its request closing still cancels. **A card that
+    leaves the page lets go without stopping** (v0.20.4, owner's report: a locked chat's picture died when the
+    screen locked, as the chat leaves the page then): each mount has its own `leaving` signal that ends the card's
+    loop silently, so a stale card can't save to a locked chat with a key the page has dropped; `running` (module
+    memory, never storage) keeps the run id per card (`<pictureKey>#<slot>`, not private chats, whose negative ids
+    repeat across chats, nor a Draw another card not yet drawn), and the card that mounts in its place resumes from
+    event 0 (a 404 then says nothing: the card shows what was recorded). A locked chat's finished picture waits in
+    the server's memory like any other, 5 minutes. Checked: 6 route tests and 4 unit tests, 11 server sabotages all caught; in Chrome
     against a scratch hearth and a slow stub (8 steps over 8 s), desktop light and phone dark: hidden and offline
     mid-picture, shown again 3 s later, the card resumed and the picture came with no error and no cancel at the
     image server, and Stop still cancelled (12 checks). Chromium's offline mode doesn't cut an open stream, so a
