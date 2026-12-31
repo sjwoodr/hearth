@@ -286,7 +286,9 @@ export type DrawEvent =
   // After the picture: the model's comment as it writes it (when the card asked), then what it saw and said, in full.
   | { type: 'comment'; text: string }
   | { type: 'seen'; seen?: string; comment?: string }
-  | { type: 'error'; error: string };
+  | { type: 'error'; error: string }
+  // The last line of a picture's stream: nothing more is coming (a stream cut before it dropped).
+  | { type: 'end' };
 
 /** Yields a reply's stream events as they arrive. */
 async function* readEvents<T = StreamEvent>(res: Response): AsyncGenerator<T> {
@@ -448,11 +450,17 @@ export const api = {
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
   /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. `loras`: the tier's LoRAs ticked on the card. */
   async *draw(
-    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean; loras?: string[]; extra?: number | 'new'; after?: number },
+    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean; loras?: string[]; extra?: number | 'new'; after?: number; run?: string },
     signal?: AbortSignal,
   ) {
     yield* readEvents<DrawEvent>(await send('POST', '/api/drawing', body, signal));
   },
+  /** A picture's events again from `from` on, after the connection dropped (`run`: the id its draw named). 404 once it's gone. */
+  async *drawResume(run: string, from: number, signal?: AbortSignal) {
+    yield* readEvents<DrawEvent>(await send('POST', '/api/drawing/resume', { run, from }, signal));
+  },
+  /** Stop on a picture whose draw named a run: closing the request no longer cancels it. */
+  drawStop: (run: string) => request<{ ok: true }>('POST', '/api/drawing/stop', { run }),
   /** "No thanks" on a reply's card. */
   declineDrawing: (messageId: number) => request<{ ok: true }>('POST', '/api/drawing/decline', { messageId }),
 };

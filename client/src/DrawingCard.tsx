@@ -33,7 +33,7 @@ import {
   type Shape,
   type Tier,
 } from '../../shared/drawing.ts';
-import { api, ApiError, type DrawProgress } from './api.ts';
+import { api, ApiError, type DrawEvent, type DrawProgress } from './api.ts';
 import { pictureToChange, shapeOf } from './images.ts';
 
 // Pictures drawn on this page, by reply: kept while it's open, so leaving a chat and coming back still shows them.
@@ -67,6 +67,58 @@ export const pictureOf = (key: PictureKey): string | undefined => {
   for (const [k, v] of drawn) if ((k === key || String(k).startsWith(`${key}:`)) && (!latest || (v.at ?? 0) > (latest.at ?? 0))) latest = v;
   return latest?.url;
 };
+
+/** Tries in a row, with nothing new arriving, before a dropped picture is given up on. */
+const MAX_RESUME_FAILS = 8;
+/** No line at all for this long (the server sends one every 10 s) means the connection is gone. */
+const STALLED_MS = 25_000;
+
+/** A picture's run id: 32 hex characters, from the page (crypto.randomUUID needs HTTPS; this doesn't). */
+const newRunId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/**
+ * Watches a picture's stream for a connection that died without saying so: nothing heard for STALLED_MS while the page
+ * shows, or the page shown again after being hidden (a phone's screen locked), each ends this try so the card picks the
+ * picture up again at once.
+ */
+function watchStream(attempt: AbortController) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let wasHidden = document.hidden;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => (document.hidden ? arm() : attempt.abort()), STALLED_MS);
+  };
+  const onVisibility = () => {
+    if (document.hidden) wasHidden = true;
+    else if (wasHidden) attempt.abort();
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  arm();
+  return {
+    heard: arm,
+    stop() {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    },
+  };
+}
+
+/** Waits to try again: until the page shows, then a moment longer each time (none the first). */
+async function backAgain(fails: number, stop: AbortSignal) {
+  if (document.hidden)
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        if (document.hidden && !stop.aborted) return;
+        document.removeEventListener('visibilitychange', done);
+        stop.removeEventListener('abort', done);
+        resolve();
+      };
+      document.addEventListener('visibilitychange', done);
+      stop.addEventListener('abort', done);
+    });
+  const ms = fails <= 1 ? 0 : Math.min(500 * 2 ** (fails - 2), 8000);
+  if (ms && !stop.aborted) await new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /** A reply's place in the page's picture memory: its id, or for a locked chat `locked:<chat>:<id>`. */
 export type PictureKey = number | string;
@@ -206,6 +258,8 @@ type Props = {
 export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdit, onChange, source, assistant = 'hearth', slot, seedStart, onDrawAnother, anotherFull, onCancel }: Props) {
   const canDraw = drawTiers.length > 0;
   const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
+  // A locked chat's card (its key says so) goes when the chat locks, so its picture stops with it.
+  const inLockedChat = typeof pictureKey === 'string' && pictureKey.startsWith('locked:');
   // Change it needs an offer to change, the picture on this page, and a Changes model this user may use.
   const canChange = !!drawing.edit && !!source && !!drawEdit;
   const [picked, setPicked] = useState<How | null>(null);
@@ -255,6 +309,11 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
   }, [working]);
+  // A locked chat's card leaving the page (the chat locked, or they left it) stops its picture: nothing of a locked
+  // chat stays drawing after it's gone from view.
+  const stopping = useRef<AbortController | null>(null);
+  stopping.current = working?.stop ?? null;
+  useEffect(() => () => void (inLockedChat && stopping.current?.abort()), [inLockedChat]);
 
   useEffect(() => {
     if (!drawing.edit || !source || shapePicked) return;
@@ -323,7 +382,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
         ...(picture ? { source: picture, change: change.trim() } : {}),
         ...(asked ? { comment: true } : {}),
       };
-      for await (const event of api.draw(body, stop.signal)) {
+      /** One event of the picture's stream. */
+      const handle = (event: DrawEvent) => {
         if (event.type === 'progress') {
           const { type: _type, ...progress } = event;
           setWorking((w) => w && { ...w, progress });
@@ -393,11 +453,50 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
           // What it saw and said goes on the record, so a private chat sends it back with the rest.
           onChange?.({ ...record, ...(event.seen ? { seen: event.seen } : {}), ...(event.comment ? { comment: event.comment } : {}) }, placed);
         }
+      };
+      // The picture outlives a dropped connection (a phone's screen locking for a moment): the server keeps it, and
+      // the card picks it up again from the events it has (server/drawing-runs.ts). Not in a locked chat, whose card
+      // goes when the chat locks: there the request closing still stops it.
+      const run = inLockedChat ? undefined : newRunId();
+      if (run) stop.signal.addEventListener('abort', () => void api.drawStop(run).catch(() => undefined), { once: true });
+      let got = 0;
+      let fails = 0;
+      for (let first = true; ; first = false) {
+        const attempt = new AbortController();
+        const onStop = () => attempt.abort();
+        stop.signal.addEventListener('abort', onStop, { once: true });
+        const watch = run ? watchStream(attempt) : undefined;
+        let ended = false;
+        try {
+          const events = first ? api.draw({ ...body, ...(run ? { run } : {}) }, attempt.signal) : api.drawResume(run!, got, attempt.signal);
+          for await (const event of events) {
+            watch?.heard();
+            if (event.type === 'working') continue;
+            got++;
+            fails = 0;
+            if (event.type === 'end') ended = true;
+            else handle(event);
+          }
+          // A stream that stops without its end (a proxy closing it) dropped like any other.
+          if (ended || !run) break;
+          throw new Error('dropped');
+        } catch (err) {
+          if (stop.signal.aborted || !run) throw err;
+          // A refusal of the picture itself, or a picture the server no longer has, isn't the connection.
+          if (err instanceof ApiError && (first || err.status === 404)) throw first ? err : new Error('lost');
+          if (++fails > MAX_RESUME_FAILS) throw err;
+          await backAgain(fails, stop.signal);
+          if (stop.signal.aborted) throw err;
+        } finally {
+          stop.signal.removeEventListener('abort', onStop);
+          watch?.stop();
+        }
       }
     } catch (err) {
       // Stop closes the request, and the server cancels the picture: nothing to report.
       if (stop.signal.aborted) return;
-      if (err instanceof Error && err.message === 'gone') setError("The picture to change isn't on this page any more. Draw a new one instead.");
+      if (err instanceof Error && err.message === 'lost') setError('The picture was lost while the page was away (hearth may have restarted). Draw it again.');
+      else if (err instanceof Error && err.message === 'gone') setError("The picture to change isn't on this page any more. Draw a new one instead.");
       else setError(err instanceof ApiError ? err.message : "Couldn't reach hearth to draw it.");
     } finally {
       if (current()) {

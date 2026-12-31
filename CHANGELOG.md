@@ -21,6 +21,12 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.20.3] - 2026-12-30
+
+- **A picture keeps drawing when your screen locks.** If the connection drops while a picture is being drawn (a
+  phone locking for a moment), hearth finishes it anyway and the card picks it up when you come back. It's held in
+  memory for 5 minutes, never saved. Stop still stops it.
+
 ## [0.20.2] - 2026-12-30
 
 - **A locked chat that locks takes you to a new chat.** When you leave the page or stop using it in a locked chat,

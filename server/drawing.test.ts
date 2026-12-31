@@ -721,6 +721,113 @@ describe('drawing it', () => {
     expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!.state).toBe('offered');
   });
 
+  describe('a kept run (the page can pick the picture up again)', () => {
+    const RUN = 'a'.repeat(32);
+    /** Opens a draw naming RUN, reads until a progress line, then drops the connection as a locked phone does. */
+    async function dropMidway(ctx: Awaited<ReturnType<typeof setup>>, body: Record<string, unknown>) {
+      const drop = new AbortController();
+      const res = await ctx.app.request('/api/drawing', {
+        method: 'POST',
+        headers: { Cookie: ctx.alice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: DESCRIPTION, shape: 'square', run: RUN, ...body }),
+        signal: drop.signal,
+      });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      const seen = new TextDecoder();
+      let text = '';
+      while (!text.includes('"progress"')) text += seen.decode((await reader.read()).value);
+      drop.abort();
+      await reader.cancel().catch(() => undefined);
+      return text.split('\n').filter(Boolean).length;
+    }
+
+    it('keeps drawing when the connection drops, and the page gets the rest from where it was', async () => {
+      const ctx = await setup();
+      const { messageId } = await offered(ctx);
+      ctx.server.script = [sampling(1)]; // until the test lets it finish
+      const got = await dropMidway(ctx, { messageId });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(ctx.server.cancels).toEqual([]);
+      ctx.server.script = DONE;
+      const rest = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing/resume', { run: RUN, from: got }));
+      expect(rest.map((e) => e.type)).not.toContain('start');
+      expect(rest.at(-1)!.type).toBe('end');
+      const done = rest.find((e) => e.type === 'done')!;
+      expect(done.image).toBe(PNG);
+      // Recorded as drawn, as a picture that finished with its page there is.
+      expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!.state).toBe('drawn');
+      // From the start again: every event once, in order, the start first.
+      const all = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing/resume', { run: RUN, from: 0 }));
+      expect(all[0]!.type).toBe('start');
+      expect(all.slice(got).map((e) => e.type)).toEqual(rest.map((e) => e.type));
+      expect(all.filter((e) => e.type === 'working')).toEqual([]);
+    });
+
+    it('a resume while it still draws follows it to the end', async () => {
+      const ctx = await setup();
+      const { messageId } = await offered(ctx);
+      ctx.server.script = [sampling(1)];
+      const got = await dropMidway(ctx, { messageId });
+      const resumed = call(ctx.app, ctx.alice, 'POST', '/drawing/resume', { run: RUN, from: got });
+      await new Promise((r) => setTimeout(r, 30));
+      ctx.server.script = DONE;
+      const rest = await events(await resumed);
+      expect(rest.map((e) => e.type)).toContain('done');
+      expect(rest.at(-1)!.type).toBe('end');
+    });
+
+    it('Stop is its own request, and cancels the job', async () => {
+      const ctx = await setup();
+      const { messageId } = await offered(ctx);
+      ctx.server.script = [sampling(1)];
+      await dropMidway(ctx, { messageId });
+      expect((await call(ctx.app, ctx.bob, 'POST', '/drawing/stop', { run: RUN })).status).toBe(404);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(ctx.server.cancels).toEqual([]);
+      expect((await call(ctx.app, ctx.alice, 'POST', '/drawing/stop', { run: RUN })).status).toBe(200);
+      await vi.waitFor(() => expect(ctx.server.cancels).toEqual(['job_1']));
+      const rest = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing/resume', { run: RUN, from: 0 }));
+      expect(rest.map((e) => e.type)).not.toContain('done');
+      expect(rest.at(-1)!.type).toBe('end');
+      expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!.state).toBe('offered');
+    });
+
+    it("is the user's own: another user, an unknown run and a malformed id get nothing", async () => {
+      const ctx = await setup();
+      const { messageId } = await offered(ctx);
+      await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId, run: RUN }));
+      expect((await call(ctx.app, ctx.bob, 'POST', '/drawing/resume', { run: RUN, from: 0 })).status).toBe(404);
+      expect((await call(ctx.app, ctx.alice, 'POST', '/drawing/resume', { run: 'b'.repeat(32), from: 0 })).status).toBe(404);
+      expect((await call(ctx.app, ctx.alice, 'POST', '/drawing/resume', { run: '../x', from: 0 })).status).toBe(404);
+      expect((await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', run: 'NOT-HEX' })).status).toBe(400);
+      // One id, one picture.
+      expect((await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', run: RUN })).status).toBe(409);
+      expect(ctx.server.submits()).toHaveLength(1);
+    });
+
+    it('a private chat (no reply to record on) keeps its picture too, and its look', async () => {
+      const ctx = await setup();
+      ctx.server.script = [sampling(1)];
+      const got = await dropMidway(ctx, {});
+      ctx.server.script = DONE;
+      const rest = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing/resume', { run: RUN, from: got }));
+      expect(rest.find((e) => e.type === 'done')!.image).toBe(PNG);
+    });
+
+    it('nothing of it reaches the database', async () => {
+      const ctx = await setup();
+      const { messageId } = await offered(ctx);
+      await events(await call(ctx.app, ctx.alice, 'POST', '/drawing', { prompt: DESCRIPTION, shape: 'square', messageId, run: RUN }));
+      const dump = ctx.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+      for (const { name } of dump) {
+        const rows = JSON.stringify(ctx.db.prepare(`SELECT * FROM "${name}"`).all());
+        expect(rows).not.toContain(PNG);
+        expect(rows).not.toContain(RUN);
+      }
+    });
+  });
+
   it('draws the same picture again from its seed, after a reload', async () => {
     const ctx = await setup();
     const { messageId } = await offered(ctx);

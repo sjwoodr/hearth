@@ -409,6 +409,13 @@ drawn, with **Draw it again**, which makes the same picture from the description
 chat keeps nothing, so it has no Draw it again). Download the ones you want. The model never sees the picture,
 only its own description and whether you drew it (in later turns, so "make it bluer" works).
 
+**A picture keeps drawing if the connection drops** (a phone's screen locking for a moment, a tunnel hiccup): the
+server holds what it has sent, the finished picture included, **in memory only**, and the card picks it up again
+when the page shows or the connection comes back (`POST /api/drawing/resume`). It's kept 5 minutes after it's
+done, then dropped; a restart of hearth loses it (the card says so). **Stop** is its own request
+(`POST /api/drawing/stop`), so closing the page no longer cancels a picture: it finishes and is dropped unseen. In
+a locked chat a picture still stops when its connection does, or when the chat locks.
+
 It runs on [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server`, on another
 machine with a GPU: a CPU or an integrated GPU takes minutes a picture (~3 on the mini PC's 780M), while an
 8 GB RTX 4060 laptop takes ~30 s once the model is loaded (the first picture about a minute). hearth uses the

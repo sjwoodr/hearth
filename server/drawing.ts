@@ -17,7 +17,9 @@
 // server, never into storage.
 import type { Context, Hono } from 'hono';
 import { stream } from 'hono/streaming';
+import type { StreamingApi } from 'hono/utils/stream';
 import type { DB } from './db.ts';
+import { drawingRun, drawingRuns, isRunId, type DrawingRun, type DrawingRuns } from './drawing-runs.ts';
 import { requireAdmin } from './model-routes.ts';
 import type { ChatFn, ChatMessage, ToolCall } from './ollama.ts';
 import { plainSymbols } from '../shared/plain-symbols.ts';
@@ -1087,7 +1089,29 @@ export function drawingService(
 const parseMessageId = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined);
 const KEEPALIVE_MS = 10_000;
 
-export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingService | undefined, eyes?: DrawingEyes): void {
+/**
+ * Sends a run's events to one request as NDJSON, from event `from`, with a keep-alive line every few seconds (not one
+ * of the run's events, so it isn't counted), until the run ends or the request closes (`onClose`).
+ */
+async function listenTo(s: StreamingApi, run: DrawingRun, from: number, onClose: () => void) {
+  let writes: Promise<unknown> = Promise.resolve();
+  const write = (event: object) => (writes = writes.then(() => s.write(`${JSON.stringify(event)}\n`)).catch(() => undefined));
+  // Something every few seconds, so no proxy on the way takes a long load for a dead connection.
+  const alive = setInterval(() => void write({ type: 'working' }), KEEPALIVE_MS);
+  await new Promise<void>((resolve) => {
+    let off = () => undefined as void;
+    s.onAbort(() => {
+      off();
+      onClose();
+      resolve();
+    });
+    off = run.listen(from, write, resolve);
+  });
+  clearInterval(alive);
+  await writes;
+}
+
+export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingService | undefined, eyes?: DrawingEyes, runs: DrawingRuns = drawingRuns()): void {
   if (!service) return;
   const refuse = (c: Context<Env>) =>
     service.allowed(c.get('user')) ? undefined : c.json({ error: 'Drawing pictures is only for admins here.' }, 403);
@@ -1170,6 +1194,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       loras?: unknown;
       extra?: unknown;
       after?: unknown;
+      run?: unknown;
     } | null;
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS)
@@ -1230,19 +1255,20 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     // The card sends the seed in its box (random, or one the user typed); without one, a random seed.
     if (body.seed !== undefined && !isSeed(body.seed)) return c.json({ error: `A seed is a whole number from 0 to ${MAX_SEED}.` }, 400);
     const seed = body.seed ?? randomSeed();
+    // A page that can pick the picture up again names its run: the picture then outlives the request (drawing-runs.ts).
+    if (body.run !== undefined && !isRunId(body.run)) return c.json({ error: 'That run id is malformed.' }, 400);
+    const kept = body.run !== undefined ? runs.start(user.id, body.run) : undefined;
+    if (body.run !== undefined && !kept) return c.json({ error: 'That run id is in use.' }, 409);
+    const run = kept ?? drawingRun('');
     const [width, height] = SHAPES[shape];
     // What's recorded: the offer's edit and change carry on, so the card still offers both after drawing it new.
-    const kept = offered?.edit ? { edit: offered.edit, change: change ?? offered.change ?? prompt } : {};
-    c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
-    c.header('Cache-Control', 'no-cache');
-    return stream(c, async (s) => {
-      const stop = new AbortController();
-      s.onAbort(() => stop.abort());
-      let writes: Promise<unknown> = Promise.resolve();
-      const send = (event: object) => (writes = writes.then(() => s.write(`${JSON.stringify(event)}\n`)).catch(() => undefined));
-      await send({ type: 'start', seed, width, height });
-      // Something every few seconds, so no proxy on the way takes a long load for a dead connection.
-      const alive = setInterval(() => void send({ type: 'working' }), KEEPALIVE_MS);
+    const keptOffer = offered?.edit ? { edit: offered.edit, change: change ?? offered.change ?? prompt } : {};
+    const stop = run.stop;
+    const send = (event: object) => run.push(event);
+    send({ type: 'start', seed, width, height });
+    // The drawing runs apart from the request: the request only listens. Without a kept run, the request closing is
+    // Stop, as it always was; with one, only POST /drawing/stop is.
+    void (async () => {
       try {
         const used = loras.length ? { loras } : {};
         const image = await service.draw(
@@ -1257,12 +1283,12 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
           seed,
           tier,
           ...used,
-          ...(extra === undefined ? { ...kept, ...(source ? { edited: true } : {}) } : {}),
+          ...(extra === undefined ? { ...keptOffer, ...(source ? { edited: true } : {}) } : {}),
           ...(after !== undefined ? { after } : {}),
         };
         // Its index among the card's more pictures: the one the server gave it, or (a private chat, nothing recorded) the one asked for.
         const slot = messageId ? recordPicture(db, user.id, messageId, extra, picture) : typeof extra === 'number' ? extra : undefined;
-        await send({ type: 'done', image, seed, width, height, tier, ...used, ...(source ? { edited: true } : {}), ...(slot !== undefined ? { extra: slot } : {}) });
+        send({ type: 'done', image, seed, width, height, tier, ...used, ...(source ? { edited: true } : {}), ...(slot !== undefined ? { extra: slot } : {}) });
         // A stored chat's look is kept even if the page goes away; a private chat's goes only to the page, so it stops with it.
         // A new more picture that couldn't be recorded (the card filled up meanwhile) has nowhere to keep it.
         const keepLookOn = extra === undefined || slot !== undefined ? messageId : undefined;
@@ -1280,11 +1306,37 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
             ...(messageId ? {} : { signal: stop.signal }),
           });
       } catch (err) {
-        await send({ type: 'error', error: err instanceof Error ? err.message : "Couldn't draw that." });
+        send({ type: 'error', error: err instanceof Error ? err.message : "Couldn't draw that." });
       } finally {
-        clearInterval(alive);
+        // Only a kept run's stream says it's over: a page that can pick it up again needs to know a cut stream from the end.
+        if (kept) send({ type: 'end' });
+        run.end();
       }
-    });
+    })();
+    c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
+    c.header('Cache-Control', 'no-cache');
+    return stream(c, (s) => listenTo(s, run, 0, () => !kept && stop.abort()));
+  });
+
+  // A kept run picked up again (the page lost its connection): its events from `from` on, the ones the page already
+  // has left out. 404 once it's gone (5 minutes after it ended, or a restart).
+  api.post('/drawing/resume', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { run?: unknown; from?: unknown } | null;
+    const run = isRunId(body?.run) ? runs.get(c.get('user').id, body.run) : undefined;
+    if (!run) return c.json({ error: 'That picture is gone.' }, 404);
+    const from = Number.isSafeInteger(body?.from) && (body!.from as number) >= 0 ? (body!.from as number) : 0;
+    c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
+    c.header('Cache-Control', 'no-cache');
+    return stream(c, (s) => listenTo(s, run, from, () => undefined));
+  });
+
+  // Stop on a kept run: cancels the job (closing the request no longer does).
+  api.post('/drawing/stop', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { run?: unknown } | null;
+    const run = isRunId(body?.run) ? runs.get(c.get('user').id, body.run) : undefined;
+    if (!run) return c.json({ error: 'Not found' }, 404);
+    run.stop.abort();
+    return c.json({ ok: true });
   });
 
   // "No thanks" on a card: the model reads that they chose not to draw it.
