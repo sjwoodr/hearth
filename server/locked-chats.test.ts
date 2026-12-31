@@ -577,7 +577,7 @@ describe('the PIN and locked chats', () => {
     await newChat(ctx, alice);
     expect(await json(await call(ctx.app, alice.cookie, 'DELETE', '/private-lock', { password: PASSWORD }))).toEqual({
       status: 409,
-      body: { error: expect.stringContaining('2 locked chats'), lockedChats: 2 },
+      body: { error: expect.stringContaining('2 locked chats'), lockedChats: 2, lockedMemories: false },
     });
     expect((await json(await call(ctx.app, alice.cookie, 'GET', '/settings'))).body.privateLock).toBe(true);
     // Still needs the password.
@@ -587,5 +587,15 @@ describe('the PIN and locked chats', () => {
       body: { privateLock: false, lockedChats: 'setup' },
     });
     expect(ctx.db.prepare('SELECT (SELECT count(*) FROM locked_chats) AS chats, (SELECT count(*) FROM locked_keys) AS keys').get()).toEqual({ chats: 0, keys: 0 });
+  });
+});
+
+describe('the word that lists locked chats', () => {
+  it("is on /me: 'locked' by default, or the server's own", async () => {
+    for (const [lockedWord, expected] of [[undefined, 'locked'], ['Vault', 'vault']] as const) {
+      const ctx = setupApp(lockedWord ? { lockedWord } : {});
+      const cookie = await signIn(ctx, 'alice');
+      expect((await json(await call(ctx.app, cookie, 'GET', '/me'))).body.lockedWord).toBe(expected);
+    }
   });
 });

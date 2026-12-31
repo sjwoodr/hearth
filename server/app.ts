@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { lockedWordOf } from '../shared/locked-word.ts';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { csrf } from 'hono/csrf';
 import { registerChatRoutes, type ChatDeps } from './chat.ts';
@@ -37,6 +38,8 @@ export type AppOptions = Omit<ChatDeps, 'db'> & {
   ipThrottle?: LoginThrottle;
   /** For /readyz: whether the models are reachable (reported, never failing readiness). */
   checkModels?: ModelsProbe;
+  /** The word that lists locked chats in Search chats (shared/locked-word.ts); `locked` without one. */
+  lockedWord?: string;
   /** The translation popup's lookup; without one the route doesn't exist. */
   lookupWord?: LookupWord;
   /** Reading aloud (speech.ts); without it the routes don't exist and the app shows no play buttons. */
@@ -58,6 +61,8 @@ export function createApp(opts: AppOptions) {
     role,
     isAdmin: role === 'admin',
     assistantName: assistantNameFor(db, id, opts.assistantName ?? 'hearth'),
+    // The word that lists locked chats in Search chats, which an install may change.
+    lockedWord: lockedWordOf(opts.lockedWord),
     // Their own settings (user-settings.ts), so the page has them before it draws a message.
     settings: userSettings(db, id, opts.locked),
     // Whether their Draw button works (drawing.ts): an image server is set up and at least one tier is theirs; and

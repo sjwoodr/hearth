@@ -60,7 +60,7 @@ export type Extraction = {
   name?: string;
 };
 
-type Existing = { id: number; kind: MemoryKind; content: string; until?: string | null };
+export type Existing = { id: number; kind: MemoryKind; content: string; until?: string | null };
 
 /**
  * The user's memories the extractor sees, newest-changed first. Up to MAX_EXISTING_SHOWN that's all of
@@ -69,19 +69,19 @@ type Existing = { id: number; kind: MemoryKind; content: string; until?: string 
  * is: shown only the newest 80, a correction to an older one became a second, contradicting memory.
  * If embedding fails, the newest-changed are shown instead.
  */
-async function memoriesToShow(db: DB, userId: number, said: string[], embed?: EmbedFn): Promise<Existing[]> {
+export async function memoriesToShow(db: DB, userId: number, said: string[], embed?: EmbedFn, max = MAX_EXISTING_SHOWN): Promise<Existing[]> {
   const all = db
     .prepare(`SELECT id, kind, content, until FROM memories WHERE user_id = ? AND subject = 'user' ORDER BY updated_at DESC, id DESC`)
     .all(userId) as Existing[];
-  if (all.length <= MAX_EXISTING_SHOWN) return all;
-  const newest = all.slice(0, MAX_EXISTING_SHOWN);
+  if (all.length <= max) return all;
+  const newest = all.slice(0, max);
   if (!embed || said.length === 0) return newest;
   try {
     const stored = await withEmbeddings(db, userId, embed, undefined, 'user');
     const vectors = await embed(said);
     const score = new Map(stored.map((m) => [m.id, Math.max(...vectors.map((v) => cosine(v, m.vector)))]));
     const rank = (m: Existing) => (m.kind === 'profile' ? 2 : (score.get(m.id) ?? -1));
-    const shown = new Set([...all].sort((a, b) => rank(b) - rank(a)).slice(0, MAX_EXISTING_SHOWN).map((m) => m.id));
+    const shown = new Set([...all].sort((a, b) => rank(b) - rank(a)).slice(0, max).map((m) => m.id));
     return all.filter((m) => shown.has(m.id));
   } catch (err) {
     if (isPreempted(err)) throw err;
@@ -307,15 +307,16 @@ export async function saysTheSame(json: JsonFn, existing: string, candidate: str
   return raw?.same === true;
 }
 
-type NewMemory = { content: string; until?: string; vector?: ArrayLike<number> };
+export type NewMemory = { content: string; until?: string; vector?: ArrayLike<number> };
+/** A memory with its raw-text vector, as the near-duplicate checks compare them. */
+export type Vectored = { content: string; vector: ArrayLike<number> };
 
 /**
  * Drops additions that reword a memory the user already has, one updated in this batch, or one
  * added earlier in the batch. Any failure keeps the memory: a duplicate is cheaper than a lost fact.
  */
 async function dropNearDuplicates(
-  db: DB,
-  userId: number,
+  memories: () => Promise<Vectored[]>,
   adds: { content: string; until?: string }[],
   updates: { content: string }[],
   json: JsonFn,
@@ -325,7 +326,7 @@ async function dropNearDuplicates(
   let existing: { content: string; vector: ArrayLike<number>; bar: number }[];
   let vectors: number[][];
   try {
-    const stored = await withEmbeddings(db, userId, embed, undefined, 'user');
+    const stored = await memories();
     vectors = await embed([...adds, ...updates].map((a) => a.content));
     existing = [
       ...stored.map((m) => ({ ...m, bar: NEAR_DUPLICATE_CANDIDATE })),
@@ -438,14 +439,17 @@ async function droppedIfFails(what: string, check: () => Promise<boolean>): Prom
   }
 }
 
-/** New facts about the assistant, minus rewordings of what's known (and of each other), with their vectors. */
-async function newSelfFacts(db: DB, userId: number, facts: string[], embed?: EmbedFn): Promise<NewMemory[]> {
+/**
+ * New facts about the assistant, minus rewordings of what's known (and of each other), with their vectors. Without
+ * `embed` only exact repeats of `known` are dropped; with it, `knownVectors` gives what's known with its vectors.
+ */
+async function newSelfFacts(facts: string[], known: string[], knownVectors: () => Promise<Vectored[]>, embed?: EmbedFn): Promise<NewMemory[]> {
   if (facts.length === 0) return [];
   if (!embed) {
-    const known = new Set((db.prepare("SELECT content FROM memories WHERE user_id = ? AND subject = 'assistant'").all(userId) as { content: string }[]).map((r) => r.content));
-    return facts.filter((f, i) => !known.has(f) && facts.indexOf(f) === i).map((content) => ({ content }));
+    const seen = new Set(known);
+    return facts.filter((f, i) => !seen.has(f) && facts.indexOf(f) === i).map((content) => ({ content }));
   }
-  const stored = await withEmbeddings(db, userId, embed, undefined, 'assistant');
+  const stored = await knownVectors();
   const vectors = await embed(facts);
   const kept: NewMemory[] = [];
   facts.forEach((content, i) => {
@@ -473,6 +477,146 @@ export type ExtractResult = {
   /** Facts about the assistant the user established (persona.ts), added as memories about it. */
   self: number;
 };
+
+/** A message as the extractor reads it: who said it, and its text (an image's description standing in for it). */
+export type ReadMessage = { role: 'user' | 'assistant'; text: string };
+
+/**
+ * The transcript the extractor reads ("Sam: …", "hearth: …"), newest first until the budget runs out so a very
+ * long chat keeps its latest turns, and the same messages without who said them (what memories are matched against).
+ */
+export function transcriptOf(messages: ReadMessage[], username: string, assistant: string): { transcript: string[]; said: string[] } {
+  let used = 0;
+  const transcript: string[] = [];
+  const said: string[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    const line = `${m.role === 'user' ? username : assistant}: ${m.text}`;
+    used += estimateTokens(line);
+    if (used > TRANSCRIPT_BUDGET_TOKENS && transcript.length > 0) break;
+    transcript.unshift(line);
+    said.unshift(m.text);
+  }
+  return { transcript, said };
+}
+
+/** What `decideMemories` reads: the conversation, and the memories it may change or must not repeat. */
+export type ExtractionInput = {
+  username: string;
+  assistant: string;
+  transcript: string[];
+  /** The memories about the user the extractor is shown, by the ids it may name. */
+  existing: Existing[];
+  /**
+   * Whether an existing memory may be rewritten; one that may not (a normal memory, read in a locked chat) gets the
+   * rewrite as a new memory instead, checked like any addition. Default: all may.
+   */
+  updatable?: (id: number) => boolean;
+  /** The memories about the user with their raw-text vectors, for the near-duplicate check. */
+  userVectors: () => Promise<Vectored[]>;
+  /** What's known about the assistant, and the same with vectors. */
+  selfKnown: string[];
+  selfVectors: () => Promise<Vectored[]>;
+};
+
+export type ExtractionDecision = {
+  /** New memories about the user, with their raw-text vectors when the near-duplicate check ran. */
+  kept: NewMemory[];
+  updates: Extraction['update'];
+  /** New facts about the assistant. */
+  selfKept: NewMemory[];
+  /** A name the user asked to be called. */
+  name?: string;
+  duplicates: number;
+  unstated: number;
+  fleeting: number;
+};
+
+/**
+ * The model's part of extraction, writing nothing: what to add and update about the user, and what they established
+ * about the assistant. Stored chats (`extractMemories`) and locked ones (locked-memories.ts) each write it where theirs go.
+ * A preemption throws, so nothing is written and the run is tried again intact.
+ */
+export async function decideMemories(input: ExtractionInput, json: JsonFn, embed: EmbedFn | undefined, today: string): Promise<ExtractionDecision> {
+  const { username, assistant, transcript, existing } = input;
+  const existingText = existing.length
+    ? existing
+        .map((m) => `[${m.id}] (${m.kind}${m.until ? `, until ${m.until}` : ''}) ${m.content}`)
+        .join('\n')
+    : '(none yet)';
+
+  const raw = await json(
+    [
+      { role: 'system', content: instructions(username, assistant, today) },
+      {
+        role: 'user',
+        content: `Existing memories:\n${existingText}\n\nNew conversation:\n${transcript.join('\n\n')}`,
+      },
+    ],
+    EXTRACTION_SCHEMA,
+  );
+  const changes = sanitizeExtraction(raw, existing, today);
+  // A rewrite of a memory that can't be changed here becomes a memory of its own, checked as an addition.
+  if (input.updatable) {
+    const kept: Extraction['update'] = [];
+    for (const u of changes.update) {
+      if (input.updatable(u.id)) kept.push(u);
+      else if (!changes.add.some((a) => a.content.toLowerCase() === u.content.toLowerCase())) changes.add.push(u.until ? { content: u.content, until: u.until } : { content: u.content });
+    }
+    changes.update = kept;
+  }
+  // Each new memory must outlast the day, then be something the user said about themselves, not a
+  // question they asked. Updates are only checked for lasting: they rewrite a memory the user
+  // already has, and a fleeting one leaves it as it was. Any failure keeps the memory. A "for now"
+  // memory isn't asked whether it lasts a month (it doesn't, by design): its end date, after
+  // today, is its check (sanitizeExtraction).
+  const forNowIds = new Set(existing.filter((m) => m.until).map((m) => m.id));
+  const stated: { content: string; until?: string }[] = [];
+  let unstated = 0;
+  let fleeting = 0;
+  for (const add of changes.add) {
+    // Not really temporary (or the check failed): it's judged as a lasting memory, without an end.
+    // A lasting fact filed away as past a week later is the worse error than a trip recalled only when relevant.
+    if (add.until) {
+      let temporary = false;
+      try {
+        temporary = await isTemporary(json, username, add.content);
+      } catch (err) {
+        if (isPreempted(err)) throw err;
+        console.error('memory: temporary check failed, keeping it as lasting:', err instanceof Error ? err.message : err);
+      }
+      if (!temporary) delete add.until;
+    }
+    if (!add.until && !(await keptIfFails('lasting', () => isLasting(json, username, add.content)))) fleeting++;
+    else if (await keptIfFails('stated', () => statedByUser(json, username, transcript.join('\n\n'), add.content, assistant))) stated.push(add);
+    else unstated++;
+  }
+  const updates: Extraction['update'] = [];
+  for (const u of changes.update) {
+    if (forNowIds.has(u.id) || (await keptIfFails('lasting', () => isLasting(json, username, u.content)))) updates.push(u);
+    else fleeting++;
+  }
+  const { kept, skipped } = embed
+    ? await dropNearDuplicates(input.userVectors, stated, updates, json, embed)
+    : { kept: stated as NewMemory[], skipped: 0 };
+
+  // Then what the user established about the assistant, which is written with the rest (or not at
+  // all, if anything is preempted). Any other failure skips it for this window.
+  let selfKept: NewMemory[] = [];
+  try {
+    const conversationText = transcript.join('\n\n');
+    const proposed = await selfFacts(json, username, assistant, conversationText, input.selfKnown);
+    const established: string[] = [];
+    for (const fact of proposed) {
+      if (await droppedIfFails('established', () => establishedByUser(json, username, assistant, conversationText, fact))) established.push(fact);
+    }
+    selfKept = await newSelfFacts(established, input.selfKnown, input.selfVectors, embed);
+  } catch (err) {
+    if (isPreempted(err)) throw err;
+    console.error('memory: facts about the assistant skipped:', err instanceof Error ? err.message : err);
+  }
+  return { kept, updates, selfKept, ...(changes.name !== undefined ? { name: changes.name } : {}), duplicates: skipped, unstated, fleeting };
+}
 
 /**
  * `embed` enables the near-duplicate check; without it only exact duplicates are skipped.
@@ -516,113 +660,48 @@ export async function extractMemories(
     return none;
   }
 
-  // Newest first until the budget runs out, so a very long chat keeps its latest turns.
-  let used = 0;
-  const transcript: string[] = [];
-  // The same messages without who said them: what memories are matched against.
-  const said: string[] = [];
-  for (let i = unread.length - 1; i >= 0; i--) {
-    const m = unread[i]!;
-    const text = withImageText(m.content, m.image_count, m.image_note);
-    const line = `${m.role === 'user' ? conversation.username : assistant}: ${text}`;
-    used += estimateTokens(line);
-    if (used > TRANSCRIPT_BUDGET_TOKENS && transcript.length > 0) break;
-    transcript.unshift(line);
-    said.unshift(text);
-  }
-
-  const existing = await memoriesToShow(db, conversation.user_id, said, embed);
-  const existingText = existing.length
-    ? existing
-        .map((m) => `[${m.id}] (${m.kind}${m.until ? `, until ${m.until}` : ''}) ${m.content}`)
-        .join('\n')
-    : '(none yet)';
-
-  const raw = await json(
-    [
-      { role: 'system', content: instructions(conversation.username, assistant, today) },
-      {
-        role: 'user',
-        content: `Existing memories:\n${existingText}\n\nNew conversation:\n${transcript.join('\n\n')}`,
-      },
-    ],
-    EXTRACTION_SCHEMA,
-  );
-  const changes = sanitizeExtraction(raw, existing, today);
-  const named = changes.name !== undefined && conversation.display_name === null;
-  // Each new memory must outlast the day, then be something the user said about themselves, not a
-  // question they asked. Updates are only checked for lasting: they rewrite a memory the user
-  // already has, and a fleeting one leaves it as it was. Any failure keeps the memory. A "for now"
-  // memory isn't asked whether it lasts a month (it doesn't, by design): its end date, after
-  // today, is its check (sanitizeExtraction).
   const { username } = conversation;
-  const forNowIds = new Set(existing.filter((m) => m.until).map((m) => m.id));
-  const stated: { content: string; until?: string }[] = [];
-  let unstated = 0;
-  let fleeting = 0;
-  for (const add of changes.add) {
-    // Not really temporary (or the check failed): it's judged as a lasting memory, without an end.
-    // A lasting fact filed away as past a week later is the worse error than a trip recalled only when relevant.
-    if (add.until) {
-      let temporary = false;
-      try {
-        temporary = await isTemporary(json, username, add.content);
-      } catch (err) {
-        if (isPreempted(err)) throw err;
-        console.error('memory: temporary check failed, keeping it as lasting:', err instanceof Error ? err.message : err);
-      }
-      if (!temporary) delete add.until;
-    }
-    if (!add.until && !(await keptIfFails('lasting', () => isLasting(json, username, add.content)))) fleeting++;
-    else if (await keptIfFails('stated', () => statedByUser(json, username, transcript.join('\n\n'), add.content, assistant))) stated.push(add);
-    else unstated++;
-  }
-  const updates: Extraction['update'] = [];
-  for (const u of changes.update) {
-    if (forNowIds.has(u.id) || (await keptIfFails('lasting', () => isLasting(json, username, u.content)))) updates.push(u);
-    else fleeting++;
-  }
-  const { kept, skipped } = embed
-    ? await dropNearDuplicates(db, conversation.user_id, stated, updates, json, embed)
-    : { kept: stated as NewMemory[], skipped: 0 };
-
-  // Then what the user established about the assistant, which is written with the rest below (or
-  // not at all, if anything is preempted). Any other failure skips it for this window.
-  let selfKept: NewMemory[] = [];
-  try {
-    const conversationText = transcript.join('\n\n');
-    const known = (
-      db.prepare("SELECT content FROM memories WHERE user_id = ? AND subject = 'assistant' ORDER BY id").all(conversation.user_id) as { content: string }[]
-    ).map((r) => r.content);
-    const proposed = await selfFacts(json, username, assistant, conversationText, known);
-    const established: string[] = [];
-    for (const fact of proposed) {
-      if (await droppedIfFails('established', () => establishedByUser(json, username, assistant, conversationText, fact))) established.push(fact);
-    }
-    selfKept = await newSelfFacts(db, conversation.user_id, established, embed);
-  } catch (err) {
-    if (isPreempted(err)) throw err;
-    console.error(`memory: chat ${conversationId}: facts about the assistant skipped:`, err instanceof Error ? err.message : err);
-  }
+  const { transcript, said } = transcriptOf(
+    unread.map((m) => ({ role: m.role as ReadMessage['role'], text: withImageText(m.content, m.image_count, m.image_note) })),
+    username,
+    assistant,
+  );
+  const userId = conversation.user_id;
+  const decided = await decideMemories(
+    {
+      username,
+      assistant,
+      transcript,
+      existing: await memoriesToShow(db, userId, said, embed),
+      userVectors: () => withEmbeddings(db, userId, embed!, undefined, 'user'),
+      selfKnown: (db.prepare("SELECT content FROM memories WHERE user_id = ? AND subject = 'assistant' ORDER BY id").all(userId) as { content: string }[]).map((r) => r.content),
+      selfVectors: () => withEmbeddings(db, userId, embed!, undefined, 'assistant'),
+    },
+    json,
+    embed,
+    today,
+  );
+  const { kept, updates, selfKept } = decided;
+  const named = decided.name !== undefined && conversation.display_name === null;
 
   db.transaction(() => {
     const insert = db.prepare(
       'INSERT INTO memories (user_id, kind, content, source_conversation_id, embedding, until) VALUES (?, ?, ?, ?, ?, ?)',
     );
     for (const a of kept) {
-      insert.run(conversation.user_id, 'fact', a.content, conversation.id, a.vector ? toBlob(a.vector) : null, a.until ?? null);
+      insert.run(userId, 'fact', a.content, conversation.id, a.vector ? toBlob(a.vector) : null, a.until ?? null);
     }
     const insertSelf = db.prepare(
       "INSERT INTO memories (user_id, kind, content, source_conversation_id, embedding, subject) VALUES (?, 'fact', ?, ?, ?, 'assistant')",
     );
-    for (const f of selfKept) insertSelf.run(conversation.user_id, f.content, conversation.id, f.vector ? toBlob(f.vector) : null);
+    for (const f of selfKept) insertSelf.run(userId, f.content, conversation.id, f.vector ? toBlob(f.vector) : null);
     const update = db.prepare(
       "UPDATE memories SET content = ?, until = coalesce(?, until), embedding = NULL, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND subject = 'user'",
     );
-    for (const u of updates) update.run(u.content, u.until ?? null, u.id, conversation.user_id);
+    for (const u of updates) update.run(u.content, u.until ?? null, u.id, userId);
     db.prepare('UPDATE conversations SET memory_through_message_id = ? WHERE id = ?').run(lastId, conversation.id);
     // A learned name only fills a blank; it never replaces one someone set.
-    if (named) db.prepare('UPDATE users SET display_name = ? WHERE id = ? AND display_name IS NULL').run(changes.name, conversation.user_id);
+    if (named) db.prepare('UPDATE users SET display_name = ? WHERE id = ? AND display_name IS NULL').run(decided.name, userId);
   })();
 
   return {
@@ -631,9 +710,9 @@ export async function extractMemories(
     added: kept.length,
     forNow: kept.filter((a) => a.until).length,
     updated: updates.length,
-    duplicates: skipped,
-    unstated,
-    fleeting,
+    duplicates: decided.duplicates,
+    unstated: decided.unstated,
+    fleeting: decided.fleeting,
     named,
     self: selfKept.length,
   };

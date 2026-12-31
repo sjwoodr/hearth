@@ -17,6 +17,7 @@ import {
   type UserSettings,
 } from './api.ts';
 import { chatSpan, saidAt } from '../../shared/chat-span.ts';
+import { DEFAULT_LOCKED_WORD, isLockedWord } from '../../shared/locked-word.ts';
 import { ContextMeter } from './ContextMeter.tsx';
 import { ConversationView } from './ConversationView.tsx';
 import { MemoriesView } from './MemoriesView.tsx';
@@ -24,6 +25,7 @@ import { pauseEnd } from './ModelPicker.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
 import { PrivateLock } from './PrivateLock.tsx';
 import { LockedUnlock } from './LockedUnlock.tsx';
+import { LockedMemoriesView } from './LockedMemoriesView.tsx';
 import { hideNow, showAgain, watchForLock } from './private-lock.ts';
 import { setSpeechRates, stopSpeaking } from './speech.ts';
 import { RenameChat } from './RenameChat.tsx';
@@ -37,10 +39,13 @@ const readHash = (): number | undefined => {
 const onMemoriesPage = () => location.hash === '#/memories' || location.hash === '#/memories/assistant';
 const onPrivatePage = () => location.hash === '#/private';
 const LEAVE_PRIVATE = "Leave this private chat? It isn't saved anywhere, so it will be gone.";
-/** The locked chat in the hash (#/locked/<id>, or #/locked/new for one not started yet), or null. */
-const readLocked = (): number | 'new' | null => {
-  const match = /^#\/locked\/(\d+|new)$/.exec(location.hash);
-  return match ? (match[1] === 'new' ? 'new' : Number(match[1])) : null;
+/**
+ * The locked chat in the hash (#/locked/<id>, or #/locked/new for one not started yet), their locked memories
+ * (#/locked/memories), or null. The memories are among the locked chats: they need the key, and go with it.
+ */
+const readLocked = (): number | 'new' | 'memories' | null => {
+  const match = /^#\/locked\/(\d+|new|memories)$/.exec(location.hash);
+  return match ? (match[1] === 'new' || match[1] === 'memories' ? match[1] : Number(match[1])) : null;
 };
 /**
  * Reloads hearth. From a private or locked chat it comes back to a new normal chat instead of reopening that one (which
@@ -50,8 +55,6 @@ function reloadApp() {
   if (onPrivatePage() || readLocked() !== null) history.replaceState(null, '', location.pathname + location.search);
   location.reload();
 }
-/** Typed in Search chats, this lists locked chats instead (they're never in the chat list or searched). */
-const isLockedWord = (query: string) => query.trim().toLowerCase() === 'locked';
 
 /** A search snippet with its \u0002…\u0003 matches as <mark>, never as HTML. */
 function Snippet({ text }: { text: string }) {
@@ -105,6 +108,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   // The key to this user's locked chats, from their PIN: held in this page only, and only while it's in use (it goes
   // when the page is hidden or idle, as a private chat locks). Never stored anywhere in the browser.
   const [lockedKey, setLockedKey] = useState<string | null>(null);
+  const dropLockedKey = useCallback(() => setLockedKey(null), []);
   const [lockedTitle, setLockedTitle] = useState<string | null>(null);
   // Asking for the PIN before opening or starting a locked chat: what to do with the key.
   const [askingPin, setAskingPin] = useState<{ then: (key: string) => void } | null>(null);
@@ -202,7 +206,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   useEffect(refresh, [refresh]);
 
   const lockedOn = !!settings.lockedChats && settings.lockedChats !== 'off';
-  const lockedSearch = lockedOn && isLockedWord(query);
+  const lockedSearch = lockedOn && isLockedWord(query, me.lockedWord);
   // Search as you type, a moment after the last keystroke. "locked" lists locked chats instead (below).
   useEffect(() => {
     const q = query.trim();
@@ -351,8 +355,8 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
     setAskingPin({ then });
   };
 
-  /** Opens a locked chat, or a new one ('new': made by its first message). */
-  const openLocked = (target: number | 'new') => {
+  /** Opens a locked chat, a new one ('new': made by its first message), or their locked memories. */
+  const openLocked = (target: number | 'new' | 'memories') => {
     setNewMenuOpen(false);
     withLockedKey(() => {
       if (!mayLeave()) return;
@@ -441,7 +445,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const leaveLockedChat = () => {
     history.replaceState(null, '', location.pathname + location.search);
     leaveLocked();
-    setQuery((q) => (isLockedWord(q) ? '' : q));
+    setQuery((q) => (isLockedWord(q, me.lockedWord) ? '' : q));
     setActiveId(undefined);
     setFocusMessageId(undefined);
     setSidebarOpen(false);
@@ -562,6 +566,8 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
               current={typeof lockedChat === 'number' ? lockedChat : undefined}
               renaming={renamingLocked}
               onOpen={(id) => openLocked(id)}
+              memoriesOpen={lockedChat === 'memories'}
+              onMemories={() => openLocked('memories')}
               onUnlock={() => withLockedKey(() => undefined)}
               onRename={setRenamingLocked}
               onRenamed={(id, title) => {
@@ -679,8 +685,10 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
                 ? 'Memories'
                 : privateChat !== null
                   ? 'Private chat'
-                  : lockedChat !== null
-                    ? (lockedTitle ?? 'Locked chat')
+                  : lockedChat === 'memories'
+                    ? 'Locked memories'
+                    : lockedChat !== null
+                      ? (lockedTitle ?? 'Locked chat')
                     : (active?.title ?? 'New chat')}
             </span>
             {/* The chat's number, the one bin/hearth takes: a Home Screen app has no address bar to show
@@ -688,7 +696,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             {!showMemories && privateChat === null && active && <span className="chat-number">· chat {active.id}</span>}
             {!showMemories && spanText && <span className="chat-span">({spanText})</span>}
           </span>
-          {!showMemories && privateChat === null && context && <ContextMeter context={context} />}
+          {!showMemories && privateChat === null && lockedChat !== 'memories' && context && <ContextMeter context={context} />}
           {/* Shown when hearth runs as a Home Screen app (no browser toolbar, so no reload; the name at the top of the
               chat list reloads too), and always in a private or locked chat, as the quick way out to a new chat. */}
           <button type="button" className="icon reload" aria-label={reloadLabel} title={leavesChat ? reloadLabel : 'Reload'} onClick={reloadApp}>
@@ -746,6 +754,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
         {settingsOpen && (
           <SettingsDialog
             assistant={assistantName}
+            lockedWord={me.lockedWord ?? DEFAULT_LOCKED_WORD}
             isAdmin={!!me.isAdmin}
             settings={settings}
             onSettings={saveSettings}
@@ -769,13 +778,15 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
         )}
         {showMemories ? (
           <MemoriesView onOpenChat={open} onError={handleError} onAssistantName={setAssistantName} />
-        ) : lockedChat !== null && !lockedKey ? null : (
+        ) : lockedChat !== null && !lockedKey ? null : lockedChat === 'memories' && lockedKey ? (
+          <LockedMemoriesView lockedKey={lockedKey} assistant={assistantName} onLockedAgain={dropLockedKey} onError={handleError} />
+        ) : (
           <ConversationView
             key={privateChat !== null ? `private-${privateChat}` : lockedChat !== null ? 'locked' : 'stored'}
             privateChat={privateChat !== null}
             onPrivateMessages={onPrivateMessages}
             onKeepLocked={lockedOn ? keepLocked : undefined}
-            locked={lockedChat !== null && lockedKey ? { id: lockedChat === 'new' ? undefined : lockedChat, key: lockedKey } : undefined}
+            locked={lockedChat !== null && lockedChat !== 'memories' && lockedKey ? { id: lockedChat === 'new' ? undefined : lockedChat, key: lockedKey } : undefined}
             onLockedCreated={(id) => {
               history.replaceState(null, '', `#/locked/${id}`);
               setLockedChat(id);
@@ -787,6 +798,7 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
             focusMessageId={focusMessageId}
             name={me.name}
             assistant={assistantName}
+            lockedWord={me.lockedWord ?? DEFAULT_LOCKED_WORD}
             showTimes={settings.showTimes}
             showSlots={!!me.isAdmin && !!settings.showSlots}
             drawTiers={me.drawTiers ?? []}
@@ -816,6 +828,8 @@ function LockedList({
   current,
   renaming,
   onOpen,
+  memoriesOpen,
+  onMemories,
   onUnlock,
   onRename,
   onRenamed,
@@ -823,6 +837,9 @@ function LockedList({
   onDelete,
 }: {
   items: LockedChatItem[];
+  /** Their locked memories are open (#/locked/memories). */
+  memoriesOpen: boolean;
+  onMemories: () => void;
   /** The key this page holds, if any: the titles show, and can be changed, only with it. */
   lockedKey: string | null;
   current?: number;
@@ -849,6 +866,20 @@ function LockedList({
           </>
         )}
       </p>
+      {/* What was learned in them: listed, like their titles, only with the key. */}
+      {unlocked && (
+        <a
+          className={`locked-memories-link${memoriesOpen ? ' active' : ''}`}
+          href="#/locked/memories"
+          aria-current={memoriesOpen ? 'page' : undefined}
+          onClick={(e) => {
+            e.preventDefault();
+            onMemories();
+          }}
+        >
+          Locked memories
+        </a>
+      )}
       {items.length === 0 ? (
         <p className="muted">No locked chats yet. Start one from the ▾ beside New chat.</p>
       ) : (

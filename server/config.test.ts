@@ -39,5 +39,10 @@ describe('the assistant name', () => {
 
   it('takes HEARTH_ASSISTANT_NAME, trimmed', async () => {
     expect((await loadConfig({ HEARTH_ASSISTANT_NAME: ' Gemma ' })).assistantName).toBe('Gemma');
+    // The word that lists locked chats: `locked` unless set, trimmed and lowercased, never empty or overlong.
+    expect((await loadConfig({})).lockedChatsWord).toBe('locked');
+    expect((await loadConfig({ HEARTH_LOCKED_CHATS_WORD: ' Vault ' })).lockedChatsWord).toBe('vault');
+    expect((await loadConfig({ HEARTH_LOCKED_CHATS_WORD: '  ' })).lockedChatsWord).toBe('locked');
+    expect((await loadConfig({ HEARTH_LOCKED_CHATS_WORD: 'x'.repeat(41) })).lockedChatsWord).toBe('locked');
   });
 });

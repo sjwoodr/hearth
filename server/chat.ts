@@ -61,8 +61,9 @@ import type { ModelPause } from './model-pause.ts';
 import type { ModelInfo } from './ollama.ts';
 import { isEffort, type Effort } from '../shared/think-effort.ts';
 import type { DB } from './db.ts';
-import type { MemorySections } from './memories.ts';
-import type { ChatFn, ChatMessage, ReplyStats, ToolCall } from './ollama.ts';
+import { MAX_MEMORY_CHARS, type LockedFact, type MemorySections } from './memories.ts';
+import { cleanMemoryText, forPage, lockedFacts, rewritten } from './locked-memories.ts';
+import type { ChatFn, ChatMessage, EmbedFn, ReplyStats, ToolCall } from './ollama.ts';
 import type { SlotInfo } from './busy.ts';
 import { parsePrivateHistory, PRIVATE_CHAT_ID, PrivateSearches, privateTimes } from './private-chat.ts';
 import { parseNoExtraction } from '../shared/no-extraction.ts';
@@ -104,8 +105,11 @@ export type ChatDeps = {
    * HEARTH_EARLIER_WORDS_TOKENS), on top of `contextBudget`; 0 for none. Default EARLIER_WORDS_TOKENS.
    */
   earlierWordsTokens?: number;
-  /** Memory for this user and message: a stable part for the system prompt, and facts recalled for this message. */
-  memoryContext: (user: SessionUser, message: string) => Promise<MemorySections>;
+  /**
+   * Memory for this user and message: a stable part for the system prompt, and facts recalled for this message.
+   * `locked`: their locked memories, for a reply in a locked chat (locked-memories.ts).
+   */
+  memoryContext: (user: SessionUser, message: string, locked?: LockedFact[]) => Promise<MemorySections>;
   /** A long chat's earlier exchanges that match this message, from the part folded into its summary (lookback.ts); '' for none. */
   lookBack?: (user: SessionUser, conversationId: number, message: string) => Promise<LookedBack>;
   /** Each Think effort's cap on reasoning tokens; without them the thinking model uses its own default. */
@@ -136,6 +140,10 @@ export type ChatDeps = {
   locked?: LockedStore;
   /** Folds a long locked chat into its summary after a reply, with a copy of the key that came with it. */
   lockedSummaries?: (userId: number, chatId: number, key: Buffer) => void;
+  /** Reads a locked chat for locked memories a little after a reply, with a copy of the key (locked-memories.ts). */
+  lockedMemories?: (userId: number, chatId: number, key: Buffer) => void;
+  /** Embeddings, for a locked memory changed on the page (its vectors); without it, recall embeds it each time. */
+  embed?: EmbedFn;
 };
 
 /**
@@ -455,10 +463,12 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       notes?: string;
       lookBack?: Promise<LookedBack>;
       drawingOn?: boolean;
+      /** Their locked memories, in a locked chat. */
+      lockedFacts?: LockedFact[];
     } = {},
   ): Promise<Turn> {
     const [{ stable, recalled, remembered, forNow }, lookedBack] = await Promise.all([
-      memoryContext(user, latest),
+      extra.lockedFacts ? memoryContext(user, latest, extra.lockedFacts) : memoryContext(user, latest),
       extra.lookBack ?? LOOKED_BACK_NOTHING,
     ]);
     const last = history.at(-1);
@@ -1056,6 +1066,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
   // A locked chat's prompt: as a stored chat's (summary, stamps, a break), from its sealed history.
   async function lockedPrompt(
     user: SessionUser,
+    key: Buffer,
     chat: LockedBody,
     latest: string,
     images: string[],
@@ -1085,10 +1096,25 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
           earlierWordsTokens,
         )
       : '';
-    return assemble(user, history, latest, decision, search, { summary: chat.summary, earlierWords: words, pause, notesOn, notes: notesOn ? chat.notes : '', drawingOn });
+    // Their locked memories, recalled beside the normal ones: only here, in a request that brought the key.
+    let lockedFactsNow: LockedFact[] = [];
+    try {
+      lockedFactsNow = lockedFacts(locked!.memories(user.id, key));
+    } catch (err) {
+      console.error('locked memories: not read for this reply:', err instanceof Error ? err.message : err);
+    }
+    return assemble(user, history, latest, decision, search, {
+      summary: chat.summary,
+      earlierWords: words,
+      pause,
+      notesOn,
+      notes: notesOn ? chat.notes : '',
+      drawingOn,
+      lockedFacts: lockedFactsNow,
+    });
   }
 
-  function lockedTarget(user: SessionUser, chatId: number, key: Buffer, opts: { firstMessage?: string }): ReplyTarget {
+  function lockedTarget(user: SessionUser, chatId: number, key: Buffer, opts: { firstMessage?: string; noExtraction?: boolean }): ReplyTarget {
     const k = lockedKeyOf(user.id, chatId);
     return {
       key: k,
@@ -1104,6 +1130,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
             sources: sources.length ? sources : null,
             created_at: sqliteNow(nowDate()),
             ...(notesSaved ? { notes_saved: true } : {}),
+            // A reply to "[no extraction]" is left out of locked memories with it.
+            ...(opts.noExtraction ? { no_extraction: true } : {}),
             ...keptDrewOn(drewOn),
             ...(drawing ? { drawing: { ...drawing, state: 'offered' as const } } : {}),
           });
@@ -1134,6 +1162,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
           }
         }
         deps.lockedSummaries?.(user.id, chatId, key);
+        // And a little later, what's worth remembering, among their locked memories.
+        deps.lockedMemories?.(user.id, chatId, key);
       },
     };
   }
@@ -1158,13 +1188,18 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       if ('error' in parsed) return c.json({ error: parsed.error }, 400);
       const times = privateTimes(parsed.messages, nowDate());
       const at = sqliteNow(nowDate());
+      // "[no extraction]" keeps a message, and the reply after it, out of locked memories.
+      let flagged = false;
       parsed.messages.forEach((m, i) => {
+        const marked = m.role === 'user' ? parseNoExtraction(m.content) : undefined;
+        if (marked) flagged = marked.noExtraction;
         chat = withMessage(chat, {
           role: m.role,
-          content: m.role === 'user' ? parseNoExtraction(m.content).content : plainSymbols(m.content),
+          content: marked ? marked.content : plainSymbols(m.content),
           image_count: m.imageCount,
           sources: m.sources,
           created_at: times?.[i] ?? at,
+          ...(flagged ? { no_extraction: true } : {}),
           ...(m.drawing ? { drawing: m.drawing } : {}),
         }).body;
       });
@@ -1185,7 +1220,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     return c.json({
       id,
       title: chat.title,
-      messages: lockedMessagesForPage(db, u.user.id, chat),
+      messages: lockedMessagesForPage(db, u.user.id, chat, locked!.memories(u.user.id, u.key)),
       folds: chat.folds,
       context: lockedContextUse(chat, contextBudget),
       replying: replying.running(k, u.user.id),
@@ -1202,8 +1237,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const { id, chat } = found;
     const k = lockedKeyOf(user.id, id);
     if (replying.running(k, user.id)) return c.json(busy, 409);
-    // Nothing is learned from a locked chat anyway; the model just shouldn't see the marker.
-    const { content } = parseNoExtraction(typeof body.content === 'string' ? body.content.trim() : '');
+    // "[no extraction]": left out of locked memories, with its reply; the model doesn't see the marker.
+    const { content, noExtraction } = parseNoExtraction(typeof body.content === 'string' ? body.content.trim() : '');
     const parsed = parseImages(body.images);
     if ('error' in parsed) return c.json({ error: parsed.error }, 400);
     const { images } = parsed;
@@ -1220,7 +1255,14 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const firstMessage = !chat.messages.some((m) => m.role === 'user') ? content || (images.length === 1 ? '(image)' : `(${images.length} images)`) : undefined;
     let userMessageId = 0;
     const saved = locked!.update(user.id, id, key, (now) => {
-      const added = withMessage(now, { role: 'user', content, image_count: images.length, sources: null, created_at: sqliteNow(nowDate()) });
+      const added = withMessage(now, {
+        role: 'user',
+        content,
+        image_count: images.length,
+        sources: null,
+        created_at: sqliteNow(nowDate()),
+        ...(noExtraction ? { no_extraction: true } : {}),
+      });
       userMessageId = added.id;
       // A chat with nothing said yet has a title only if they gave it one: that one stays.
       return firstMessage ? { ...added.body, title: now.title ?? titleFrom(firstMessage) } : added.body;
@@ -1228,8 +1270,17 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     if (!saved) return c.json(notFound, 404);
     const notes = notesFor(model);
     const drawing = drawingFor(model, user);
-    const turn = await lockedPrompt(user, saved, content, images, decision, search, notes, drawing);
-    return streamReply(c, lockedTarget(user, id, key, { firstMessage }), turn, { userMessageId, firstMessage, decision, search, notes, drawing, model: model.name });
+    const turn = await lockedPrompt(user, key, saved, content, images, decision, search, notes, drawing);
+    return streamReply(c, lockedTarget(user, id, key, { firstMessage, noExtraction }), turn, {
+      userMessageId,
+      firstMessage,
+      decision,
+      search,
+      notes,
+      drawing,
+      model: model.name,
+      noExtraction,
+    });
   });
 
   // A new answer to the latest message, replacing the last reply if there is one. The page sends the question's
@@ -1265,8 +1316,9 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const notes = notesFor(model);
     const drawing = drawingFor(model, user);
     const firstMessage = before.some((m) => m.role === 'user') ? undefined : question.content;
-    const turn = await lockedPrompt(user, trimmed, question.content, images, decision, search, notes, drawing);
-    return streamReply(c, lockedTarget(user, id, key, { firstMessage }), turn, {
+    const turn = await lockedPrompt(user, key, trimmed, question.content, images, decision, search, notes, drawing);
+    const noExtraction = !!question.no_extraction;
+    return streamReply(c, lockedTarget(user, id, key, { firstMessage, noExtraction }), turn, {
       userMessageId: question.id,
       firstMessage,
       decision,
@@ -1274,6 +1326,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       notes,
       drawing,
       model: model.name,
+      noExtraction,
     });
   });
 
@@ -1302,7 +1355,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     searchCount.inc({ outcome: approved ? 'approved' : 'declined' });
     const turn = approved ? searchTurn(pending, deps.webSearch!, `locked chat ${id}`) : declinedTurn(pending);
     const model = await modelNow();
-    return streamReply(c, lockedTarget(user, id, key, { firstMessage: pending.firstMessage }), turn, {
+    const noExtraction = !!found.chat.messages.find((m) => m.id === pending.userMessageId)?.no_extraction;
+    return streamReply(c, lockedTarget(user, id, key, { firstMessage: pending.firstMessage, noExtraction }), turn, {
       userMessageId: pending.userMessageId,
       firstMessage: pending.firstMessage,
       decision: thinkingFor(model, pending.decision),
@@ -1311,6 +1365,7 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       notes: notesFor(model),
       drawing: drawingFor(model, user),
       model: model.name,
+      noExtraction,
       ...(approved ? { searching: pending.query } : {}),
     });
   });
@@ -1375,6 +1430,40 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const found = lockedChat(c, u.user, u.key);
     if (found instanceof Response) return found;
     return suggestion(c, () => lockedTitleLines(found.chat), u.body.avoid);
+  });
+
+  // Their locked memories (locked-memories.ts), listed, changed and forgotten only with the key, like the chats. A path
+  // of its own, apart from /locked/:id.
+  api.post('/locked-memories', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    return c.json({ memories: forPage(locked!.memories(u.user.id, u.key)) });
+  });
+
+  api.post('/locked-memories/:id', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const id = parseId(c.req.param('id') ?? '');
+    const content = cleanMemoryText(u.body.content);
+    if (!content) return c.json({ error: `A memory is one line of text, at most ${MAX_MEMORY_CHARS} characters.` }, 400);
+    const now = locked!.memories(u.user.id, u.key).memories.find((m) => m.id === id);
+    if (!now) return c.json(notFound, 404);
+    // New vectors first (best effort, outside the write), then into the set as it is by then.
+    const changed = await rewritten(now, content, deps.embed, nowDate());
+    const saved = locked!.updateMemories(u.user.id, u.key, (set) =>
+      set.memories.some((m) => m.id === id) ? { ...set, memories: set.memories.map((m) => (m.id === id ? changed : m)) } : undefined,
+    );
+    return saved ? c.json({ memories: forPage(saved) }) : c.json(notFound, 404);
+  });
+
+  api.post('/locked-memories/:id/forget', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const id = parseId(c.req.param('id') ?? '');
+    const saved = locked!.updateMemories(u.user.id, u.key, (set) =>
+      set.memories.some((m) => m.id === id) ? { ...set, memories: set.memories.filter((m) => m.id !== id) } : undefined,
+    );
+    return saved ? c.json({ memories: forPage(saved) }) : c.json(notFound, 404);
   });
 
   // Deleting a whole locked chat takes the key too: someone holding the unlocked phone can't clear them out.

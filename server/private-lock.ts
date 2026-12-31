@@ -100,13 +100,18 @@ export function registerPrivateLockRoutes(
       return wrongPassword(c);
     }
     checks.succeed(key);
-    // Without the PIN nothing would open their locked chats: only with them deleted, when they say so.
+    // Without the PIN nothing would open their locked chats or locked memories: only with them deleted, when they say so.
     const lockedChats = locked?.count(id) ?? 0;
-    if (lockedChats > 0 && body?.deleteLockedChats !== true) {
+    const lockedMemories = locked?.hasMemories(id) ?? false;
+    if ((lockedChats > 0 || lockedMemories) && body?.deleteLockedChats !== true) {
+      const chats = lockedChats > 0 ? `${lockedChats} locked chat${lockedChats === 1 ? '' : 's'}` : '';
+      const what = [chats, lockedMemories ? 'memories from locked chats' : ''].filter(Boolean).join(' and ');
+      const both = lockedChats + (lockedMemories ? 1 : 0) > 1 || lockedMemories;
       return c.json(
         {
-          error: `You have ${lockedChats} locked chat${lockedChats === 1 ? '' : 's'}, which only your PIN opens. Turning the lock off deletes ${lockedChats === 1 ? 'it' : 'them'}.`,
+          error: `You have ${what}, which only your PIN opens. Turning the lock off deletes ${both ? 'them' : 'it'}.`,
           lockedChats,
+          lockedMemories,
         },
         409,
       );

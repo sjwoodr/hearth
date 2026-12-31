@@ -176,6 +176,10 @@ capabilities:
     secretKeyRef: {name: {{ .name | quote }}, key: {{ .key | default "secret" | quote }}}
 {{- end }}
 {{- end }}
+{{- with .Values.lockedChats.searchWord }}
+- name: HEARTH_LOCKED_CHATS_WORD
+  value: {{ . | quote }}
+{{- end }}
 {{- end -}}
 
 {{/* TZ for every hearth container, when a time zone is set. */}}

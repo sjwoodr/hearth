@@ -113,6 +113,8 @@ export type Me = {
   isAdmin?: boolean;
   /** What this user calls their assistant (their persona's name, else the server's default). */
   assistantName?: string;
+  /** The word that lists locked chats when typed alone in Search chats (shared/locked-word.ts). */
+  lockedWord?: string;
   settings?: UserSettings;
   /** Whether their Draw button works: a server draws pictures and at least one tier is theirs. */
   canDraw?: boolean;
@@ -168,7 +170,17 @@ export type Message = {
   created_at: string;
 };
 
-export type Remembered = { id: number; content: string };
+/** A memory a reply drew on; `locked`: one of their locked memories, learned in a locked chat (its id is its own). */
+export type Remembered = { id: number; content: string; locked?: true };
+/** A locked memory as the Locked memories view lists it (server/locked-memories.ts). */
+export type LockedMemory = {
+  id: number;
+  subject: 'user' | 'assistant';
+  content: string;
+  created_at: string;
+  updated_at: string;
+  until: string | null;
+};
 /**
  * An earlier exchange a reply looked back on: its first message, the message that matched best, and
  * what the model was shown of it (empty for replies from before that was kept).
@@ -445,6 +457,11 @@ export const api = {
   lockedDelete: (id: number, key: string) => request<{ ok: true }>('POST', `/api/locked/${id}/delete`, { key }),
   /** A title they gave a locked chat, sealed with it; nothing retitles it after that. */
   lockedRename: (id: number, key: string, title: string) => request<{ ok: true }>('POST', `/api/locked/${id}/title`, { key, title }),
+  /** Their locked memories, newest-changed first: learned in locked chats, recalled only there. */
+  lockedMemories: (key: string) => request<{ memories: LockedMemory[] }>('POST', '/api/locked-memories', { key }),
+  lockedMemoryEdit: (id: number, key: string, content: string) =>
+    request<{ memories: LockedMemory[] }>('POST', `/api/locked-memories/${id}`, { key, content }),
+  lockedMemoryForget: (id: number, key: string) => request<{ memories: LockedMemory[] }>('POST', `/api/locked-memories/${id}/forget`, { key }),
   /** A model-written title for a locked chat, for its rename box, other than `avoid`; nothing is saved. */
   lockedSuggestTitle: async (id: number, key: string, avoid: string[], signal: AbortSignal) =>
     (await send('POST', `/api/locked/${id}/title-suggestion`, { key, avoid }, signal)).json() as Promise<{ title: string }>,

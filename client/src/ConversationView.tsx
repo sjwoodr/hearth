@@ -22,7 +22,8 @@ import { DeleteMessageDialog } from './DeleteMessageDialog.tsx';
 import type { Drawing, DrawTier } from '../../shared/drawing.ts';
 import { speechText } from '../../shared/speech.ts';
 import { plainSymbols } from '../../shared/plain-symbols.ts';
-import { NO_EXTRACTION_HELP, NO_EXTRACTION_LABEL, parseNoExtraction } from '../../shared/no-extraction.ts';
+import { DEFAULT_LOCKED_WORD } from '../../shared/locked-word.ts';
+import { NO_EXTRACTION_HELP, NO_EXTRACTION_LABEL, NO_EXTRACTION_LOCKED_HELP, parseNoExtraction } from '../../shared/no-extraction.ts';
 import { pendingText } from '../../shared/pending-text.ts';
 import { EFFORT_LABEL, EFFORTS, higherEffort, isEffort, type Effort } from '../../shared/think-effort.ts';
 import { timeGap } from '../../shared/time-gap.ts';
@@ -36,6 +37,8 @@ type Props = {
   name: string;
   /** What the user calls their assistant: used where the assistant itself acts (the chat box, a search request). */
   assistant: string;
+  /** The word that lists locked chats in Search chats, named in a locked chat's note. */
+  lockedWord?: string;
   /** A message to scroll to and highlight once the chat loads (from search). */
   focusMessageId?: number;
   onCreated: (id: number) => void;
@@ -197,6 +200,7 @@ export function ConversationView({
   id: storedId,
   name,
   assistant,
+  lockedWord = DEFAULT_LOCKED_WORD,
   focusMessageId,
   onCreated,
   onChanged,
@@ -732,7 +736,7 @@ export function ConversationView({
     // Shown as the server will store it: without "[no extraction]", labelled instead. A private chat
     // keeps nothing anyway, so there it's only dropped.
     const marked = parseNoExtraction(text);
-    const pending = { ...localMessage('user', marked.content, images), no_extraction: marked.noExtraction && !privateChat && !locked };
+    const pending = { ...localMessage('user', marked.content, images), no_extraction: marked.noExtraction && !privateChat };
     setMessages((m) => [...m, pending]);
     const controller = begin();
     if (privateChat) {
@@ -887,8 +891,9 @@ export function ConversationView({
         )}
         {locked && (
           <p className="private-note locked-note" role="note">
-            Locked chat: saved so you can pick it up on any device, but sealed with your PIN. It&apos;s never searched or
-            remembered; {assistant} still knows what it remembers about you. Type “locked” in Search chats to find it again.
+            Locked chat: saved so you can pick it up on any device, but sealed with your PIN. It&apos;s never searched. What{' '}
+            {assistant} learns here is remembered only in locked chats, sealed the same way, beside what it remembers about
+            you. Type “{lockedWord}” in Search chats to find it again.
           </p>
         )}
         {messages.length === 0 && !streaming && <p className="empty">{privateChat || locked ? `Just between us, ${name}.` : `What's on your mind, ${name}?`}</p>}
@@ -915,6 +920,7 @@ export function ConversationView({
                 onDrawing={onDrawing}
                 pictureKey={pictureKeyOf(m.id)}
                 recordsDrawing={!privateChat && !locked}
+                noExtractionHelp={locked ? NO_EXTRACTION_LOCKED_HELP : undefined}
                 editSource={editSources.get(m.id)}
                 // Their own saved messages (any in a private chat), and not while a reply is being written.
                 onDelete={m.role === 'user' && !busy && (privateChat || m.id > 0) ? askDelete : undefined}
@@ -1054,9 +1060,9 @@ export function ConversationView({
       )}
 
       <form className="composer" onSubmit={submit} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
-        {!privateChat && !locked && parseNoExtraction(draft).noExtraction && (
+        {!privateChat && parseNoExtraction(draft).noExtraction && (
           <p className="composer-hint" role="status">
-            {NO_EXTRACTION_LABEL}: {NO_EXTRACTION_HELP}
+            {NO_EXTRACTION_LABEL}: {locked ? NO_EXTRACTION_LOCKED_HELP : NO_EXTRACTION_HELP}
           </p>
         )}
         {attachments.length > 0 && (
@@ -1174,6 +1180,8 @@ type BubbleProps = {
   pictureKey?: PictureKey;
   /** The drawing routes record the card's outcome on this reply (a stored chat's); otherwise the chat keeps it. */
   recordsDrawing?: boolean;
+  /** What "Not remembered" means here, if not a stored chat's (a locked chat's). */
+  noExtractionHelp?: string;
   /** For a card offering to change a picture: that picture, while this page has it. */
   editSource?: string;
   /** For their own messages: the × beside it, to delete it (and the reply after it), by its id. */
@@ -1214,6 +1222,7 @@ const MessageBubble = memo(function MessageBubble({
   onDrawing,
   pictureKey,
   recordsDrawing = false,
+  noExtractionHelp = NO_EXTRACTION_HELP,
   editSource,
   onDelete,
 }: BubbleProps) {
@@ -1248,7 +1257,7 @@ const MessageBubble = memo(function MessageBubble({
       {role === 'assistant' && message.remembered?.length ? <RememberedLine items={message.remembered} /> : null}
       {role === 'assistant' && message.for_now?.length ? <ForNowLine items={message.for_now} /> : null}
       {message.no_extraction && (
-        <p className="not-remembered" title={NO_EXTRACTION_HELP}>
+        <p className="not-remembered" title={noExtractionHelp}>
           {NO_EXTRACTION_LABEL}
         </p>
       )}
@@ -1389,7 +1398,10 @@ function RememberedLine({ items }: { items: Remembered[] }) {
       <summary>Remembered {items.length === 1 ? '1 thing' : `${items.length} things`}</summary>
       <ul>
         {items.map((m) => (
-          <li key={m.id}>{m.content}</li>
+          // A locked memory's id is its own: the two kinds number apart.
+          <li key={`${m.locked ? 'l' : 'm'}${m.id}`} className={m.locked ? 'locked-memory' : undefined}>
+            {m.content}
+          </li>
         ))}
       </ul>
     </details>

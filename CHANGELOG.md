@@ -21,6 +21,19 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.21.0] - 2026-12-31
+
+- **Locked chats remember too, under the same lock.** What you share in a locked chat can now be remembered for your
+  other locked chats, the way a normal chat learns memories, about you and about the assistant. They're sealed with your
+  PIN like the chats, used only in locked chats, and never show up anywhere else. While a locked chat is unlocked you can
+  see, edit and forget them under Locked memories, beside your locked chats.
+- **"Not remembered" works in locked chats.** Start a message with [no extraction] and nothing is learned from it or
+  its reply.
+- **Turning the PIN off counts locked memories.** If you have memories from locked chats, turning the lock off asks
+  first, as it does for locked chats, and deletes them with it.
+- **Admins can choose how locked chats are found.** The word that lists them in Search chats can now be set when
+  hearth is installed.
+
 ## [0.20.5] - 2026-12-31
 
 - **A picture survives a reload.** Reload hearth while a picture is being drawn, and when you open the chat again its

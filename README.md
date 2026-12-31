@@ -1024,7 +1024,9 @@ but only sealed: the whole chat (title, messages, its summary, the model's notes
 password, each stretched with scrypt and mixed with a server secret (`HEARTH_LOCKED_CHATS_SECRET`, at least 32
 characters; without it locked chats are off) that never goes in the database. Locked chats aren't in the chat list
 and are never searched: type **locked** in Search chats and only they are listed, by name once you've unlocked them,
-otherwise by when you last used them. Leaving them for New chat, New private chat or Memories clears the search, so the list doesn't stay beside a normal chat. Once unlocked, ✎ beside each opens the same rename box as the chat list, Suggest
+otherwise by when you last used them. An install can choose its own word (`HEARTH_LOCKED_CHATS_WORD`, the chart's
+`lockedChats.searchWord`; any case, at most 40 characters, `locked` when unset); the page learns it from `/api/me`
+and names it in Settings and in a locked chat's note. Leaving them for New chat, New private chat or Memories clears the search, so the list doesn't stay beside a normal chat. Once unlocked, ✎ beside each opens the same rename box as the chat list, Suggest
 included (`/api/locked/:id/title`, `/api/locked/:id/title-suggestion`, both with the key): the title is sealed with
 the rest, and it stays yours, since nothing retitles a locked chat (one given before the first message stays too, and
 the model's title after the first reply only replaces the one taken from the first message). Opening or starting one asks for your PIN (or password), and the server hands
@@ -1036,11 +1038,26 @@ also forgets the key as soon as you leave the locked chats (no locked chat open 
 chats), so their names and contents need the PIN again; switching between locked chats keeps it. Five
 wrong tries make you wait 15 minutes (they count with the private-chat lock's); nothing is lost, since the chat is
 saved. A turn works like a private chat's (images on their own message only and never described, a search card held
-in memory, nothing learned, your memories still read), from the history the server keeps, and a long chat still
+in memory, your memories still read), from the history the server keeps, and a long chat still
 folds into a summary: the api writes it right after a reply, while it has the key, then drops it (a missed fold
 happens after a later reply; trimming only starts at twice the fold point). Nothing that runs without you (memory
 extraction, the worker, retitling, look-back, search, `bin/hearth`) can read them. Changing your PIN keeps the same
-key; turning the PIN off is refused while you have locked chats, unless you ask for them to be deleted with it. If
+key; turning the PIN off is refused while you have locked chats or locked memories, unless you ask for them to be
+deleted with it.
+
+**Locked memories.** A locked chat learns like a normal one, into a store of its own: what it learns is one more
+ciphertext per user (`locked_memories`, under the same key), recalled only in locked chats, beside your normal
+memories, and never seen by a normal or private chat, the worker or `bin/hearth`. The api reads a locked chat about
+two minutes after its last reply, with a copy of the key it holds for that wait only (at once when 12 messages are
+unread; given up after 10 minutes waiting, to be read after a later reply), and zeroes the copy when done. It's the
+same extraction as a normal chat's (lasting, stated by you, near-duplicate and for-now checks, and the pass for facts
+about the assistant), shown your locked memories and your normal ones: a locked memory it may rewrite, a normal one
+never (a correction to one becomes a new locked memory). A message starting with `[no extraction]` and its reply are
+left out. A locked "for now" memory is recalled when relevant, not on every reply. The "Remembered" line under a
+reply marks them 🔐. Once unlocked, **Locked memories** above the list of locked chats shows them, about you and about
+the assistant, to edit or forget (`POST /api/locked-memories`, `/api/locked-memories/:id`,
+`/api/locked-memories/:id/forget`, each with the key); it goes with the key, like a locked chat. Nothing moves a
+locked memory into your normal ones. If
 an admin resets your password, only your PIN opens them until you next change the PIN (which then asks for the
 current one too). Forget both your PIN and your password and they can't be opened by anyone. The limits: it guards
 against copies of the database and its backups, and anything that reads them; someone with both the database and

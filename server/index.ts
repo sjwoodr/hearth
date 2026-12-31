@@ -19,6 +19,7 @@ import { startPauseUnloader } from './model-pause.ts';
 import { ollamaChat, ollamaModels, ollamaThinkingChat } from './ollama.ts';
 import { createSummarizer } from './summarize.ts';
 import { createLockedSummarizer, lockedStore } from './locked-chats.ts';
+import { createLockedMemoryReader } from './locked-memories.ts';
 import { MIN_SECRET_CHARS } from './locked-crypto.ts';
 import { lookBackForPrompt, startLookbackIndexer } from './lookback.ts';
 import { readSystemPrompt } from './system-prompt.ts';
@@ -81,10 +82,12 @@ const app = createApp({
   // Each user's assistant may have its own name (persona.ts); the setting is the default.
   systemPrompt: (name) => readSystemPrompt(config.systemPromptPath, name),
   assistantName: config.assistantName,
+  lockedWord: config.lockedChatsWord,
   contextBudget: config.contextBudget,
   earlierWordsTokens: config.earlierWordsTokens,
   // Up to ~800 tokens of memories per message, out of the context window (shared with the Memories page).
-  memoryContext: (user, message) => memoryContext(db, user, message, embed, MEMORY_BUDGET_TOKENS),
+  // In a locked chat, their locked memories too (locked-memories.ts), ranked with the rest.
+  memoryContext: (user, message, lockedFacts) => memoryContext(db, user, message, embed, MEMORY_BUDGET_TOKENS, undefined, undefined, lockedFacts),
   // A long chat's earlier exchanges that match the message, from the part folded into its summary.
   lookBack: (user, conversationId, message) => lookBackForPrompt(db, user, conversationId, message, embed, config.assistantName),
   // Each Think effort's reasoning cap; the reply asks for one per request.
@@ -109,6 +112,12 @@ const app = createApp({
   locked,
   // Always here in the api, whatever the role: only the request that brings the key can fold a locked chat.
   lockedSummaries: createLockedSummarizer(db, locked, json, config.contextBudget, config.assistantName),
+  // The same for locked memories, a couple of minutes after a reply, on the same terms as the memory sweep.
+  lockedMemories: createLockedMemoryReader(db, locked, json, embed, {
+    assistant: config.assistantName,
+    paused: () => models.replyActive() || !models.choice.isDefault() || models.pause.active(),
+  }),
+  embed,
   checkModels: probeModels(config.gatewayUrl || config.ollamaUrl, !!config.gatewayUrl),
   // Says "loading the model" when Ollama has unloaded it (asked alongside each reply).
   modelLoaded: (think) => models.loaded(think ? models.thinkingModel() : models.model()),

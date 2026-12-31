@@ -590,7 +590,9 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 - **Locked chats: a private chat that's saved, sealed, for any device** (`server/locked-chats.ts`, `locked-crypto.ts`,
   `client/src/LockedUnlock.tsx`, tables `locked_chats`/`locked_keys`, migration 028; owner's request and calls,
   2026-11-30: start one from New chat ▾ or keep a private chat as one; never read by workers, never searched, the CLI
-  can't read them; listed only when "locked" is typed in Search chats, which leaving for a new or private chat, Memories or the lock
+  can't read them; listed only when "locked" is typed in Search chats (an install's own word since v0.21.0:
+`HEARTH_LOCKED_CHATS_WORD`, the chart's `lockedChats.searchWord`, `shared/locked-word.ts`, on `/me` as `lockedWord`; owner's
+request, 2026-12-31; the in-app release notes must never name it), which leaving for a new or private chat, Memories or the lock
   screen's Leave clears (owner's report, 2026-12-04: the list stayed beside a normal chat; checked in a headless browser,
   14 checks at phone and desktop width, 10 failing on the old page); never turned back into a normal chat; a PIN
   must be set first, else Settings; forgetting both the PIN and the password loses them). **The whole chat is one
@@ -614,7 +616,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   **A separate table, not a flag on conversations**: `[no extraction]` needed a guard in six readers; here nothing
   that reads `conversations`/`messages` can reach them, and the worker never has the key. Turns run like a private
   chat's (`lockedPrompt` → `assemble`; images on their own turn, never described; the search card in `PrivateSearches`;
-  memories read, none written) from the sealed history, saved through `LockedStore.update` (read, change, seal, write,
+  memories read, and since v0.21.0 learned into locked memories, below) from the sealed history, saved through `LockedStore.update` (read, change, seal, write,
   synchronous). **Summaries: the api folds a locked chat right after a reply while it still has the key**
   (`createLockedSummarizer`, one at a time, a zeroed copy of the key, given up after `LOCKED_SUMMARY_WAIT_MS` = 10
   minutes waiting; `summarize.ts` split into `planFold`/`foldIn` for it): a fold is due at half the budget and trimming
@@ -641,6 +643,39 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   server with the real model and a made-up user, 27 checks (Suggest ~0.8 s, the header following a rename of the open
   chat, hiding the page closing the box, the database holding none of the titles). WebKit not checked (no
   playwright-core on the machine matches its installed build).
+- **Locked memories: a locked chat learns, into a sealed store of its own** (`server/locked-memories.ts`, table
+  `locked_memories`, migration 030, `client/src/LockedMemoriesView.tsx`; owner's request and calls, 2026-12-31: nuggets
+  from locked chats were lost to the next locked chat; include facts about the assistant, "mirrors the system we use for
+  normal chats"; locked memories stay locked for now, never moved to normal ones). One AES-256-GCM blob per user under the
+  locked chats' key (AAD `hearth-locked-memories:v1:<user>`), vectors (raw and recall-prompted, base64 float32) sealed
+  inside it. **Extraction in the api, never the worker**: after each locked reply `createLockedMemoryReader` holds a copy of
+  the key for `LOCKED_MEMORY_QUIET_MS` (2 min) of quiet, each reply starting the wait over and dropping the older copy; 12
+  unread messages read at once; a pause, a reply in progress or a non-default model puts it off, up to
+  `LOCKED_MEMORY_HOLD_MS` (10 min) from the latest reply, then it's dropped for a later reply; preempted, it waits again;
+  the copy is zeroed in every case; logs say counts only. `extractLocked` reuses extraction's model steps unchanged
+  (`decideMemories`, split out of `extractMemories` with `transcriptOf`, so the stored-chat path writes exactly as before):
+  lasting, temporary, stated, the near-duplicate judge (against normal and locked memories) and the persona pass; no
+  display-name learning. The extractor is shown up to 40 locked memories then normal ones (`memoriesToShow`, the rest of
+  80), renumbered 1..N; `updatable` lets it rewrite only locked ones, and an update aimed at a normal memory becomes a
+  locked addition, so **a locked chat never changes a normal memory** (tested). Read through `memoryThrough` in the sealed
+  chat body, written in the same transaction as the memories and only if unchanged. `[no extraction]` now works in
+  locked chats (`no_extraction` on the sealed message and its reply). Recall: `memoryContext(..., locked)` ranks them with
+  the normal facts on the same query vector (embedding any without one), marked `locked: true` (their ids are their own:
+  a riding normal memory with the same id doesn't hide one, tested), a locked "for now" one recalled as "(until X)" and
+  not riding on every reply; a locked reply keeps them as `remembered_locked`, read back with their current words, 🔐 on
+  the "Remembered" line. The page: **Locked memories** in the locked chats' list while unlocked, `#/locked/memories`
+  (`lockedChat === 'memories'`), not a Memories tab, because opening the Memories page leaves the locked chats and drops
+  the key; list, edit (re-embedded) and forget through `POST /locked-memories[/:id[/forget]]` with the key. PIN off is
+  refused while they exist (409 `lockedMemories: true`, even with 0 chats) and deletes them with the chats; `setPin`'s
+  `needs-current-pin` counts them. **Checked:** 21 tests in `locked-memories.test.ts` (nothing readable in any table, no
+  normal memory or name changed, the mark, no-extraction, mapping, preemption writing nothing, cross-user keys, the
+  reader's timers, recall, routes, PIN off); 26 sabotages all caught (after two tests were tightened: a locked id equal
+  to its shown number, a riding normal memory sharing a locked id). Chrome at 1200 px light and 390 px dark against a
+  scratch server with a made-up user and seeded memories, the word set to "Vault", no model: 30 checks ("locked" no
+  longer lists them, the entry only once unlocked, both groups, edit and forget, the database holding none of the words,
+  Settings and the chat's note naming the word, the Remembered line, the view gone on a reload and when hidden).
+  **Not measured:** extraction on the live model from locked chats (the steps are the ones measured on stored chats, on
+  the UD build; the live model is the heretic build), and anything on a real iPhone.
 - **`[no extraction]` keeps one message and its reply out of everything learned from a chat**
   (`shared/no-extraction.ts`, `messages.no_extraction`, migration 015; owner's request, 2026-11-18:
   something shared that shouldn't be auto-saved as a memory, sensitive or not). The marker is parsed on
@@ -1308,6 +1343,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
 | `shared/no-extraction.ts` | the `[no extraction]` marker (`parseNoExtraction`) and its label; the flag is `messages.no_extraction`, read by `extract.ts`, `summarize.ts`, `retitle.ts`, `search.ts` and the title logic in `chat.ts` |
 | `server/private-chat.ts` | private chats: history parsing and limits from the browser, `PrivateSearches` (in memory) |
 | `server/locked-chats.ts`, `server/locked-crypto.ts`, `client/src/LockedUnlock.tsx` | locked chats: `lockedStore` (keys wrapped under PIN and password, `keyFor`, the sealed chats, `update` as one synchronous read-seal-write), `lockedMessagesForPage`, `createLockedSummarizer` (folds after a reply with a copy of the key); the crypto (`wrapKey`/`unwrapKey`, `seal`/`open`); the routes are in `chat.ts` (`/locked/*`) and `private-lock.ts` (`/locked/unlock`, the PIN's effect on the key); the PIN prompt and lock screen; ChatApp holds the key and lists them for "locked" in Search chats |
+| `server/locked-memories.ts`, `client/src/LockedMemoriesView.tsx`, `shared/locked-word.ts` | locked memories: the sealed set's shape (`LockedMemory`, `forPage`, `lockedFacts` for recall), `extractLocked` (extraction's steps on a locked chat, written sealed), `createLockedMemoryReader` (the api's wait with a key copy after a reply); the store's `memories`/`updateMemories` are in `locked-chats.ts`, the routes (`/locked-memories`) in `chat.ts`; the view behind **Locked memories**; the word that lists locked chats (`lockedWordOf`, `isLockedWord`) |
 | `server/private-lock.ts`, `shared/private-lock.ts`, `client/src/private-lock.ts`, `client/src/PrivateLock.tsx` | the private-chat lock: `PUT`/`DELETE /private-lock` (the PIN, with the account password), `POST /private-lock/unlock` (PIN or password; `triesLeft`, then 429), `hasPrivateLock`; the shared rules (`isPin`, `PRIVATE_IDLE_MS`, `MAX_UNLOCK_TRIES`); `watchForLock` (when it locks; tested in `server/private-lock-watch.test.ts`), `hideNow`/`showAgain`; the lock screen; Settings' Private chats section is `PrivateChatLock` in `SettingsDialog.tsx`; the wiring is in `ChatApp.tsx` |
 | `shared/plain-symbols.ts` | LaTeX symbol markup → plain characters, gpt-oss citation marks dropped; imported by server and client |
 | `shared/think-effort.ts` | Think effort levels (Medium/High/Max), labels, `higherEffort` for "Think harder"; budgets from `config.thinkingBudgets` |

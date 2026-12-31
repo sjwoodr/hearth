@@ -5,7 +5,9 @@
 // - Nothing that runs without the user reads them: memory extraction, the worker's summaries, retitling, look-back,
 //   search and the admin console all work on `conversations`/`messages`, and locked chats are a table of their own,
 //   so there's nothing to forget to guard (the "[no extraction]" work needed a guard in six places).
-// - Recall still reads the user's memories for each reply, as in a private chat; nothing new is learned from one.
+// - Recall reads the user's memories for each reply, and their locked memories beside them: what was learned in
+//   their locked chats, sealed under the same key (locked-memories.ts), read a couple of minutes after a reply while
+//   the api still holds a copy of the key. Nothing from a locked chat ever reaches their normal memories.
 // - A long chat still folds into a summary: the api does it right after a reply, while it has the key, then drops
 //   it (createLockedSummarizer). A fold is due at half the context budget and trimming starts at all of it, so one
 //   that's missed (a restart, a preemption) simply happens after a later reply.
@@ -25,6 +27,7 @@ import type { Drawing } from './drawing.ts';
 import type { Recalled } from './lookback.ts';
 import type { DrewOn, Source } from './web-search.ts';
 import { keyFromText, keyText, newChatKey, open, seal, unwrapKey, wrapKey, type WrapKind } from './locked-crypto.ts';
+import { emptyLockedMemories, type LockedMemories } from './locked-memories.ts';
 
 /** A message as a locked chat keeps it, sealed with the rest. */
 export type LockedMessage = {
@@ -40,6 +43,10 @@ export type LockedMessage = {
   /** Ids of the memories behind the "Remembered" and "For now" lines, read back as they are now. */
   remembered?: number[];
   for_now?: number[];
+  /** Ids of locked memories (locked-memories.ts) behind the "Remembered" line. */
+  remembered_locked?: number[];
+  /** A message they started with "[no extraction]", and its reply: never read for memories. */
+  no_extraction?: boolean;
 };
 
 /** Everything a locked chat holds, sealed as one. */
@@ -52,6 +59,8 @@ export type LockedBody = {
   folds: SummaryFold[];
   /** The model's private notes (save_notes): never sent to the page. */
   notes: string;
+  /** The newest message read for locked memories (locked-memories.ts); absent before any was. */
+  memoryThrough?: number;
 };
 
 export const emptyLockedBody = (): LockedBody => ({ title: null, messages: [], nextId: 1, summary: null, summaryThrough: 0, folds: [], notes: '' });
@@ -63,6 +72,7 @@ export type LockedListItem = { id: number; title?: string | null; created_at: st
 export type LockedStatus = 'off' | 'setup' | 'ready';
 
 const bodyAad = (userId: number, chatId: number) => `hearth-locked-chat:v1:${userId}:${chatId}`;
+const memoriesAad = (userId: number) => `hearth-locked-memories:v1:${userId}`;
 const checkAad = (userId: number) => `hearth-locked-check:v1:${userId}`;
 const KEY_CHECK = 'hearth locked chats';
 /** The newest time in SQLite's UTC format, as created_at is everywhere else. */
@@ -80,6 +90,16 @@ export function lockedStore(db: DB, secret: string | undefined) {
   const keyRow = (userId: number) =>
     db.prepare('SELECT pin_wrap, password_wrap, key_check FROM locked_keys WHERE user_id = ?').get(userId) as KeyRow | undefined;
   const count = (userId: number) => (db.prepare('SELECT count(*) AS n FROM locked_chats WHERE user_id = ?').get(userId) as { n: number }).n;
+  const memoryRow = (userId: number) => db.prepare('SELECT body FROM locked_memories WHERE user_id = ?').get(userId) as { body: string } | undefined;
+  const hasMemories = (userId: number) => !!memoryRow(userId);
+  /** Their locked memories, opened; none yet is an empty set. Throws if their key doesn't open them (it always should). */
+  const memories = (userId: number, key: Buffer): LockedMemories => {
+    const row = memoryRow(userId);
+    if (!row) return emptyLockedMemories();
+    const text = open(key, row.body, memoriesAad(userId));
+    if (text === undefined) throw new Error("locked memories didn't open with the key that unlocked them");
+    return JSON.parse(text) as LockedMemories;
+  };
   const need = () => {
     if (!secret) throw new Error('Locked chats are off: HEARTH_LOCKED_CHATS_SECRET is not set.');
     return secret;
@@ -114,7 +134,7 @@ export function lockedStore(db: DB, secret: string | undefined) {
       const row = keyRow(userId);
       let key = row ? await unwrapKey(s, 'password', userId, password, row.password_wrap) : undefined;
       if (row && !key && currentPin) key = await unwrapKey(s, 'pin', userId, currentPin, row.pin_wrap);
-      if (row && !key && count(userId) > 0) return 'needs-current-pin';
+      if (row && !key && (count(userId) > 0 || hasMemories(userId))) return 'needs-current-pin';
       key ??= newChatKey();
       const [pinWrap, passwordWrap] = await Promise.all([wrapKey(s, 'pin', userId, pin, key), wrapKey(s, 'password', userId, password, key)]);
       db.prepare(
@@ -123,6 +143,9 @@ export function lockedStore(db: DB, secret: string | undefined) {
       ).run(userId, pinWrap, passwordWrap, seal(key, KEY_CHECK, checkAad(userId)));
       return 'ok';
     },
+
+    /** Whether the user has locked memories (sealed, so how many isn't known without the key). */
+    hasMemories,
 
     /** Whether the user has a key at all (a PIN set since locked chats arrived). */
     hasKey: (userId: number) => !!keyRow(userId),
@@ -143,10 +166,11 @@ export function lockedStore(db: DB, secret: string | undefined) {
       return row && open(key, row.key_check, checkAad(userId)) === KEY_CHECK ? key : undefined;
     },
 
-    /** Deletes every locked chat of the user's and their key: turning the PIN off with nothing left to open them. */
+    /** Deletes every locked chat and locked memory of the user's, and their key: turning the PIN off with nothing left to open them. */
     removeAll(userId: number): number {
       return db.transaction(() => {
         const gone = db.prepare('DELETE FROM locked_chats WHERE user_id = ?').run(userId).changes;
+        db.prepare('DELETE FROM locked_memories WHERE user_id = ?').run(userId);
         db.prepare('DELETE FROM locked_keys WHERE user_id = ?').run(userId);
         return gone;
       })();
@@ -197,6 +221,22 @@ export function lockedStore(db: DB, secret: string | undefined) {
     },
 
     remove: (userId: number, chatId: number) => db.prepare('DELETE FROM locked_chats WHERE id = ? AND user_id = ?').run(chatId, userId).changes > 0,
+
+    /** Their locked memories (locked-memories.ts), opened with the key. */
+    memories,
+
+    /** Changes their locked memories in one step, as `update` does a chat; returns what was written, if anything. */
+    updateMemories(userId: number, key: Buffer, change: (now: LockedMemories) => LockedMemories | undefined): LockedMemories | undefined {
+      return db.transaction(() => {
+        const next = change(memories(userId, key));
+        if (!next) return undefined;
+        db.prepare(
+          `INSERT INTO locked_memories (user_id, body) VALUES (?, ?)
+           ON CONFLICT (user_id) DO UPDATE SET body = excluded.body, updated_at = datetime('now')`,
+        ).run(userId, seal(key, JSON.stringify(next), memoriesAad(userId)));
+        return next;
+      })();
+    },
   };
 }
 
@@ -207,10 +247,15 @@ export const lockedTitleLines = (body: LockedBody): string[] =>
     .map((m) => m.content || (m.image_count ? '[an image]' : ''))
     .filter(Boolean);
 
-/** A locked chat's messages as the page shows them (`Message`): the memories on its lines read as they are now. */
-export function lockedMessagesForPage(db: DB, userId: number, body: LockedBody): Message[] {
+/**
+ * A locked chat's messages as the page shows them (`Message`): the memories on its lines read as they are now, the
+ * locked ones from `lockedMemories` (by id).
+ */
+export function lockedMessagesForPage(db: DB, userId: number, body: LockedBody, lockedMemories: LockedMemories = emptyLockedMemories()): Message[] {
   const memories = currentMemories(db, userId, body.messages.flatMap((m) => [...(m.remembered ?? []), ...(m.for_now ?? [])]));
   const lines = (ids?: number[]) => (ids ?? []).flatMap((id) => (memories.has(id) ? [{ id, content: memories.get(id)! }] : []));
+  const sealed = new Map(lockedMemories.memories.map((m) => [m.id, m.content]));
+  const lockedLines = (ids?: number[]) => (ids ?? []).flatMap((id) => (sealed.has(id) ? [{ id, content: sealed.get(id)!, locked: true as const }] : []));
   return body.messages.map((m) => ({
     id: m.id,
     role: m.role,
@@ -219,9 +264,9 @@ export function lockedMessagesForPage(db: DB, userId: number, body: LockedBody):
     image_note: null,
     sources: m.sources,
     notes_saved: !!m.notes_saved,
-    no_extraction: false,
+    no_extraction: !!m.no_extraction,
     recalled: m.recalled ?? [],
-    remembered: lines(m.remembered),
+    remembered: [...lines(m.remembered), ...lockedLines(m.remembered_locked)],
     for_now: lines(m.for_now),
     drawing: m.drawing ?? null,
     created_at: m.created_at,
@@ -243,10 +288,11 @@ export function withMessage(body: LockedBody, message: Omit<LockedMessage, 'id'>
   return { body: { ...body, messages: [...body.messages, { ...message, id }], nextId: id + 1 }, id };
 }
 
-/** What a reply drew on, as a locked message keeps it: memories by id, as a stored one does. */
+/** What a reply drew on, as a locked message keeps it: memories by id, as a stored one does, its locked memories apart. */
 export const keptDrewOn = (drewOn: DrewOn) => ({
   ...(drewOn.recalled.length ? { recalled: drewOn.recalled } : {}),
-  ...(drewOn.remembered.length ? { remembered: drewOn.remembered.map((m) => m.id) } : {}),
+  ...(drewOn.remembered.some((m) => !m.locked) ? { remembered: drewOn.remembered.filter((m) => !m.locked).map((m) => m.id) } : {}),
+  ...(drewOn.remembered.some((m) => m.locked) ? { remembered_locked: drewOn.remembered.filter((m) => m.locked).map((m) => m.id) } : {}),
   ...(drewOn.for_now?.length ? { for_now: drewOn.for_now.map((m) => m.id) } : {}),
 });
 

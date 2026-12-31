@@ -152,6 +152,9 @@ lockedChats:
   secret:
     name: ""
     key: secret
+  # The word that, typed alone in Search chats, lists the locked chats (the only place they show). Empty: "locked".
+  # Any case matches; at most 40 characters (a longer one falls back to "locked"). Keep your own in private values.
+  searchWord: ""
 
 # Web search through SearXNG, e.g. http://searxng.searxng.svc:8080; "off" disables the tool.
 searxngUrl: "off"

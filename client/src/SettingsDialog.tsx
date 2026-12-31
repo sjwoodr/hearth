@@ -16,6 +16,8 @@ import { chooseSpeechRate, chooseVoice, loadVoices, useSpeech } from './speech.t
 
 type Props = {
   assistant: string;
+  /** The word that lists locked chats in Search chats, named where Settings explains them. */
+  lockedWord: string;
   isAdmin: boolean;
   settings: UserSettings;
   onSettings: (patch: { showTimes?: boolean; showSlots?: boolean }) => Promise<void>;
@@ -29,7 +31,7 @@ type Props = {
   onSwitched: (active: ActiveModel) => void;
 };
 
-export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPrivateLock, notice, onClose, pausedUntil, onPause, onSwitched }: Props) {
+export function SettingsDialog({ assistant, lockedWord, isAdmin, settings, onSettings, onPrivateLock, notice, onClose, pausedUntil, onPause, onSwitched }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   // A tap or click on the dimmed backdrop closes it, as Escape does: a modal dialog reports those as
   // clicks on itself, outside its box. Only when the press started out there too, so a text selection
@@ -86,7 +88,13 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPri
           </p>
         )}
         <ReadingAloud assistant={assistant} onError={setError} />
-        <PrivateChatLock on={!!settings.privateLock} lockedChats={settings.lockedChats ?? 'off'} notice={notice} onChange={onPrivateLock} />
+        <PrivateChatLock
+          on={!!settings.privateLock}
+          lockedChats={settings.lockedChats ?? 'off'}
+          lockedWord={lockedWord}
+          notice={notice}
+          onChange={onPrivateLock}
+        />
         {isAdmin && (
           <section className="settings-section" aria-labelledby="settings-debug">
             <h3 id="settings-debug">Debug</h3>
@@ -144,11 +152,13 @@ export function SettingsDialog({ assistant, isAdmin, settings, onSettings, onPri
 function PrivateChatLock({
   on,
   lockedChats,
+  lockedWord,
   notice,
   onChange,
 }: {
   on: boolean;
   lockedChats: UserSettings['lockedChats'];
+  lockedWord: string;
   notice?: string;
   onChange: (result: PinResult) => void;
 }) {
@@ -159,7 +169,8 @@ function PrivateChatLock({
   // The current PIN, asked for only when the server needs it: the password was reset since locked chats' key was made.
   const [currentPin, setCurrentPin] = useState<string | null>(null);
   // Turning the lock off would delete this many locked chats: asked again, with that said.
-  const [deleting, setDeleting] = useState<number | null>(null);
+  // What turning the lock off would delete, once the server has said (its 409).
+  const [deleting, setDeleting] = useState<{ chats: number; memories: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
@@ -197,7 +208,7 @@ function PrivateChatLock({
             ? 'PIN changed.'
             : 'PIN set: private chats lock now.'
           : deleting
-            ? `The lock is off, and your ${deleting === 1 ? 'locked chat is' : `${deleting} locked chats are`} deleted.`
+            ? `The lock is off, and ${lockedDeleted(deleting)} deleted.`
             : 'The lock is off.',
       );
       close();
@@ -206,7 +217,7 @@ function PrivateChatLock({
         setCurrentPin((p) => p ?? '');
         setError(err.message);
       } else if (err instanceof ApiError && err.status === 409 && typeof err.data.lockedChats === 'number') {
-        setDeleting(err.data.lockedChats);
+        setDeleting({ chats: err.data.lockedChats, memories: err.data.lockedMemories === true });
         setError(err.message);
       } else setError(err instanceof ApiError ? err.message : "Couldn't save that.");
     } finally {
@@ -234,7 +245,7 @@ function PrivateChatLock({
       {lockedChats !== 'off' && (
         <p className="muted small">
           Locked chats are saved, so you can pick them up on any device, but sealed with your PIN: only your PIN (or your
-          password) opens them, and they lock the same way. Type “locked” in Search chats to find them.
+          password) opens them, and they lock the same way. Type “{lockedWord}” in Search chats to find them.
           {lockedChats === 'setup' && on && ' To start using them, change your PIN once (the same PIN is fine).'}
         </p>
       )}
@@ -274,7 +285,7 @@ function PrivateChatLock({
           )}
           <div className="private-lock-actions">
             <button type="submit" disabled={busy}>
-              {form === 'off' ? (deleting ? `Delete ${deleting === 1 ? 'it' : 'them'} and turn the lock off` : 'Turn the lock off') : on ? 'Change the PIN' : 'Set the PIN'}
+              {form === 'off' ? (deleting ? `Delete ${deleting.chats + (deleting.memories ? 2 : 0) === 1 ? 'it' : 'them'} and turn the lock off` : 'Turn the lock off') : on ? 'Change the PIN' : 'Set the PIN'}
             </button>
             <button type="button" className="link" onClick={close}>
               Cancel
@@ -410,4 +421,11 @@ function ReadingAloud({ assistant, onError }: { assistant: string; onError: (mes
       </p>
     </section>
   );
+}
+
+/** "your locked chat is", "your 3 locked chats and their memories are": what turning the lock off deleted. */
+function lockedDeleted({ chats, memories }: { chats: number; memories: boolean }): string {
+  const chatsText = chats === 1 ? 'locked chat' : `${chats} locked chats`;
+  if (!memories) return `your ${chatsText} ${chats === 1 ? 'is' : 'are'}`;
+  return chats ? `your ${chatsText} and the memories from them are` : 'the memories from your locked chats are';
 }

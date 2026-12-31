@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_LOCKED_WORD, lockedWordOf } from '../shared/locked-word.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 
@@ -178,6 +179,8 @@ export const config = {
   // The name the assistant answers to ({{name}} in the prompt; summaries and memory extraction use
   // it too). The app is still called hearth.
   assistantName: env('HEARTH_ASSISTANT_NAME', 'hearth').trim() || 'hearth',
+  // The word that lists locked chats when typed in Search chats (shared/locked-word.ts); `locked` by default.
+  lockedChatsWord: lockedWordOf(env('HEARTH_LOCKED_CHATS_WORD', DEFAULT_LOCKED_WORD)),
   // SearXNG behind the web_search tool; the model asks, the user approves each search. Set to
   // "off" to never offer the tool.
   searxngUrl: env('HEARTH_SEARXNG_URL', 'http://127.0.0.1:8888'),

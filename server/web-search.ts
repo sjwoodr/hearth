@@ -127,7 +127,7 @@ const searchFailed = (why: string) =>
  * only on a chat's first reply (they ride on every one; owner's call, 2026-11-25), absent otherwise and
  * on waiting searches saved before it existed.
  */
-export type DrewOn = { recalled: Recalled[]; remembered: { id: number; content: string }[]; for_now?: { id: number; content: string }[] };
+export type DrewOn = { recalled: Recalled[]; remembered: { id: number; content: string; locked?: true }[]; for_now?: { id: number; content: string }[] };
 export const DREW_ON_NOTHING: DrewOn = { recalled: [], remembered: [] };
 
 export type Turn = { prompt: ChatMessage[]; sources?: Source[]; drewOn?: DrewOn };

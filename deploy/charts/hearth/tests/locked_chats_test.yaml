@@ -36,3 +36,24 @@ tests:
             name: HEARTH_LOCKED_CHATS_SECRET
             valueFrom: {secretKeyRef: {name: hearth-locked, key: locked}}
         template: api.yaml
+  - it: leaves the search word to the app's default unless set
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_LOCKED_CHATS_WORD}
+          any: true
+        template: api.yaml
+  - it: gives the api another search word, and never the worker
+    documentSelector: {path: kind, value: Deployment}
+    set: {lockedChats.searchWord: sealed}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_LOCKED_CHATS_WORD, value: sealed}
+        template: api.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: HEARTH_LOCKED_CHATS_WORD}
+          any: true
+        template: worker.yaml

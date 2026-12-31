@@ -227,6 +227,12 @@ button.icon:hover, button.link:hover { color: var(--accent); }
 .locked-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .locked-name::before { content: '🔐 '; }
 .locked-when { font-size: 0.8rem; }
+/* Locked memories: an entry above the chats while unlocked, and the page it opens (a locked chat's look). */
+.locked-memories-link { display: block; padding: 0.45rem 0.6rem; margin: 0 0 0.4rem; border-radius: 8px; color: var(--text); text-decoration: none; }
+.locked-memories-link::before { content: '🔐 '; }
+.locked-memories-link:hover, .locked-memories-link.active { background: var(--user-bubble); }
+.locked-memory-from { margin-right: auto; }
+.remembered li.locked-memory::after { content: ' 🔐'; }
 
 .conversation { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .messages { flex: 1; overflow-y: auto; padding: 1.25rem 16px; }

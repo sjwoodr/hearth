@@ -16,3 +16,5 @@ export function parseNoExtraction(text: string): { content: string; noExtraction
 export const NO_EXTRACTION_LABEL = 'Not remembered';
 export const NO_EXTRACTION_HELP =
   "hearth won't learn anything from this message or its reply, and leaves both out of search, chat titles and the chat's summary. They stay in this chat.";
+/** The same in a locked chat, whose only memories are its locked ones (it's never searched, and its summary is sealed). */
+export const NO_EXTRACTION_LOCKED_HELP = "hearth won't learn anything from this message or its reply for its locked memories. They stay in this chat.";

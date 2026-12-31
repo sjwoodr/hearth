@@ -7,7 +7,8 @@ import type { ModelPause } from './model-pause.ts';
 import { createApp } from './app.ts';
 import { createModelScheduler } from './busy.ts';
 import { openDb, type DB } from './db.ts';
-import type { ChatFn, ChatMessage, ChatOptions, ModelInfo } from './ollama.ts';
+import type { ChatFn, ChatMessage, ChatOptions, EmbedFn, ModelInfo } from './ollama.ts';
+import type { LockedFact } from './memories.ts';
 import { createUser } from './users.ts';
 import type { SearchResult } from './web-search.ts';
 import type { SpeechDeps } from './speech.ts';
@@ -28,8 +29,10 @@ export type FakeModel = {
   memory: string;
   recalled: string;
   recallQueries: { userId: number; message: string }[];
+  /** The locked memories each lookup in a locked chat was given (locked-memories.ts). */
+  lockedRecall: LockedFact[][];
   /** What memoryContext reports as recalled for the "Remembered" line. */
-  remembered: { id: number; content: string }[];
+  remembered: { id: number; content: string; locked?: true }[];
   /** What memoryContext reports as riding along "for now" (the line on a chat's first reply). */
   forNow: { id: number; content: string }[];
   /** What look-back returns for a chat with a summary (lookback.ts), and every lookup made. */
@@ -153,6 +156,12 @@ export function setupApp(
     drawing?: DrawingService;
     /** The locked chats' server secret (locked-crypto.ts); null turns them off. Default: a fixed test secret. */
     lockedSecret?: string | null;
+    /** The word that lists locked chats (shared/locked-word.ts). */
+    lockedWord?: string;
+    /** Reads a locked chat for locked memories after a reply (locked-memories.ts); none by default. */
+    lockedMemories?: (userId: number, chatId: number, key: Buffer) => void;
+    /** Embeddings for a locked memory changed on the page. */
+    embed?: EmbedFn;
   } = {},
 ) {
   const db = opts.db ?? openDb(':memory:');
@@ -162,6 +171,7 @@ export function setupApp(
     memory: '',
     recalled: '',
     recallQueries: [],
+    lockedRecall: [],
     remembered: [],
     forNow: [],
     lookedBack: { text: '', recalled: [] },
@@ -252,8 +262,9 @@ export function setupApp(
     contextBudget: opts.contextBudget ?? 8192,
     earlierWordsTokens: opts.earlierWordsTokens,
     thinkingBudgets: opts.thinkingBudgets,
-    memoryContext: async (user, message) => {
+    memoryContext: async (user, message, lockedFacts) => {
       model.recallQueries.push({ userId: user.id, message });
+      if (lockedFacts) model.lockedRecall.push(lockedFacts);
       return { stable: model.memory, recalled: model.recalled, remembered: model.remembered, forNow: model.forNow };
     },
     lookBack: async (user, conversationId, message) => {
@@ -293,6 +304,9 @@ export function setupApp(
     drawing: opts.drawing,
     locked,
     lockedSummaries,
+    lockedMemories: opts.lockedMemories,
+    lockedWord: opts.lockedWord,
+    embed: opts.embed,
     ...(opts.models
       ? {
           modelCatalog: {

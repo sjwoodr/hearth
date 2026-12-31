@@ -134,7 +134,14 @@ export type RecallOptions = { topK: number; minScore: number };
 // nothing (new tires vs the car). The old raw-text bar, 0.38, missed real matches with the prompts.
 export const DEFAULT_RECALL: RecallOptions = { topK: 6, minScore: 0.3 };
 
-export type ScoredFact = Memory & { score: number };
+/** A memory that is marked `locked` came from the user's locked memories (locked-memories.ts), never the table. */
+export type ScoredFact = Memory & { score: number; locked?: true };
+
+/**
+ * A locked memory as recall reads it (locked-memories.ts `lockedFacts`): sealed, so it comes from the request, never
+ * the table, with its recall vector if it has one.
+ */
+export type LockedFact = { id: number; subject: MemorySubject; content: string; created_at: string; until: string | null; vector?: Float32Array };
 
 /**
  * The user's memories (optionally one kind) with their embedding vectors. Memories without one
@@ -179,17 +186,28 @@ async function embedded(
   return rows.map(({ vec, ...memory }) => ({ ...memory, vector: fromBlob(vec!) }));
 }
 
-/** The user's facts, about them and about the assistant (see `subject`), ranked by similarity to `query`. */
-export async function rankFacts(db: DB, userId: number, query: string, embed: EmbedFn): Promise<ScoredFact[]> {
+/**
+ * The user's facts, about them and about the assistant (see `subject`), ranked by similarity to `query`; with
+ * `locked`, their locked memories ranked among them (those without a vector are embedded for this query only).
+ */
+export async function rankFacts(db: DB, userId: number, query: string, embed: EmbedFn, locked: LockedFact[] = []): Promise<ScoredFact[]> {
   // An image sent without words has nothing to recall by.
   if (!query.trim()) return [];
   // Facts as documents and the message as a search query (EmbeddingGemma's prompts): see DOC_PREFIX.
   const facts = await embedded(db, userId, embed, 'recall_embedding', DOC_PREFIX, 'fact');
-  if (facts.length === 0) return [];
-  const [q] = await embed([QUERY_PREFIX + query]);
-  return facts
-    .map(({ vector, ...memory }) => ({ ...memory, score: cosine(q!, vector) }))
-    .sort((a, b) => b.score - a.score);
+  if (facts.length === 0 && locked.length === 0) return [];
+  const missing = locked.filter((f) => !f.vector);
+  const [q, ...fresh] = await embed([QUERY_PREFIX + query, ...missing.map((f) => DOC_PREFIX + f.content)]);
+  const sealed: ScoredFact[] = locked.map(({ vector, ...fact }) => ({
+    ...fact,
+    kind: 'fact',
+    source_conversation_id: null,
+    updated_at: fact.created_at,
+    ended_on: null,
+    locked: true,
+    score: cosine(q!, vector ?? fresh[missing.findIndex((m) => m.id === fact.id && m.subject === fact.subject)]!),
+  }));
+  return [...facts.map(({ vector, ...memory }) => ({ ...memory, score: cosine(q!, vector) })), ...sealed].sort((a, b) => b.score - a.score);
 }
 
 /**
@@ -210,10 +228,14 @@ export async function rankFacts(db: DB, userId: number, query: string, embed: Em
 export type MemorySections = {
   stable: string;
   recalled: string;
-  remembered: { id: number; content: string }[];
+  remembered: { id: number; content: string; locked?: true }[];
   forNow: { id: number; content: string }[];
 };
 
+/**
+ * `locked`: the user's locked memories (locked-memories.ts), passed only for a reply in a locked chat. They're recalled
+ * like facts, ranked with the rest; none is always remembered, and a "for now" one is recalled with its end date.
+ */
 export async function memoryContext(
   db: DB,
   user: { id: number; name: string },
@@ -222,10 +244,11 @@ export async function memoryContext(
   budgetTokens: number,
   opts: RecallOptions = DEFAULT_RECALL,
   today: string = localDay(),
+  locked: LockedFact[] = [],
 ): Promise<MemorySections> {
   const all = listMemories(db, user.id);
   const { about } = getPersona(db, user.id);
-  if (all.length === 0 && !about) return { stable: '', recalled: '', remembered: [], forNow: [] };
+  if (all.length === 0 && !about && locked.length === 0) return { stable: '', recalled: '', remembered: [], forNow: [] };
   const theirs = all.filter((m) => m.subject === 'user');
   const self = all.filter((m) => m.subject === 'assistant');
   // Newest-changed first (listMemories' order), so a trip that was just extended stays in.
@@ -233,8 +256,8 @@ export async function memoryContext(
   const riding = new Set(forNow.map((m) => m.id));
   let facts: ScoredFact[] = [];
   try {
-    if (all.some((m) => m.kind === 'fact' && !riding.has(m.id)))
-      facts = (await rankFacts(db, user.id, query, embed)).filter((f) => f.score >= opts.minScore && !riding.has(f.id));
+    if (locked.length || all.some((m) => m.kind === 'fact' && !riding.has(m.id)))
+      facts = (await rankFacts(db, user.id, query, embed, locked)).filter((f) => f.score >= opts.minScore && (f.locked || !riding.has(f.id)));
   } catch (err) {
     // Recall is a nicety: if embedding fails, chat carries on with the profile alone.
     console.error('memory recall failed:', err instanceof Error ? err.message : err);
@@ -242,7 +265,7 @@ export async function memoryContext(
 
   // The user's own memories first; what the assistant knows about itself gets what's left.
   let used = 0;
-  const take = (items: Memory[]) =>
+  const take = <T extends Memory>(items: T[]): T[] =>
     items.filter((m) => {
       const cost = estimateTokens(m.content);
       if (used + cost > budgetTokens) return false;
@@ -268,7 +291,7 @@ export async function memoryContext(
     );
     sections.push(who.join('\n'));
   }
-  if (theirs.length) {
+  if (theirs.length || locked.some((f) => f.subject === 'user')) {
     const stable = [`## What you remember about ${user.name}`];
     if (keptProfile.length) stable.push('', ...keptProfile.map((m) => `- ${m.content}`));
     stable.push(
@@ -296,7 +319,8 @@ export async function memoryContext(
     blocks.push(
       [
         `[From your memory of ${user.name}, possibly relevant here. ${user.name} didn't write these.]`,
-        ...keptFacts.map((m) => `- ${m.content} (${localDate(m.created_at)})`),
+        // A locked "for now" memory isn't riding along: it says when it ends, so the model can tell whether it has.
+        ...keptFacts.map((m) => `- ${m.content} (${m.locked && m.until ? `until ${m.until}` : localDate(m.created_at)})`),
       ].join('\n'),
     );
   }
@@ -305,7 +329,7 @@ export async function memoryContext(
   }
   // The facts recalled for this message, for the "Remembered" line under the reply (never the
   // always-remembered or for-now ones, which ride on every reply).
-  const remembered = [...keptFacts, ...keptSelfFacts].map(({ id, content }) => ({ id, content }));
+  const remembered = [...keptFacts, ...keptSelfFacts].map(({ id, content, locked }) => ({ id, content, ...(locked ? { locked } : {}) }));
   const forNowShown = keptForNow.map(({ id, content }) => ({ id, content }));
   return { stable: sections.join('\n\n'), recalled: blocks.join('\n\n'), remembered, forNow: forNowShown };
 }
