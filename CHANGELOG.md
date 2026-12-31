@@ -21,6 +21,13 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.20.5] - 2026-12-31
+
+- **A picture survives a reload.** Reload hearth while a picture is being drawn, and when you open the chat again its
+  card picks the picture up. If hearth itself restarted and lost it, the card now says so.
+- **Draw it again repeats the right picture in locked chats.** A second picture drawn from a card now keeps its
+  seed, so drawing it again later makes the same picture instead of a different one.
+
 ## [0.20.4] - 2026-12-31
 
 - **A picture keeps drawing when you leave its chat.** Go to another chat mid-picture, or let a locked chat lock, and

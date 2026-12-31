@@ -1241,8 +1241,17 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     loop silently, so a stale card can't save to a locked chat with a key the page has dropped; `running` (module
     memory, never storage) keeps the run id per card (`<pictureKey>#<slot>`, not private chats, whose negative ids
     repeat across chats, nor a Draw another card not yet drawn), and the card that mounts in its place resumes from
-    event 0 (a 404 then says nothing: the card shows what was recorded). A locked chat's finished picture waits in
-    the server's memory like any other, 5 minutes. Checked: 6 route tests and 4 unit tests, 11 server sabotages all caught; in Chrome
+    event 0. A locked chat's finished picture waits in the server's memory like any other, 5 minutes. **A reload
+    too** (v0.20.5, owner's report: ↻ mid-picture in a locked chat, then the card said "Drawn earlier"): `running`
+    is mirrored to the tab's sessionStorage (`hearth.drawing.running`: an FNV-1a hash of the card's place → run id
+    and start time, nothing of the chat), and a kept run's `start` line carries `prompt`, `shape`, `tier` and
+    `comment`, which a card picking it up takes in place of its own. A 404 on picking one up is said ("lost… hearth
+    may have restarted") if it started under 5 minutes ago, else silent. Also: a locked chat's Draw another pictures
+    keep their seed and tier (`readDrawing`'s extras dropped them, so Draw it again after a reload drew seed 42).
+    Checked in Chrome, desktop light and phone dark, 16 checks: ↻ mid-picture in a locked chat, back through the
+    PIN, still drawing, then the picture, one job, no cancel, recorded with the server's description; the storage
+    holding only `{hash: {run, startedAt}}` and emptied after; a stored chat reloaded; a planted lost run said, an
+    old one silent. Checked: 6 route tests and 4 unit tests, 11 server sabotages all caught; in Chrome
     against a scratch hearth and a slow stub (8 steps over 8 s), desktop light and phone dark: hidden and offline
     mid-picture, shown again 3 s later, the card resumed and the picture came with no error and no cancel at the
     image server, and Stop still cancelled (12 checks). Chromium's offline mode doesn't cut an open stream, so a

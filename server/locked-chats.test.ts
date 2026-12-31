@@ -363,8 +363,10 @@ describe('locked chats', () => {
     expect(JSON.stringify(ctx.model.calls.at(-1))).toContain('A lighthouse.');
     // Another one drawn from the card at the end of the chat (Draw another): read on their next message.
     const newest = (await openChat(ctx, alice, id)).body.messages.at(-1).id;
-    const another = { ...drawn, seed: 43, seen: 'A second lighthouse.', after: newest };
+    const another = { ...drawn, seed: 43, tier: 'hires', seen: 'A second lighthouse.', after: newest };
     expect((await call(ctx.app, alice.cookie, 'POST', `/locked/${id}/drawing`, { key: alice.key, messageId: reply.id, drawing: { ...drawn, extra: [another] } })).status).toBe(200);
+    // Kept with its own seed and tier, so Draw it again makes the same picture after a reload.
+    expect((await openChat(ctx, alice, id)).body.messages.find((m: { id: number }) => m.id === reply.id).drawing.extra).toEqual([another]);
     await say(ctx, alice, id, 'And now?');
     const last = ctx.model.calls.at(-1)!.findLast((m) => m.role === 'user')!.content;
     expect(last).toContain('drew picture 2 from it, from the same description.\nYou looked at the picture. It shows: A second lighthouse.]');

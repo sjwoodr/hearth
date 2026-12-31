@@ -336,8 +336,16 @@ export function readDrawing(value: unknown): Drawing | null {
         .map((e) => {
           const one = readOne(e);
           if (!one) return null;
-          const { after, afterAt } = e as { after?: unknown; afterAt?: unknown };
-          return { ...one, ...(isMessageId(after) ? { after } : {}), ...(isMessageTime(afterAt) ? { afterAt } : {}) };
+          // With its seed and tier, so a locked chat's Draw it again makes the same picture after a reload (the first
+          // picture's are added by its route; a private chat's page has no Draw it again, and they're harmless there).
+          const { after, afterAt, seed, tier } = e as { after?: unknown; afterAt?: unknown; seed?: unknown; tier?: unknown };
+          return {
+            ...one,
+            ...(isSeed(seed) ? { seed } : {}),
+            ...(isTier(tier) ? { tier } : {}),
+            ...(isMessageId(after) ? { after } : {}),
+            ...(isMessageTime(afterAt) ? { afterAt } : {}),
+          };
         })
         .filter((e): e is Drawing => !!e && e.state === 'drawn' && !e.edit)
     : [];
@@ -1265,7 +1273,9 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     const keptOffer = offered?.edit ? { edit: offered.edit, change: change ?? offered.change ?? prompt } : {};
     const stop = run.stop;
     const send = (event: object) => run.push(event);
-    send({ type: 'start', seed, width, height });
+    // A kept run's start also says what's being drawn: a page that comes back to it (after a reload, say) knows only the
+    // run's id, and keeps nothing of the chat to fill in the rest.
+    send({ type: 'start', seed, width, height, ...(kept ? { prompt, shape, tier, comment: body.comment === true } : {}) });
     // The drawing runs apart from the request: the request only listens. Without a kept run, the request closing is
     // Stop, as it always was; with one, only POST /drawing/stop is.
     void (async () => {

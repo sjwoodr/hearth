@@ -69,21 +69,52 @@ export const pictureOf = (key: PictureKey): string | undefined => {
 };
 
 /**
- * Pictures being drawn, by card, while the page is open: only what it takes to pick one up again (its run id) and to
- * show it as that Draw would have. A card that leaves the page (the chat left, or a locked chat locking) lets go of its
- * picture without stopping it, and the card that comes back in its place picks it up from the server (which keeps it
- * 5 minutes after it's done, server/drawing-runs.ts). Never in storage: a reload forgets them.
+ * Pictures being drawn, by card: only the run's id and when it started. A card that leaves the page (the chat left, or a
+ * locked chat locking) lets go of its picture without stopping it, and the card that comes back in its place picks it
+ * up from the server (which keeps it 5 minutes after it's done, server/drawing-runs.ts; the run's first line says what
+ * it draws). Kept in the tab's session storage too, so ↻ or iOS reloading the page doesn't lose it (owner's report,
+ * 2026-12-31); nothing of the chat goes there, and the card's place is hashed.
  */
-type Running = { run: string; prompt: string; shape: Shape; use: Tier | undefined; asked: boolean; startedAt: number };
-const running = new Map<string, Running>();
+type Running = { run: string; startedAt: number };
+/** Past this a picture can't still be on the server (its longest deadline, then the 5 minutes it's kept). */
+const RUNNING_FOR_MS = 20 * 60_000;
+/** How long the server keeps a finished picture: a picture started more recently than this should still be there. */
+const KEPT_MS = 5 * 60_000;
+const RUNNING_STORE = 'hearth.drawing.running';
+const running = new Map<string, Running>(
+  (() => {
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(RUNNING_STORE) ?? '{}') as Record<string, Running>;
+      return Object.entries(stored).filter(
+        ([k, r]) => /^[0-9a-f]{8}$/.test(k) && /^[0-9a-f]{32}$/.test(r?.run ?? '') && typeof r.startedAt === 'number' && Date.now() - r.startedAt < RUNNING_FOR_MS,
+      );
+    } catch {
+      return [];
+    }
+  })(),
+);
+const saveRunning = () => {
+  try {
+    if (running.size) sessionStorage.setItem(RUNNING_STORE, JSON.stringify(Object.fromEntries(running)));
+    else sessionStorage.removeItem(RUNNING_STORE);
+  } catch {
+    // storage blocked: kept in memory only
+  }
+};
+const keepRunning = (key: string, r: Running) => (running.set(key, r), saveRunning());
+const dropRunning = (key: string) => (running.delete(key), saveRunning());
+/** FNV-1a: the store holds no chat's or reply's id in plain (not a secret, just not lying there readable). */
+const hashed = (text: string) => {
+  let h = 0x811c9dc5;
+  for (const ch of text) h = Math.imul(h ^ ch.codePointAt(0)!, 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, '0');
+};
 /**
  * A card's place in `running`: its reply and which picture of it. None for a Draw another card not yet drawn, nor in a
  * private chat (negative ids, numbered per chat, so a new one could match an old one's; its page stays while it's locked).
  */
 const runningKey = (pictureKey: PictureKey | undefined, slot: DrawingSlot | undefined) =>
-  pictureKey === undefined || slot === 'new' || (typeof pictureKey === 'number' && pictureKey < 0) ? undefined : `${String(pictureKey)}#${slot ?? 'first'}`;
-/** Past this a picture can't still be on the server (its longest deadline, then the 5 minutes it's kept). */
-const RUNNING_FOR_MS = 20 * 60_000;
+  pictureKey === undefined || slot === 'new' || (typeof pictureKey === 'number' && pictureKey < 0) ? undefined : hashed(`${String(pictureKey)}#${slot ?? 'first'}`);
 
 /** Tries in a row, with nothing new arriving, before a dropped picture is given up on. */
 const MAX_RESUME_FAILS = 8;
@@ -333,7 +364,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
     leaving.current = left;
     const was = key !== undefined ? running.get(key) : undefined;
     if (was && Date.now() - was.startedAt < RUNNING_FOR_MS) void draw(undefined, 'new', was);
-    else if (key !== undefined) running.delete(key);
+    else if (key !== undefined && was) dropRunning(key);
     return () => left.abort();
     // Once per mount: the card's key never changes while it's on the page.
   }, []);
@@ -379,7 +410,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
     const started = performance.now() - (Date.now() - startedAt);
     const turn = ++turns.current;
     const current = () => turns.current === turn;
-    const asked = resume ? resume.asked : commentOn;
+    // Picked up again, what it draws comes in the run's first line (below); until then, the card's own.
+    let asked = resume ? false : commentOn;
     let backup = false;
     let record: Drawing | undefined;
     let placed: DrawingSlot | undefined = slot;
@@ -388,7 +420,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
     const run = resume?.run ?? newRunId();
     try {
       // A change goes to the Changes model (an admin's setting): the server takes no tier with it. Recorded as Fast's.
-      const use = resume ? resume.use : mode === 'change' ? 'fast' : again !== undefined ? tierFor(drawTiers, drawnTier) : tierFor(drawTiers, tier);
+      let use = mode === 'change' ? 'fast' : again !== undefined ? tierFor(drawTiers, drawnTier) : tierFor(drawTiers, tier);
       let picture: string | undefined;
       if (mode === 'change' && !resume) {
         if (!source) throw new Error('gone');
@@ -399,8 +431,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
       // The LoRAs: the ones ticked, or for the same picture again the ones it used, as far as the tier still has them.
       const loras = mode === 'new' ? onTier(again !== undefined ? drawnLoras : ticked, use) : [];
       const body = {
-        prompt: resume?.prompt ?? prompt.trim(),
-        shape: resume?.shape ?? shape,
+        prompt: prompt.trim(),
+        shape,
         ...(mode === 'new' && use ? { tier: use } : {}),
         ...(loras.length ? { loras } : {}),
         ...(slot !== undefined ? { extra: slot } : {}),
@@ -413,7 +445,13 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
       };
       /** One event of the picture's stream. */
       const handle = (event: DrawEvent) => {
-        if (event.type === 'progress') {
+        if (event.type === 'start') {
+          if (!resume) return;
+          if (event.prompt) body.prompt = event.prompt;
+          if (event.shape) body.shape = event.shape;
+          if (event.tier) use = event.tier;
+          if (event.comment !== undefined) asked = event.comment;
+        } else if (event.type === 'progress') {
           const { type: _type, ...progress } = event;
           setWorking((w) => w && { ...w, progress });
         } else if (event.type === 'backup') {
@@ -486,7 +524,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
       // The picture outlives a dropped connection (a phone's screen locking for a moment) and the card leaving the page:
       // the server keeps it, and the card picks it up again from the events it has (server/drawing-runs.ts).
       stop.signal.addEventListener('abort', () => void api.drawStop(run).catch(() => undefined), { once: true });
-      if (key !== undefined) running.set(key, { run, prompt: body.prompt, shape: body.shape, use, asked, startedAt });
+      if (key !== undefined) keepRunning(key, { run, startedAt });
       let got = 0;
       let fails = 0;
       for (let first = !resume; ; first = false) {
@@ -513,8 +551,10 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
         } catch (err) {
           if (stop.signal.aborted || away.aborted) throw err;
           // A refusal of the picture itself, or a picture the server no longer has, isn't the connection. Picked up
-          // again by a card that came back, one gone says nothing: the card shows what was recorded.
-          if (err instanceof ApiError && (first || err.status === 404)) throw first ? err : new Error(resume && got === 0 ? 'expired' : 'lost');
+          // again by a card that came back, one gone long enough to have been dropped says nothing (the card shows what
+          // was recorded); one that should still be there was lost (a restart), and the card says so.
+          if (err instanceof ApiError && (first || err.status === 404))
+            throw first ? err : new Error(resume && got === 0 && Date.now() - startedAt >= KEPT_MS ? 'expired' : 'lost');
           if (++fails > MAX_RESUME_FAILS) throw err;
           await backAgain(fails, stop.signal);
           if (stop.signal.aborted || away.aborted) throw err;
@@ -532,7 +572,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
       else setError(err instanceof ApiError ? err.message : "Couldn't reach hearth to draw it.");
     } finally {
       // Still this card's picture unless it left the page (the card that comes back takes it).
-      if (!away.aborted && key !== undefined && running.get(key)?.run === run) running.delete(key);
+      if (!away.aborted && key !== undefined && running.get(key)?.run === run) dropRunning(key);
       if (current() && !away.aborted) {
         setWorking(null);
         setCommenting(false);

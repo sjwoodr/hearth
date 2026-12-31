@@ -277,7 +277,8 @@ export type DrawProgress =
   | { stage: 'finishing' };
 /** One picture being drawn (api.draw): its seed and size, how it's getting on, then the PNG (base64) or why not. */
 export type DrawEvent =
-  | { type: 'start'; seed: number; width: number; height: number }
+  // A kept run's (one that names a `run`) also says what's drawn, for a page that comes back to it knowing only its id.
+  | { type: 'start'; seed: number; width: number; height: number; prompt?: string; shape?: Shape; tier?: Tier; comment?: boolean }
   // The main image server is off, so the slower backup is drawing it.
   | { type: 'backup' }
   | ({ type: 'progress' } & DrawProgress)

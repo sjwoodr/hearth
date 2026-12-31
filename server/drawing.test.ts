@@ -759,7 +759,8 @@ describe('drawing it', () => {
       expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!.state).toBe('drawn');
       // From the start again: every event once, in order, the start first.
       const all = await events(await call(ctx.app, ctx.alice, 'POST', '/drawing/resume', { run: RUN, from: 0 }));
-      expect(all[0]!.type).toBe('start');
+      // The start says what's drawn, for a page that kept only the run's id (a reload).
+      expect(all[0]).toMatchObject({ type: 'start', prompt: DESCRIPTION, shape: 'square', tier: 'fast', comment: false });
       expect(all.slice(got).map((e) => e.type)).toEqual(rest.map((e) => e.type));
       expect(all.filter((e) => e.type === 'working')).toEqual([]);
     });
