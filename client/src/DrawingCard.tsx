@@ -12,7 +12,8 @@
 // LoRAs: a box for each one the chosen tier's model has (the catalog's, set in the chart). Ticking one adds its trigger
 // words to the description, so the box shows exactly what's sent; the picture records which were used, and Draw it again
 // uses them again.
-import { useRef, useState, useEffect } from 'react';
+import { createContext, useContext, useRef, useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   DEFAULT_SEED,
   isSeed,
@@ -192,6 +193,8 @@ type Props = {
   seedStart?: number;
   /** Draw another: a new card below, from this picture's description and settings and the next seed. */
   onDrawAnother?: (template: Drawing, seed: number) => void;
+  /** The reply already keeps the most pictures it can (MAX_EXTRA_PICTURES more): Draw another gives way to a note saying so. */
+  anotherFull?: boolean;
   /** A new card's Cancel, before it has drawn anything. */
   onCancel?: () => void;
   /** For an offer to change a picture: that picture, while this page still has it (a photo's data: URL or a drawn one's blob: URL). */
@@ -200,7 +203,7 @@ type Props = {
   assistant?: string;
 };
 
-export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdit, onChange, source, assistant = 'hearth', slot, seedStart, onDrawAnother, onCancel }: Props) {
+export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdit, onChange, source, assistant = 'hearth', slot, seedStart, onDrawAnother, anotherFull, onCancel }: Props) {
   const canDraw = drawTiers.length > 0;
   const kept = pictureKey !== undefined ? drawn.get(pictureKey) : undefined;
   // Change it needs an offer to change, the picture on this page, and a Changes model this user may use.
@@ -314,6 +317,8 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
         ...(loras.length ? { loras } : {}),
         ...(slot !== undefined ? { extra: slot } : {}),
         ...(messageId !== undefined ? { messageId } : {}),
+        // A new more picture's place, recorded with it in a stored chat (a Redraw keeps the one recorded).
+        ...(slot === 'new' && messageId !== undefined && drawing.after !== undefined && drawing.after > 0 ? { after: drawing.after } : {}),
         seed: again ?? seedOf(nextSeed) ?? randomSeed(),
         ...(picture ? { source: picture, change: change.trim() } : {}),
         ...(asked ? { comment: true } : {}),
@@ -369,6 +374,9 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
             ...(event.loras?.length ? { loras: event.loras } : {}),
             ...offer,
             ...(edited ? { edited: true } : {}),
+            // Where it sits in the chat (a private or locked chat's page keeps this; a stored chat's server too).
+            ...(drawing.after !== undefined ? { after: drawing.after } : {}),
+            ...(drawing.afterAt !== undefined ? { afterAt: drawing.afterAt } : {}),
           };
           // A more picture's index: the server's, once it has recorded one; else as it was ('new' in a private chat).
           placed = event.extra ?? slot;
@@ -445,11 +453,14 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
     setState('offered');
   }
 
-  /** Draw another: a card of its own below, from what drew this picture, with the next seed. */
+  /** Draw another: a card of its own at the end of the chat, from what drew this picture, with the next seed. */
   function another() {
+    // Never the picture's own seed: after a reload the box is back at 42, often the seed it was drawn with, and the
+    // same description and seed draw the same picture again.
+    const next = seedOf(nextSeed);
     onDrawAnother?.(
       { prompt: prompt.trim(), shape, state: 'offered', ...(drawnTier ? { tier: drawnTier } : {}), ...(drawnLoras.length ? { loras: drawnLoras } : {}) },
-      seedOf(nextSeed) ?? randomSeed(),
+      next !== undefined && next !== seed ? next : randomSeed(),
     );
   }
 
@@ -528,6 +539,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
               Draw another
             </button>
           )}
+          {canDraw && !working && anotherFull && <span className="small muted">{FULL_NOTE}</span>}
           <span className="small muted">
             {aboutPicture(took, seed, byBackup, editedLast, labelsOf(drawnLoras, drawnTier))}Not kept anywhere: download it to keep it.
           </span>
@@ -579,6 +591,7 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
                 Draw another
               </button>
             )}
+            {anotherFull && !editedLast && <span className="small muted">{FULL_NOTE}</span>}
           </div>
         )}
         {status}
@@ -732,6 +745,24 @@ export function DrawingCard({ messageId, pictureKey, drawing, drawTiers, drawEdi
   );
 }
 
+/**
+ * Where in the chat a Draw another card goes (owner's call, 2026-12-30: at the end of the chat, and it stays at that
+ * point): the conversation gives the place after each message, and the chat's newest message when one opens. Without
+ * a provider (or once the message it followed is gone), a card shows under its reply as before.
+ */
+export type LaterSpots = {
+  /** The element after a message, where the cards opened after it go; null when it isn't on the page. */
+  spotFor: (messageId: number) => HTMLElement | null;
+  /** The message a card opened now goes after: its id (a stored or locked chat's real one; a private chat's page id) and time. */
+  newest: () => { id: number; at: string } | undefined;
+  /** Changes when a spot comes or goes, so the cards look again. */
+  version: number;
+};
+export const LaterSpotsContext = createContext<LaterSpots | null>(null);
+
+/** Said in place of Draw another once a reply keeps all the pictures it can. */
+const FULL_NOTE = `This reply keeps ${MAX_EXTRA_PICTURES + 1} pictures, the most it can: redraw one of them, or ask for a new picture in the chat.`;
+
 /** One of a card's more pictures on the page: its place on the page (`cid`), its recorded index (or 'new' until it has one), its drawing. */
 type ExtraCard = { cid: string; slot: DrawingSlot; drawing: Drawing; seed?: number };
 
@@ -761,9 +792,19 @@ export function DrawingCards(props: Props) {
     setCards(now);
     if (tell) emit(now);
   }
+  const spots = useContext(LaterSpotsContext);
+  // The card just opened by Draw another, to bring into view once it's on the page.
+  const [justOpened, setJustOpened] = useState<string | null>(null);
   const room = cards.length < MAX_EXTRA_PICTURES;
   const drawAnother = room
-    ? (template: Drawing, seed: number) => apply([...list.current, { cid: `d${opened.current++}`, slot: 'new', drawing: template, seed }], false)
+    ? (template: Drawing, seed: number) => {
+        // It goes at the end of the chat: after the newest message, which it then stays after.
+        const newest = spots?.newest();
+        const place = newest ? { after: newest.id, afterAt: newest.at } : {};
+        const cid = `d${opened.current++}`;
+        apply([...list.current, { cid, slot: 'new', drawing: { ...template, ...place }, seed }], false);
+        setJustOpened(cid);
+      }
     : undefined;
   /** A more picture drawn or looked at: its record, at the index it was given (a private chat's next free one). */
   const changed = (cid: string) => (record: Drawing, slot?: DrawingSlot) =>
@@ -787,21 +828,42 @@ export function DrawingCards(props: Props) {
           emit(list.current);
         }}
         onDrawAnother={drawAnother}
+        anotherFull={!room}
       />
-      {cards.map((c) => (
-        <DrawingCard
-          key={c.cid}
-          {...props}
-          source={undefined}
-          pictureKey={pictureKey === undefined ? undefined : `${pictureKey}:${c.cid}`}
-          drawing={c.drawing}
-          slot={c.slot}
-          seedStart={c.seed}
-          onChange={changed(c.cid)}
-          onDrawAnother={drawAnother}
-          onCancel={c.slot === 'new' ? () => apply(list.current.filter((o) => o.cid !== c.cid), false) : undefined}
-        />
-      ))}
+      {cards.map((c) => {
+        const card = (
+          <DrawingCard
+            key={c.cid}
+            {...props}
+            source={undefined}
+            pictureKey={pictureKey === undefined ? undefined : `${pictureKey}:${c.cid}`}
+            drawing={c.drawing}
+            slot={c.slot}
+            seedStart={c.seed}
+            onChange={changed(c.cid)}
+            onDrawAnother={drawAnother}
+            anotherFull={!room}
+            onCancel={c.slot === 'new' ? () => apply(list.current.filter((o) => o.cid !== c.cid), false) : undefined}
+          />
+        );
+        // One with a place of its own shows after the message it followed; else (v0.20.0's, or that message gone) here.
+        const spot = c.drawing.after !== undefined ? spots?.spotFor(c.drawing.after) : null;
+        if (!spot) return card;
+        const shown = (
+          <div
+            className="later-picture"
+            ref={(el) => {
+              if (el && c.cid === justOpened) {
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                setJustOpened(null);
+              }
+            }}
+          >
+            {card}
+          </div>
+        );
+        return createPortal(shown, spot, c.cid);
+      })}
     </>
   );
 }

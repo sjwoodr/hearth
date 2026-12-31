@@ -21,6 +21,17 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.20.1] - 2026-12-30
+
+- **Draw another opens its card at the end of the chat.** The new card used to appear under the reply it came from,
+  however far up the chat that was; now it opens at the bottom, where you are, and stays at that point in the chat
+  after a reload. The assistant hears about the picture there too, with your next message.
+- **Draw another no longer stops after six.** After six more pictures from one card, Draw another quietly vanished.
+  Now you can keep going (up to a hundred, and the card says so if you get there). The assistant is told about the
+  latest three in full and only counts the ones before them, so a long run of pictures doesn't slow the chat down.
+- **Draw another after a reload draws something new.** It started from the picture's own seed, so with the same
+  description it drew the same picture again.
+
 ## [0.20.0] - 2026-12-30
 
 - **Draw another keeps the picture you have.** Under a picture, Redraw draws it again in its place (what Draw another

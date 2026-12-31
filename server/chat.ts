@@ -11,6 +11,8 @@ import {
   drawingFromCall,
   drawingInTurn,
   withDrawing,
+  laterPictures,
+  afterPictures,
   editNote,
   readDrawing,
   type DrawingRequest,
@@ -404,8 +406,10 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     // Their messages start with when they were sent (`sentAt`), worked out from the whole chat so a
     // stamp never changes once written; the replies don't, so the model has no stamps of its own to copy.
     const stamps = new Map(all.map((m, i) => [m.id, m.role === 'user' ? `${sentAt(m.created_at, all[i - 1]?.created_at)} ` : '']));
-    const history: ChatMessage[] = messages.flatMap((m) => {
-      const stamp = stamps.get(m.id) ?? '';
+    // Pictures drawn from a card further up (Draw another) while they kept talking, on their next message.
+    const later = laterPictures(user.name, all, messages);
+    const history: ChatMessage[] = messages.flatMap((m, i) => {
+      const stamp = afterPictures(stamps.get(m.id) ?? '', later.get(i));
       const pending = m.image_count > 0 ? pendingImages.get(m.id) : undefined;
       if (pending) {
         const message: ChatMessage = { role: m.role, content: stamp + m.content, images: pending.images };
@@ -964,7 +968,8 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     privateSearches.forget(key);
     // The browser's times stamp the user's messages and note a break, as the database's do for stored chats.
     const times = privateTimes(messages, deps.now?.() ?? new Date());
-    const stamp = (i: number) => (times && messages[i]!.role === 'user' ? `${sentAt(times[i]!, times[i - 1])} ` : '');
+    const later = laterPictures(user.name, messages, messages);
+    const stamp = (i: number) => afterPictures(times && messages[i]!.role === 'user' ? `${sentAt(times[i]!, times[i - 1])} ` : '', later.get(i));
     // Images go with the message they came with (sent again for a retry); earlier ones are gone. The browser
     // holds replies as streamed, so they're cleaned here as a stored chat's are on saving (no copied stamp).
     const history: ChatMessage[] = messages.flatMap((m, i) =>
@@ -1063,8 +1068,9 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
     const shown = all.filter((m) => m.id > chat.summaryThrough);
     const stamps = new Map(all.map((m, i) => [m.id, m.role === 'user' ? `${sentAt(m.created_at, all[i - 1]?.created_at)} ` : '']));
     const last = shown.at(-1);
-    const history: ChatMessage[] = shown.flatMap((m) => {
-      const stamp = stamps.get(m.id) ?? '';
+    const later = laterPictures(user.name, all, shown);
+    const history: ChatMessage[] = shown.flatMap((m, i) => {
+      const stamp = afterPictures(stamps.get(m.id) ?? '', later.get(i));
       // Images go to the model on their own turn (sent again for a retry); never kept, never described.
       if (m === last && m.role === 'user' && images.length) return [{ role: m.role, content: stamp + m.content, images }];
       return withDrawing({ role: m.role, content: stamp + withSources(withImageText(m.content, m.image_count, null), m.sources) }, m.drawing ?? null);

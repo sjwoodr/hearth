@@ -17,7 +17,7 @@ import { imageFiles, MAX_ATTACHMENTS, shrinkImage } from './images.ts';
 import { MessageMarkdown } from './Markdown.tsx';
 import { WordLookup } from './WordLookup.tsx';
 import { SpeakButton } from './SpeakButton.tsx';
-import { DrawingCards, pictureOf, picturesVersion, watchPictures, type PictureKey } from './DrawingCard.tsx';
+import { DrawingCards, LaterSpotsContext, pictureOf, picturesVersion, watchPictures, type LaterSpots, type PictureKey } from './DrawingCard.tsx';
 import { DeleteMessageDialog } from './DeleteMessageDialog.tsx';
 import type { Drawing, DrawTier } from '../../shared/drawing.ts';
 import { speechText } from '../../shared/speech.ts';
@@ -299,6 +299,39 @@ export function ConversationView({
   );
   // A picture card's outcome, kept on its message: a private chat sends it back, so the model knows what it offered.
   // A locked chat keeps it on the server too (the drawing routes keep nothing for one), sealed with the rest.
+  // The spot after each message, where a picture card opened by Draw another goes: the newest message's when it opens,
+  // at the end of the chat, and it stays after that message from then on (LaterSpots in DrawingCard.tsx).
+  const spotEls = useRef(new Map<number, HTMLElement>());
+  const spotRefs = useRef(new Map<number, (el: HTMLElement | null) => void>());
+  const [spotsVersion, setSpotsVersion] = useState(0);
+  const spotRef = useCallback((id: number) => {
+    let ref = spotRefs.current.get(id);
+    if (!ref) {
+      ref = (el) => {
+        if ((el ?? undefined) === spotEls.current.get(id)) return;
+        if (el) spotEls.current.set(id, el);
+        else spotEls.current.delete(id);
+        setSpotsVersion((v) => v + 1);
+      };
+      spotRefs.current.set(id, ref);
+    }
+    return ref;
+  }, []);
+  const latestMessages = useRef(messages);
+  latestMessages.current = messages;
+  const laterSpots = useMemo<LaterSpots>(
+    () => ({
+      spotFor: (id) => spotEls.current.get(id) ?? null,
+      // A stored or locked chat's card follows a saved message (a real id the server can check); a private chat's, any.
+      newest: () => {
+        const ms = latestMessages.current;
+        const m = privateChat ? ms.at(-1) : ms.findLast((x) => x.id > 0);
+        return m ? { id: m.id, at: m.created_at } : undefined;
+      },
+      version: spotsVersion,
+    }),
+    [spotsVersion, privateChat],
+  );
   const onDrawing = useCallback((messageId: number, drawing: Drawing) => {
     setMessages((ms) => ms.map((m) => (m.id === messageId ? { ...m, drawing } : m)));
     const chat = lockedRef.current;
@@ -859,6 +892,7 @@ export function ConversationView({
           </p>
         )}
         {messages.length === 0 && !streaming && <p className="empty">{privateChat || locked ? `Just between us, ${name}.` : `What's on your mind, ${name}?`}</p>}
+        <LaterSpotsContext.Provider value={laterSpots}>
         {messages.map((m, i) => {
           // A break in the chat ("3 days later"): the model is told the same about the newest message.
           const gap = i > 0 ? timeGap(messages[i - 1]!.created_at, m.created_at) : '';
@@ -887,10 +921,49 @@ export function ConversationView({
                 {...(m.drawing ? { assistant } : {})}
                 {...(m.recalled?.length ? { timeOf, onJump: jumpTo, assistant } : {})}
               />
+              {/* The last reply's own buttons, before its spot: a card opened at the end of the chat goes below them. */}
+              {i === messages.length - 1 && !busy && !searchRequest && (
+                <div className="retry-row">
+                  <button type="button" className="link" onClick={() => retry()}>
+                    {messages.at(-1)!.role === 'assistant' ? '↻ Regenerate' : '↻ Retry'}
+                  </button>
+                  {(messages.at(-1)!.fast || messages.at(-1)!.selfCorrected) && (
+                    <button
+                      type="button"
+                      className="link"
+                      title={
+                        messages.at(-1)!.selfCorrected
+                          ? `This reply corrected itself partway through. Re-answer with thinking on (${EFFORT_LABEL[effort]}).`
+                          : `This reply answered without thinking. Re-answer with thinking on (${EFFORT_LABEL[effort]}): slower, and better at checking details.`
+                      }
+                      onClick={() => retry(effort)}
+                    >
+                      ↻ Re-answer with thinking
+                    </button>
+                  )}
+                  {(() => {
+                    // After a reply that thought: offer the next level up, until Max.
+                    const used = messages.at(-1)!.effort;
+                    const harder = used && higherEffort(used);
+                    return harder ? (
+                      <button
+                        type="button"
+                        className="link"
+                        title={`This reply thought at ${EFFORT_LABEL[used]}. Re-answer with more room to think: ${EFFORT_LABEL[harder]}. Slower.`}
+                        onClick={() => retry(harder)}
+                      >
+                        ↻ Think harder ({EFFORT_LABEL[harder]})
+                      </button>
+                    ) : null;
+                  })()}
+                </div>
+              )}
+              <div className="later-pictures" ref={spotRef(m.id)} />
               {foldsHere.map(foldNote)}
             </Fragment>
           );
         })}
+        </LaterSpotsContext.Provider>
         {streaming &&
           (streamText ? (
             <>
@@ -956,42 +1029,6 @@ export function ConversationView({
                 Answer without searching
               </button>
             </div>
-          </div>
-        )}
-        {!busy && !searchRequest && messages.length > 0 && (
-          <div className="retry-row">
-            <button type="button" className="link" onClick={() => retry()}>
-              {messages.at(-1)!.role === 'assistant' ? '↻ Regenerate' : '↻ Retry'}
-            </button>
-            {(messages.at(-1)!.fast || messages.at(-1)!.selfCorrected) && (
-              <button
-                type="button"
-                className="link"
-                title={
-                  messages.at(-1)!.selfCorrected
-                    ? `This reply corrected itself partway through. Re-answer with thinking on (${EFFORT_LABEL[effort]}).`
-                    : `This reply answered without thinking. Re-answer with thinking on (${EFFORT_LABEL[effort]}): slower, and better at checking details.`
-                }
-                onClick={() => retry(effort)}
-              >
-                ↻ Re-answer with thinking
-              </button>
-            )}
-            {(() => {
-              // After a reply that thought: offer the next level up, until Max.
-              const used = messages.at(-1)!.effort;
-              const harder = used && higherEffort(used);
-              return harder ? (
-                <button
-                  type="button"
-                  className="link"
-                  title={`This reply thought at ${EFFORT_LABEL[used]}. Re-answer with more room to think: ${EFFORT_LABEL[harder]}. Slower.`}
-                  onClick={() => retry(harder)}
-                >
-                  ↻ Think harder ({EFFORT_LABEL[harder]})
-                </button>
-              ) : null;
-            })()}
           </div>
         )}
         {messages.length > 0 && foldsAfter(messages.length - 1).map(foldNote)}

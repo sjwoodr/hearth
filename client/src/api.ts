@@ -448,7 +448,7 @@ export const api = {
   /** Draws a picture from `prompt`; with `messageId` the reply's card records it (and its seed), never the picture. */
   /** `source` and `change`: change that picture (base64 PNG or JPEG) with Fast's model instead of drawing the description. `loras`: the tier's LoRAs ticked on the card. */
   async *draw(
-    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean; loras?: string[]; extra?: number | 'new' },
+    body: { prompt: string; shape: Shape; tier?: Tier; messageId?: number; seed?: number; source?: string; change?: string; comment?: boolean; loras?: string[]; extra?: number | 'new'; after?: number },
     signal?: AbortSignal,
   ) {
     yield* readEvents<DrawEvent>(await send('POST', '/api/drawing', body, signal));

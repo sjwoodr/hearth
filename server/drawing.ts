@@ -37,6 +37,9 @@ import {
   MAX_COMMENT_CHARS,
   MAX_DRAWING_PROMPT_CHARS,
   MAX_EXTRA_PICTURES,
+  isMessageId,
+  isMessageTime,
+  isPlaced,
   MAX_PICTURE_LORAS,
   MAX_SEED,
   MAX_SEEN_CHARS,
@@ -214,21 +217,73 @@ function aboutDrawn(drawing: Drawing): string {
 }
 /** How much of an extra picture's changed description the model reads back (what it saw says the rest). */
 const EXTRA_DESCRIPTION_CHARS = 400;
+/**
+ * How many of a card's more pictures the model reads about, the latest ones; earlier ones are only counted. Each one
+ * read costs up to ~2,200 characters in every later prompt (its description, what it saw and what it said).
+ */
+export const EXTRA_PICTURES_READ = 3;
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max).trimEnd()}…` : text);
 
 /**
  * The tool's answer for a stored drawing: what became of the card, and once drawn, what it saw and said about it; then
- * each more picture they drew from the card (Draw another), numbered from 2. A card with none reads as it always did.
+ * the more pictures they drew from the card (Draw another), numbered from 2: the latest EXTRA_PICTURES_READ in full,
+ * any before them only counted. A card with none reads as it always did, and one with up to that many as it did before.
  */
 function outcome(drawing: Drawing): string {
   if (drawing.state !== 'drawn') return OUTCOME[drawing.state];
   const what = drawing.edit ? (drawing.edited ? EDITED : DRAWN_NEW) : OUTCOME.drawn;
-  const more = (drawing.extra ?? []).map((e, i) => {
-    const how = e.prompt === drawing.prompt ? 'from the same description' : `with the description changed to: «${clip(e.prompt, EXTRA_DESCRIPTION_CHARS)}»`;
-    return `\n\nPicture ${i + 2}: they drew another one from your card, ${how}.${aboutDrawn(e)}`;
-  });
-  return what + aboutDrawn(drawing) + more.join('');
+  // More pictures with a place of their own (v0.20.1 on) are read there (laterPictures); these are v0.20.0's, which
+  // always came before any of those, so their numbers are their indexes.
+  const extra = (drawing.extra ?? []).filter((e) => !isPlaced(e));
+  const skipped = Math.max(0, extra.length - EXTRA_PICTURES_READ);
+  const earlier =
+    skipped === 0
+      ? ''
+      : skipped === 1
+        ? '\n\nPicture 2: they drew another one from your card.'
+        : `\n\nPictures 2 to ${skipped + 1}: they drew ${skipped} more from your card.`;
+  const more = extra.slice(skipped).map((e, j) => `\n\nPicture ${skipped + j + 2}: they drew another one from your card, ${howDrawn(drawing, e)}.${aboutDrawn(e)}`);
+  return what + aboutDrawn(drawing) + earlier + more.join('');
 }
+
+/** How a more picture's description relates to its card's. */
+const howDrawn = (card: Drawing, e: Drawing) =>
+  e.prompt === card.prompt ? 'from the same description' : `with the description changed to: «${clip(e.prompt, EXTRA_DESCRIPTION_CHARS)}»`;
+
+/** A message as the prompt builders have it, for placing the more pictures drawn after it: its id, or its time in a private chat. */
+export type ChatPlace = { role: string; id?: number; at?: string | null; drawing?: Drawing | null };
+
+/**
+ * The more pictures with a place of their own (Draw another, v0.20.1 on), as notes for the model on the first message
+ * of theirs after that place: what was drawn there, while they kept talking. Keyed by index in `chat`, the messages in
+ * the prompt; `cards` is every message of the chat, folded ones too, as a card can be older than the summary. A picture
+ * whose next message of theirs isn't in `chat` (folded, or not sent yet) isn't read. Per card, the latest
+ * EXTRA_PICTURES_READ read in full, the ones before only in a line; each note's words follow from the chat as stored, so
+ * a turn reads the same the next time unless a newer picture is drawn from that card.
+ */
+export function laterPictures(name: string, cards: ChatPlace[], chat: ChatPlace[]): Map<number, string> {
+  const notes = new Map<number, string[]>();
+  for (const message of cards) {
+    const card = message.drawing;
+    if (!card || card.state !== 'drawn' || !card.extra?.length) continue;
+    const placed = card.extra.map((e, i) => ({ e, n: i + 2 })).filter(({ e }) => isPlaced(e));
+    placed.forEach(({ e, n }, k) => {
+      const target = chat.findIndex(
+        (m) =>
+          m.role === 'user' &&
+          (e.after !== undefined && m.id !== undefined ? m.id > e.after : e.afterAt !== undefined && typeof m.at === 'string' ? m.at > e.afterAt : false),
+      );
+      if (target < 0) return;
+      const full = k >= placed.length - EXTRA_PICTURES_READ;
+      const note = `[Before this message, ${name} pressed Draw another on your picture card for «${clip(card.prompt, 80)}» and drew picture ${n} from it, ${howDrawn(card, e)}.${full ? aboutDrawn(e) : ''}]`;
+      notes.set(target, [...(notes.get(target) ?? []), note]);
+    });
+  }
+  return new Map([...notes].map(([i, list]) => [i, list.join('\n')]));
+}
+
+/** A message with the notes on pictures drawn before it, ahead of its words. */
+export const afterPictures = (content: string, note: string | undefined) => (note ? `${note}\n\n${content}` : content);
 
 /**
  * A stored reply that offered a drawing, as the model reads it in later turns: its call, the card's outcome
@@ -276,7 +331,12 @@ export function readDrawing(value: unknown): Drawing | null {
   const extra = Array.isArray(list)
     ? list
         .slice(0, MAX_EXTRA_PICTURES)
-        .map(readOne)
+        .map((e) => {
+          const one = readOne(e);
+          if (!one) return null;
+          const { after, afterAt } = e as { after?: unknown; afterAt?: unknown };
+          return { ...one, ...(isMessageId(after) ? { after } : {}), ...(isMessageTime(afterAt) ? { afterAt } : {}) };
+        })
         .filter((e): e is Drawing => !!e && e.state === 'drawn' && !e.edit)
     : [];
   return extra.length && read.state === 'drawn' ? { ...read, extra } : read;
@@ -307,6 +367,17 @@ function readOne(value: unknown): Drawing | null {
     change: change && change.length <= MAX_DRAWING_PROMPT_CHARS ? change : prompt,
     ...(d.edited === true && read.state === 'drawn' ? { edited: true } : {}),
   };
+}
+
+/** Whether `other` is a message in the same chat as `messageId`, both this user's. */
+function sameChat(db: DB, userId: number, messageId: number, other: number): boolean {
+  return !!db
+    .prepare(
+      `SELECT 1 FROM messages a JOIN messages b ON b.conversation_id = a.conversation_id
+       JOIN conversations c ON c.id = a.conversation_id
+       WHERE a.id = ? AND b.id = ? AND c.user_id = ?`,
+    )
+    .get(messageId, other, userId);
 }
 
 /** Records what became of a message's drawing; false if it isn't one of this user's. */
@@ -412,7 +483,10 @@ function recordPicture(db: DB, userId: number, messageId: number, slot: DrawingS
   const extra = [...(now.extra ?? [])];
   const at = slot === 'new' ? extra.length : slot;
   if (at >= MAX_EXTRA_PICTURES || at > extra.length) return undefined;
-  extra[at] = picture;
+  // A Redraw keeps the picture's place in the chat; a new one brings its own.
+  const was = extra[at];
+  const place = was ? { ...(was.after !== undefined ? { after: was.after } : {}), ...(was.afterAt !== undefined ? { afterAt: was.afterAt } : {}) } : {};
+  extra[at] = { ...picture, ...place };
   setDrawing(db, userId, messageId, { ...now, extra });
   return at;
 }
@@ -1095,6 +1169,7 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
       comment?: unknown;
       loras?: unknown;
       extra?: unknown;
+      after?: unknown;
     } | null;
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt || prompt.length > MAX_DRAWING_PROMPT_CHARS)
@@ -1144,6 +1219,14 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
     if (offered && typeof extra === 'number' && !offered.extra?.[extra]) return c.json({ error: 'Not found' }, 404);
     if (offered && extra === 'new' && (offered.extra?.length ?? 0) >= MAX_EXTRA_PICTURES)
       return c.json({ error: `A card keeps up to ${MAX_EXTRA_PICTURES} more pictures. Redraw one of them instead.` }, 400);
+    // A new more picture's place in a stored chat: the chat's newest message when its card opened, which is this reply
+    // or one after it in the same chat. (A Redraw keeps the place recorded; a private or locked chat's page keeps its own.)
+    let after: number | undefined;
+    if (body.after !== undefined && messageId && extra === 'new') {
+      if (!isMessageId(body.after) || body.after < messageId || !sameChat(db, user.id, messageId, body.after))
+        return c.json({ error: 'That picture has no place in this chat.' }, 400);
+      after = body.after;
+    }
     // The card sends the seed in its box (random, or one the user typed); without one, a random seed.
     if (body.seed !== undefined && !isSeed(body.seed)) return c.json({ error: `A seed is a whole number from 0 to ${MAX_SEED}.` }, 400);
     const seed = body.seed ?? randomSeed();
@@ -1167,7 +1250,16 @@ export function registerDrawingRoutes(api: Hono<Env>, db: DB, service: DrawingSe
           { onProgress: (p) => void send({ type: 'progress', ...p }), onBackup: () => void send({ type: 'backup' }), signal: stop.signal },
         );
         // The first picture keeps the offer's own fields (an edit and its change); more pictures are plain drawings.
-        const picture: Drawing = { prompt, shape, state: 'drawn', seed, tier, ...used, ...(extra === undefined ? { ...kept, ...(source ? { edited: true } : {}) } : {}) };
+        const picture: Drawing = {
+          prompt,
+          shape,
+          state: 'drawn',
+          seed,
+          tier,
+          ...used,
+          ...(extra === undefined ? { ...kept, ...(source ? { edited: true } : {}) } : {}),
+          ...(after !== undefined ? { after } : {}),
+        };
         // Its index among the card's more pictures: the one the server gave it, or (a private chat, nothing recorded) the one asked for.
         const slot = messageId ? recordPicture(db, user.id, messageId, extra, picture) : typeof extra === 'number' ? extra : undefined;
         await send({ type: 'done', image, seed, width, height, tier, ...used, ...(source ? { edited: true } : {}), ...(slot !== undefined ? { extra: slot } : {}) });

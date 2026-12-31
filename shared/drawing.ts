@@ -99,10 +99,31 @@ export type Drawing = {
    * `drawn`, with its own description, shape, tier, LoRAs and seed, and what the model saw and said. Never nested.
    */
   extra?: Drawing[];
+  /**
+   * A more picture opened by Draw another: where in the chat it belongs, the chat's newest message when its card was
+   * opened (the owner's call, 2026-12-30: a new card opens at the end of the chat and stays at that point). `after` is
+   * that message's id (stored and locked chats), `afterAt` its time as the page has it (a private chat, whose messages
+   * have no ids the server knows). Its card shows after that message, and the model reads about it as a note on the
+   * next message of theirs (`laterPictures`, server/drawing.ts). More pictures from before v0.20.1 have neither: they sit
+   * under their reply and read inside it.
+   */
+  after?: number;
+  afterAt?: string;
 };
 
-/** How many more pictures one reply's card may keep (Draw another), past the first. */
-export const MAX_EXTRA_PICTURES = 6;
+/** A message id a more picture can follow: a positive whole number. */
+export const isMessageId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+/** A message's time as the server and the page keep it (SQLite, UTC): "2026-12-30 21:15:03". */
+export const isMessageTime = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value);
+/** Whether a more picture has a place of its own in the chat (opened at its end), rather than under its reply. */
+export const isPlaced = (d: Drawing): boolean => d.after !== undefined || d.afterAt !== undefined;
+
+/**
+ * How many more pictures one reply's card may keep (Draw another), past the first: a ceiling against a runaway record,
+ * not a limit anyone should meet (owner's call, 2026-12-30: six was hit in an evening's use). The model reads only the
+ * latest few of them (EXTRA_PICTURES_READ in server/drawing.ts), so the count doesn't grow the prompt.
+ */
+export const MAX_EXTRA_PICTURES = 100;
 /** Which picture of a card a drawing is for: the first (none), another one already recorded (its index), or a new one. */
 export type DrawingSlot = number | 'new';
 export const isExtraIndex = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) < MAX_EXTRA_PICTURES;

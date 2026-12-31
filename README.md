@@ -471,11 +471,13 @@ told the person in it (the one its trigger words describe) is itself, both when 
 comments, so it talks about how it came out as itself rather than complimenting you on your looks.
 
 **Redraw and Draw another.** Under a picture, Redraw draws it again with the next seed, in its place. Draw another opens
-a new card below it, filled in from that picture (description, shape, tier, LoRAs, a fresh seed) with the description
-open to change, and Cancel to drop it; its picture is kept beside the first, with its own Redraw and Draw another. A
-reply keeps up to six more pictures this way. Each is recorded on the reply like the first (description, seed, what the
-model saw), so after a reload each card says it was drawn and offers Draw it again, and the model reads them as
-pictures 2, 3 and so on. They're always drawn new from a description; Change it stays on the first card.
+a new card at the end of the chat, filled in from that picture (description, shape, tier, LoRAs, a fresh seed) with the
+description open to change, and Cancel to drop it; it has its own Redraw and Draw another, and stays after the message
+that was the newest when it opened, after a reload too. A reply keeps as many as you draw this way (a hundred at most,
+when the card says so). Each is recorded on the reply like the first (description, seed, what the model saw, and the
+message it follows), so after a reload each card says it was drawn and offers Draw it again. The model reads about each
+on your next message after its place, as picture 2, 3 and so on of that card: the latest three of a card in full, the
+ones before them in a line, so a long run of them doesn't lengthen every later prompt. They're always drawn new from a description; Change it stays on the first card.
 
 The chart's `drawing` values set these (the key from a Secret, `drawing.apiKeySecret`; the backup's under
 `drawing.fallback`). hearth checks the

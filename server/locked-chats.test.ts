@@ -361,6 +361,13 @@ describe('locked chats', () => {
     // The model reads what became of it next turn.
     await say(ctx, alice, id, 'Nice');
     expect(JSON.stringify(ctx.model.calls.at(-1))).toContain('A lighthouse.');
+    // Another one drawn from the card at the end of the chat (Draw another): read on their next message.
+    const newest = (await openChat(ctx, alice, id)).body.messages.at(-1).id;
+    const another = { ...drawn, seed: 43, seen: 'A second lighthouse.', after: newest };
+    expect((await call(ctx.app, alice.cookie, 'POST', `/locked/${id}/drawing`, { key: alice.key, messageId: reply.id, drawing: { ...drawn, extra: [another] } })).status).toBe(200);
+    await say(ctx, alice, id, 'And now?');
+    const last = ctx.model.calls.at(-1)!.findLast((m) => m.role === 'user')!.content;
+    expect(last).toContain('drew picture 2 from it, from the same description.\nYou looked at the picture. It shows: A second lighthouse.]');
   });
 
   it('deletes a message (and its reply), and a whole chat, only with the key', async () => {

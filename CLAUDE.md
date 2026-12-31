@@ -1177,7 +1177,7 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
   - **Redraw and Draw another; more pictures per card** (2026-12-30, owner's design: Draw another drew again in place with
     no chance to edit, so that became **Redraw**, and Draw another opens a new card below, filled in from the picture
     with the next seed and the description open, its picture kept beside the first; owner chose "recorded" over
-    page-only). `drawing.extra` (up to `MAX_EXTRA_PICTURES`, 6): each a plain drawn picture (never an edit offer, never
+    page-only). `drawing.extra` (up to `MAX_EXTRA_PICTURES`, 6 until v0.20.1, now 100): each a plain drawn picture (never an edit offer, never
     nested), recorded by `recordPicture` (one read-and-write; a redraw of the first keeps them); `POST /drawing` takes
     `extra: 'new' | <index>` and answers the index in `done` (a private chat's page numbers its own). The model reads
     them after the first as "Picture 2: they drew another one from your card, from the same description / with the
@@ -1189,6 +1189,29 @@ this file and `docs/` leave it out; the older private write-ups and the chart in
     pictures). In Chromium against the GPU laptop: Redraw and Draw another, the new card filled in and on the picture's
     tier with the next seed, Cancel, Hi-Res with a LoRA on the new card, Redraw of the second by its index, and after a
     reload both cards drawn and Draw it again by index and seed (11 checks).
+    **v0.20.1, same day: at the end of the chat, no real limit, the model reads the latest three.** The owner hit the
+    six in an evening of Draw another and the link just vanished from every card (the page hid it once 6 were open; the
+    server's refusal never shown), and wanted the new card at the end of the chat, not under a reply far up. Owner's
+    calls: keep the last card's description; no limit, the model told about the latest few; the card stays where it
+    opened; the model reads it there. `MAX_EXTRA_PICTURES` is 100, a ceiling against a runaway record, said in Draw
+    another's place when reached (`anotherFull`, `FULL_NOTE`). **Placed pictures:** a new one records the chat's
+    newest message when its card opened (`after`, a message id, checked by `POST /drawing` to be this chat's and not
+    before the reply; `afterAt`, its time, for private chats, whose messages have no server ids; a Redraw keeps the
+    place recorded). The page (`LaterSpots` context from ConversationView: a `.later-pictures` spot after every message,
+    hidden while empty since `.thread` gaps every child) portals the card there from `DrawingCards`, so its state still
+    lives with its reply; it falls back under the reply if that message is gone. The last reply's Regenerate row moved
+    into the list, before its spot, so the card goes below it. The model reads a placed picture as a note on the first
+    message of theirs after its place (`laterPictures` + `afterPictures`, in the stored, locked and private prompt
+    builders; a card older than the summary still counts), "[Before this message, Sam pressed Draw another on your
+    picture card for «…» and drew picture 3 from it, …]": per card the latest `EXTRA_PICTURES_READ` (3) in full, the
+    ones before in a line. Appending at the end of the chat instead of rewriting an old reply's tool answer also spares
+    the reread from that reply on. v0.20.0's unplaced pictures still read inside the reply (`outcome`, the same three
+    rule, "Pictures 2 to 8: they drew 7 more from your card."). Also: Draw another never starts on the picture's own
+    seed (after a reload the box is back at 42, often that seed, so it drew the same picture). Checked: 858 tests;
+    14 server sabotages all caught (after tests for a card opened after their own message, a folded card, and the
+    locked and private builders); in Chrome against a scratch hearth and a stub image server, desktop light and phone
+    dark, 10 checks: empty spots hidden, the card after the newest message and scrolled to, below Regenerate, a new
+    seed, drawn and redrawn in place, and after a reload still there with only the first card under its reply.
   - **A LoRA marked `assistant: true` draws the assistant itself** (2026-12-30, owner's report: comments on pictures of
     the assistant said "you look so nice", "your hair…", taking it for the user). `selfPortrait` → `lookAt(asked, self)`
     ("The person described as «trigger» is you: this is a picture of you, so describe them as yourself") and

@@ -427,6 +427,10 @@ mark { background: var(--user-bubble); color: var(--accent); font-weight: 600; b
 .drawing-declined { margin: 0.6rem 0 0; font-size: 0.85rem; font-style: italic; color: var(--muted); }
 .drawing-declined button.link { font-style: normal; }
 .drawing { margin: 0.7rem 0 0; }
+/* Draw another's cards, at the end of the chat when opened (the spot after the message they followed); hidden while empty, as the thread spaces every child. */
+.later-pictures { display: flex; flex-direction: column; gap: 1rem; }
+.later-pictures:empty { display: none; }
+.later-picture > :first-child { margin-top: 0; }
 .drawing img { display: block; max-width: 100%; height: auto; border-radius: 10px; }
 .drawing figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
 .drawing a.button {

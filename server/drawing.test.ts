@@ -13,6 +13,7 @@ import {
   drawingService,
   editNote,
   getDrawing,
+  laterPictures,
   parseDrawingModels,
   readDrawing,
   readJobProgress,
@@ -22,7 +23,7 @@ import {
   type DrawingConfig,
   type DrawProgress,
 } from './drawing.ts';
-import { DEFAULT_SEED, withoutTrigger, withTrigger } from '../shared/drawing.ts';
+import { DEFAULT_SEED, MAX_EXTRA_PICTURES, withoutTrigger, withTrigger } from '../shared/drawing.ts';
 import { openDb, type DB } from './db.ts';
 import type { ChatMessage } from './ollama.ts';
 import type { SessionUser } from './sessions.ts';
@@ -646,6 +647,23 @@ describe('a private chat', () => {
       { role: 'tool', tool_name: 'draw_picture', content: 'The card was shown under your reply, and they drew the picture and saw it.' },
       { role: 'assistant', content: 'Here is what I would draw.' },
     ]);
+  });
+
+  it('reads another one drawn from the card at the end of the chat on the next message after its place, by time', async () => {
+    const ctx = await setup();
+    ctx.model.reply = ['Fine.'];
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+    const card = { prompt: DESCRIPTION, shape: 'square', state: 'drawn', seed: 5, extra: [{ prompt: DESCRIPTION, shape: 'square', state: 'drawn', seed: 6, seen: 'A second one.', afterAt: at(8) }] };
+    await send(ctx, [
+      { role: 'user', content: 'Draw me a lighthouse?', at: at(10) },
+      { role: 'assistant', content: 'Here is what I would draw.', drawing: card, at: at(9) },
+      { role: 'user', content: 'Love it.', at: at(8) },
+      { role: 'assistant', content: 'Glad.', at: at(7) },
+      { role: 'user', content: 'Anything else?', at: at(1) },
+    ]);
+    const prompt = ctx.model.calls.at(-1)!;
+    expect(prompt.find((m) => m.content.includes('Love it.'))!.content).not.toContain('Draw another');
+    expect(prompt.findLast((m) => m.role === 'user')!.content).toContain('drew picture 2 from it, from the same description.\nYou looked at the picture. It shows: A second one.]');
   });
 
   it("ignores a drawing the browser sends that isn't well formed, or that sits on the user's message", async () => {
@@ -1739,7 +1757,7 @@ describe('more pictures from one card (Draw another)', () => {
     expect(ctx.server.submits().map((r) => r.body!.seed)).toEqual([1, 2, 3, 9, 5]);
   });
 
-  it("refuses a seventh, one that isn't there, a change, a slot that isn't one, and another user's reply", async () => {
+  it("refuses one past the ceiling, one that isn't there, a change, a slot that isn't one, and another user's reply", async () => {
     const ctx = await setup(TIERED); // klein changes pictures, for the change refused below
     withAll(ctx.server);
     const { messageId } = await offered(ctx);
@@ -1750,17 +1768,136 @@ describe('more pictures from one card (Draw another)', () => {
       if (error) expect(((await res.json()) as { error: string }).error).toBe(error);
     };
     await refused({ extra: 0 }, 404); // none drawn yet
-    for (let i = 0; i < 6; i++) await draw(ctx, { messageId, extra: 'new' }).then(events);
-    await refused({ extra: 'new' }, 400, 'A card keeps up to 6 more pictures. Redraw one of them instead.');
-    await refused({ extra: 6 }, 400, 'Say which picture: a new one, or one already drawn.');
+    // Far past the six v0.20.0 stopped at: filled to one short of the ceiling, then the last one drawn for real.
+    const alice = userId(ctx.db, 'alice');
+    const filler = { prompt: DESCRIPTION, shape: 'square', state: 'drawn', seed: 7 } as const;
+    setDrawing(ctx.db, alice, messageId, { ...getDrawing(ctx.db, alice, messageId)!, extra: Array.from({ length: MAX_EXTRA_PICTURES - 1 }, () => filler) });
+    expect(await done(await draw(ctx, { messageId, extra: 'new' }))).toMatchObject({ extra: MAX_EXTRA_PICTURES - 1 });
+    await refused({ extra: 'new' }, 400, `A card keeps up to ${MAX_EXTRA_PICTURES} more pictures. Redraw one of them instead.`);
+    await refused({ extra: MAX_EXTRA_PICTURES }, 400, 'Say which picture: a new one, or one already drawn.');
     await refused({ extra: -1 }, 400);
     await refused({ extra: 'another' }, 400);
     await refused({ extra: 1.5 }, 400);
     await refused({ extra: 'new', source: PNG, change: CHANGE }, 400, 'Another picture is drawn new, not changed.');
     setRole(ctx.db, 'bob', 'admin');
     expect((await draw(ctx, { messageId, extra: 0 }, ctx.bob)).status).toBe(404);
-    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)!.extra).toHaveLength(6);
-    expect(ctx.server.submits()).toHaveLength(7);
+    expect(getDrawing(ctx.db, alice, messageId)!.extra).toHaveLength(MAX_EXTRA_PICTURES);
+    expect(ctx.server.submits()).toHaveLength(2);
+  });
+
+  it('keeps far more than the six v0.20.0 stopped at, and never more than the ceiling when two race for the last place', async () => {
+    expect(MAX_EXTRA_PICTURES).toBe(100);
+    const ctx = await setup();
+    const { messageId } = await offered(ctx);
+    const alice = userId(ctx.db, 'alice');
+    await draw(ctx, { messageId }).then(events);
+    const filler = { prompt: DESCRIPTION, shape: 'square', state: 'drawn', seed: 7 } as const;
+    setDrawing(ctx.db, alice, messageId, { ...getDrawing(ctx.db, alice, messageId)!, extra: Array.from({ length: MAX_EXTRA_PICTURES - 1 }, () => filler) });
+    // Both pass the route's check (one place left); only the first to finish gets it, the other is drawn but not kept.
+    const both = await Promise.all([draw(ctx, { messageId, extra: 'new', seed: 1 }), draw(ctx, { messageId, extra: 'new', seed: 2 })]);
+    const answers = await Promise.all(both.map(done));
+    expect(answers.filter((a) => 'extra' in a)).toHaveLength(1);
+    expect(getDrawing(ctx.db, alice, messageId)!.extra).toHaveLength(MAX_EXTRA_PICTURES);
+  });
+
+  it("places a new one after the chat's newest message: recorded, kept by a Redraw, read on their next message, not in the reply", async () => {
+    const ctx = await setup();
+    const { id, messageId } = await offered(ctx);
+    const alice = userId(ctx.db, 'alice');
+    await draw(ctx, { messageId, seed: 1 }).then(events);
+    ctx.model.reply = ['Glad you like it.'];
+    await say(ctx.app, ctx.alice, id, 'Love it.');
+    const newest = (await messagesOf(ctx.app, ctx.alice, id)).at(-1)!.id;
+    ctx.model.description = 'A blue lighthouse at night.';
+    expect(await done(await draw(ctx, { messageId, seed: 2, extra: 'new', after: newest, prompt: 'A blue lighthouse.' }))).toMatchObject({ extra: 0 });
+    expect(getDrawing(ctx.db, alice, messageId)!.extra![0]).toMatchObject({ seed: 2, after: newest });
+    // A Redraw keeps its place, whatever the page sends.
+    await draw(ctx, { messageId, seed: 3, extra: 0, prompt: 'A blue lighthouse.' }).then(events);
+    expect(getDrawing(ctx.db, alice, messageId)!.extra![0]).toMatchObject({ seed: 3, after: newest });
+    ctx.model.reply = ['Moody.'];
+    await say(ctx.app, ctx.alice, id, 'What do you think?');
+    const prompt = ctx.model.calls.at(-1)!;
+    const asked = prompt.findLast((m) => m.role === 'user')!.content;
+    expect(asked).toContain('[Before this message, alice pressed Draw another on your picture card for «');
+    expect(asked).toContain('and drew picture 2 from it, with the description changed to: «A blue lighthouse.».\nYou looked at the picture. It shows: A blue lighthouse at night.]');
+    // Not inside the reply it came from, and not on a message from before it was drawn.
+    expect(prompt.find((m) => m.role === 'tool')!.content).not.toContain('Picture 2');
+    expect(prompt.find((m) => m.content.includes('Love it.'))!.content).not.toContain('Draw another');
+    // The next turn reads it the same, on the same message.
+    ctx.model.reply = ['Sure.'];
+    await say(ctx.app, ctx.alice, id, 'And another thing.');
+    const again = ctx.model.calls.at(-1)!;
+    expect(again.find((m) => m.content.includes('What do you think?'))!.content).toContain('drew picture 2 from it');
+    expect(again.findLast((m) => m.role === 'user')!.content).not.toContain('Draw another');
+    // Its reply folded into the summary: still read, on the same message.
+    ctx.db.prepare("UPDATE conversations SET summary = 'Earlier.', summary_through_message_id = ? WHERE id = ?").run(newest, id);
+    ctx.model.reply = ['Yes.'];
+    await say(ctx.app, ctx.alice, id, 'One more.');
+    const folded = ctx.model.calls.at(-1)!;
+    expect(folded.some((m) => m.role === 'user' && m.content.includes('Love it.'))).toBe(false);
+    expect(folded.find((m) => m.content.includes('What do you think?'))!.content).toContain('drew picture 2 from it');
+  });
+
+  it("refuses a place that isn't a message of the same chat at or after the reply", async () => {
+    const ctx = await setup();
+    const { messageId } = await offered(ctx);
+    const other = await offered(ctx);
+    await draw(ctx, { messageId }).then(events);
+    const refused = async (after: unknown) => {
+      const res = await draw(ctx, { messageId, extra: 'new', after });
+      expect(res.status, String(after)).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe('That picture has no place in this chat.');
+    };
+    await refused(other.messageId); // another chat's
+    await refused(messageId - 1); // before the reply (its question)
+    await refused(0);
+    await refused('5');
+    await refused(1.5);
+    expect(getDrawing(ctx.db, userId(ctx.db, 'alice'), messageId)).not.toHaveProperty('extra');
+    // The reply itself is a place (the card opened while it was the newest message).
+    expect(await done(await draw(ctx, { messageId, extra: 'new', after: messageId }))).toMatchObject({ extra: 0 });
+  });
+
+  it('places notes by id or by time, the latest three of a card in full, none before their next message is sent', () => {
+    const card = (extra: object[]) => ({ prompt: 'A lighthouse.', shape: 'square', state: 'drawn', seed: 1, extra }) as never;
+    const pic = (seed: number, place: object) => ({ prompt: 'A lighthouse.', shape: 'square', state: 'drawn', seed, seen: `Number ${seed}.`, ...place });
+    // A stored chat: by id.
+    const chat = [
+      { role: 'user', id: 1 },
+      { role: 'assistant', id: 2, drawing: card([pic(2, { after: 2 }), pic(3, { after: 4 }), pic(4, { after: 4 })]) },
+      { role: 'user', id: 3 },
+      // Opened while their own message (3) was the newest.
+      { role: 'assistant', id: 4, drawing: card([pic(5, { after: 3 })]) },
+      { role: 'user', id: 5 },
+      { role: 'assistant', id: 6, drawing: card([pic(9, { after: 6 })]) },
+    ];
+    const notes = laterPictures('Sam', chat, chat);
+    // The one opened while their own message was the newest goes on their next one, never on that message.
+    expect([...notes.keys()]).toEqual([2, 4]);
+    expect(notes.get(2)).not.toContain('Number 5');
+    expect(notes.get(2)).toBe('[Before this message, Sam pressed Draw another on your picture card for «A lighthouse.» and drew picture 2 from it, from the same description.\nYou looked at the picture. It shows: Number 2.]');
+    expect(notes.get(4)!.split('\n[')).toHaveLength(3); // three on one message, card by card, in order
+    expect(notes.get(4)).toContain('drew picture 3 from it');
+    // Folded out of the prompt: the card still counts, its notes land on what's left.
+    expect([...laterPictures('Sam', chat, chat.slice(3)).keys()]).toEqual([1]);
+    expect(laterPictures('Sam', chat, chat.slice(3)).get(1)).toContain('drew picture 3');
+    // A private chat: by time.
+    const timed = [
+      { role: 'assistant', at: '2026-12-30 20:00:00', drawing: card([pic(2, { afterAt: '2026-12-30 20:05:00' })]) },
+      { role: 'user', at: '2026-12-30 20:05:00' },
+      { role: 'assistant', at: '2026-12-30 20:05:09' },
+      { role: 'user', at: '2026-12-30 20:07:00' },
+    ];
+    expect([...laterPictures('Sam', timed, timed).keys()]).toEqual([3]);
+    // Five from one card: the first two only in a line.
+    const five = [{ role: 'assistant', id: 2, drawing: card([2, 3, 4, 5, 6].map((s) => pic(s, { after: 2 }))) }, { role: 'user', id: 3 }];
+    const lines = laterPictures('Sam', five, five).get(1)!.split('\n[');
+    expect(lines.map((l) => l.includes('You looked'))).toEqual([false, false, true, true, true]);
+    // v0.20.0's, with no place: read inside the reply as before, not as notes.
+    const old = [{ role: 'assistant', id: 2, drawing: card([pic(2, {})]) }, { role: 'user', id: 3 }];
+    expect(laterPictures('Sam', old, old).size).toBe(0);
+    expect(withDrawing({ role: 'assistant', content: '' }, card([pic(2, {})]))[1]!.content).toContain('Picture 2');
+    expect(withDrawing({ role: 'assistant', content: '' }, card([pic(2, { after: 2 })]))[1]!.content).not.toContain('Picture 2');
   });
 
   it("never carries an offer to change a picture onto the more pictures drawn from its card", async () => {
@@ -1816,14 +1953,34 @@ describe('more pictures from one card (Draw another)', () => {
     expect(read([{ prompt: long, shape: 'square', state: 'drawn', seed: 4 }])).toContain(`«${long.slice(0, 400).trimEnd()}…»`);
   });
 
-  it("reads them back from a private chat's page: drawn ones only, never nested or a change, at most 6", () => {
+  it('reads only the latest three more pictures in full, and counts the ones before them', () => {
+    const first = { prompt: 'A lighthouse.', shape: 'square', state: 'drawn', seed: 1 } as const;
+    const more = (n: number) => Array.from({ length: n }, (_, i) => ({ ...first, seed: i + 2, seen: `Lighthouse number ${i + 2}.` }));
+    const read = (n: number) => withDrawing({ role: 'assistant', content: '' }, { ...first, extra: more(n) })[1]!.content;
+    const head = 'The card was shown under your reply, and they drew the picture and saw it.';
+    const full = (n: number) => `\n\nPicture ${n}: they drew another one from your card, from the same description.\nYou looked at the picture. It shows: Lighthouse number ${n}.`;
+    // Up to three, every one in full, as before.
+    expect(read(3)).toBe(head + full(2) + full(3) + full(4));
+    expect(read(4)).toBe(head + '\n\nPicture 2: they drew another one from your card.' + full(3) + full(4) + full(5));
+    expect(read(10)).toBe(head + '\n\nPictures 2 to 8: they drew 7 more from your card.' + full(9) + full(10) + full(11));
+    // A hundred cost no more than three: only the count grows.
+    expect(read(MAX_EXTRA_PICTURES).length - read(10).length).toBeLessThan(10);
+    expect(read(MAX_EXTRA_PICTURES)).not.toContain('Lighthouse number 98.');
+  });
+
+  it("reads them back from a private chat's page: drawn ones only, never nested or a change, at most the ceiling", () => {
     const one = (n: number, more: object = {}) => ({ prompt: `Picture ${n}.`, shape: 'square', state: 'drawn', seed: n, ...more });
     const read = readDrawing({ ...one(1), extra: [one(2), one(3, { state: 'offered' }), one(4, { edit: 'photo', change: 'y' }), one(5, { extra: [one(6)] }), 'junk'] })!;
     expect(read.extra!.map((e) => e.prompt)).toEqual(['Picture 2.', 'Picture 5.']);
     expect(read.extra![1]).not.toHaveProperty('extra');
-    expect(readDrawing({ ...one(1), extra: Array.from({ length: 9 }, (_, i) => one(i + 2)) })!.extra).toHaveLength(6);
+    expect(readDrawing({ ...one(1), extra: Array.from({ length: MAX_EXTRA_PICTURES + 3 }, (_, i) => one(i + 2)) })!.extra).toHaveLength(MAX_EXTRA_PICTURES);
     expect(readDrawing({ ...one(1), state: 'offered', extra: [one(2)] })).not.toHaveProperty('extra');
     expect(readDrawing({ ...one(1), extra: 'nope' })).not.toHaveProperty('extra');
+    // Each keeps its place in the chat, when it's a real one.
+    const placed = readDrawing({ ...one(1), extra: [one(2, { after: 7, afterAt: '2026-12-30 21:15:03' }), one(3, { after: -2, afterAt: 'soon' })] })!;
+    expect(placed.extra![0]).toMatchObject({ after: 7, afterAt: '2026-12-30 21:15:03' });
+    expect(placed.extra![1]).not.toHaveProperty('after');
+    expect(placed.extra![1]).not.toHaveProperty('afterAt');
   });
 });
 
