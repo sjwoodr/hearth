@@ -28,6 +28,7 @@ import { pendingText } from '../../shared/pending-text.ts';
 import { EFFORT_LABEL, EFFORTS, higherEffort, isEffort, type Effort } from '../../shared/think-effort.ts';
 import { timeGap } from '../../shared/time-gap.ts';
 import { saidAt } from '../../shared/chat-span.ts';
+import { memoryProgressLine, type MemoryProgress } from '../../shared/memory-progress.ts';
 
 /** No tiers: one shared empty list, so memoised bubbles don't see a new one each render. */
 const NO_TIERS: DrawTier[] = [];
@@ -236,6 +237,8 @@ export function ConversationView({
     return true;
   };
   const [messages, setMessages] = useState<ViewMessage[]>([]);
+  // A locked chat's progress reading memories (the line at the end of the chat).
+  const [memoryRead, setMemoryRead] = useState<MemoryProgress | null>(null);
   // A private chat's id for the server (its reply, stop and search card), for the life of this view.
   const [privateId] = useState(newPrivateId);
   // When the current reply was asked for, and a clock that ticks while it's pending.
@@ -388,6 +391,7 @@ export function ConversationView({
     setMessages([]);
     setSearchRequest(null);
     setFolds([]);
+    setMemoryRead(null);
     stickToBottom.current = focusMessageId === undefined;
     onContext(null);
     if (id === undefined) return;
@@ -399,6 +403,7 @@ export function ConversationView({
         setSearchRequest(r.pendingSearch?.query ?? null);
         onContext(r.context);
         setFolds(r.folds);
+        if ('memories' in r) setMemoryRead(r.memories);
         if (locked) onTitle?.(r.title);
         if (focusMessageId !== undefined) setHighlight({ focus: focusMessageId, ids: [focusMessageId] });
         // Opened (or reloaded) while a reply is still being written: wait for it.
@@ -413,6 +418,26 @@ export function ConversationView({
   }, [id, focusMessageId, onError, onContext]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  // A locked chat's memory line, asked again after a reply and every 20 s while a read is pending and the page shows.
+  const refreshMemoryRead = async () => {
+    const key = lockedRef.current?.key;
+    if (!key || id === undefined) return;
+    try {
+      setMemoryRead((await api.lockedMemoryProgress(id, key)).memories);
+    } catch (err) {
+      lockedAgain(err);
+    }
+  };
+  const memoryReading = !!memoryRead?.reading;
+  useEffect(() => {
+    if (!locked || !memoryReading) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void refreshMemoryRead();
+    }, 20_000);
+    return () => clearInterval(timer);
+    // refreshMemoryRead reads the key and id through refs and props that go with this view.
+  }, [locked, memoryReading, id]);
 
   // Leaving a private chat ends it: the server stops its reply and drops a waiting search.
   useEffect(() => {
@@ -511,6 +536,7 @@ export function ConversationView({
           setSearchRequest(r.pendingSearch?.query ?? null);
           onContext(r.context);
           setFolds(r.folds);
+          if ('memories' in r) setMemoryRead(r.memories);
           onChanged();
           return;
         }
@@ -640,6 +666,7 @@ export function ConversationView({
           if (event.folds) setFolds(event.folds);
           setStreamText(null);
           setStartedAt(null);
+          if (locked) void refreshMemoryRead();
         } else if (event.type === 'stopped') {
           keepReply(event.messageId, `Stopped after ${elapsed()} seconds`);
           setStreamText(null);
@@ -1038,6 +1065,10 @@ export function ConversationView({
           </div>
         )}
         {messages.length > 0 && foldsAfter(messages.length - 1).map(foldNote)}
+        {locked && memoryRead && !streaming && (() => {
+          const line = memoryProgressLine(memoryRead, (at) => saidAt(at));
+          return line ? <p className="small muted memory-progress" role="status">{line}</p> : null;
+        })()}
         </div>
         {awayFromBottom && (
           <div className="to-latest">

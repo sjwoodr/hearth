@@ -1,4 +1,5 @@
 import type { SpeechLanguage } from '../../shared/speech.ts';
+import type { MemoryProgress } from '../../shared/memory-progress.ts';
 import type { Drawing, DrawingRole, DrawTier, EditSource, Shape, Tier } from '../../shared/drawing.ts';
 import type { Effort } from '../../shared/think-effort.ts';
 
@@ -179,6 +180,8 @@ export type LockedMemory = {
   content: string;
   created_at: string;
   updated_at: string;
+  /** The locked chat it was learned in, if any. */
+  chat: number | null;
   until: string | null;
 };
 /**
@@ -438,7 +441,11 @@ export const api = {
       replying: boolean;
       context: ContextUse;
       folds: SummaryFold[];
+      memories: MemoryProgress | null;
     }>('POST', `/api/locked/${id}/open`, { key }),
+  /** How far a locked chat has been read for memories. */
+  lockedMemoryProgress: (id: number, key: string) =>
+    request<{ memories: MemoryProgress | null }>('POST', `/api/locked/${id}/memory-progress`, { key }),
   lockedMessage: async function* (id: number, key: string, content: string, images: string[], think: boolean | 'auto', effort: Effort, signal: AbortSignal) {
     yield* readEvents(await send('POST', `/api/locked/${id}/messages`, { key, content, images, think, effort }, signal));
   },

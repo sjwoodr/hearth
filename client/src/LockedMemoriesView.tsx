@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, ApiError, isLockedAgain, type LockedMemory } from './api.ts';
+import { api, ApiError, isLockedAgain, type LockedChatItem, type LockedMemory } from './api.ts';
 import { memoryDate } from '../../shared/chat-span.ts';
 import { dayLabel, isForNow, localDay } from '../../shared/for-now.ts';
 
@@ -13,11 +13,16 @@ const MAX_CHARS = 400;
 export function LockedMemoriesView({
   lockedKey,
   assistant,
+  chats,
+  onOpenChat,
   onLockedAgain,
   onError,
 }: {
   lockedKey: string;
   assistant: string;
+  /** Their locked chats, with titles while the page holds the key: each memory names the one it came from. */
+  chats: LockedChatItem[] | null;
+  onOpenChat: (id: number) => void;
   onLockedAgain: () => void;
   onError: (err: unknown) => void;
 }) {
@@ -91,6 +96,8 @@ export function LockedMemoriesView({
                       key={m.id}
                       memory={m}
                       today={today}
+                      from={m.chat === null || !chats ? undefined : (chats.find((c) => c.id === m.chat) ?? null)}
+                      onOpenChat={onOpenChat}
                       onSave={(content) => run(() => api.lockedMemoryEdit(m.id, lockedKey, content))}
                       onForget={() => {
                         if (window.confirm(`Forget this? "${m.content}"`)) void run(() => api.lockedMemoryForget(m.id, lockedKey));
@@ -110,11 +117,16 @@ export function LockedMemoriesView({
 function LockedMemoryItem({
   memory,
   today,
+  from,
+  onOpenChat,
   onSave,
   onForget,
 }: {
   memory: LockedMemory;
   today: string;
+  /** The chat it came from: undefined if it doesn't say, null if that chat is gone. */
+  from: LockedChatItem | null | undefined;
+  onOpenChat: (id: number) => void;
   onSave: (content: string) => Promise<boolean>;
   onForget: () => void;
 }) {
@@ -168,7 +180,13 @@ function LockedMemoryItem({
             until {dayLabel(memory.until, today)}
           </span>
         )}
-        <span className="muted small locked-memory-from">from a locked chat</span>
+        {from ? (
+          <button type="button" className="link small locked-memory-from" onClick={() => onOpenChat(from.id)} title="Open the chat it came from">
+            from {from.title ? `“${from.title}”` : 'an untitled locked chat'}
+          </button>
+        ) : (
+          <span className="muted small locked-memory-from">{from === null ? 'from a locked chat since deleted' : 'from a locked chat'}</span>
+        )}
         <button
           type="button"
           className="link"

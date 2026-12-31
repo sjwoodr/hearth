@@ -159,7 +159,7 @@ export function setupApp(
     /** The word that lists locked chats (shared/locked-word.ts). */
     lockedWord?: string;
     /** Reads a locked chat for locked memories after a reply (locked-memories.ts); none by default. */
-    lockedMemories?: (userId: number, chatId: number, key: Buffer) => void;
+    lockedMemories?: ((userId: number, chatId: number, key: Buffer) => void) & { pending?: (userId: number, chatId: number) => boolean };
     /** Embeddings for a locked memory changed on the page. */
     embed?: EmbedFn;
   } = {},

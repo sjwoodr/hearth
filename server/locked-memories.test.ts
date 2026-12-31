@@ -11,6 +11,7 @@ import {
   LOCKED_MEMORY_BATCH,
   LOCKED_MEMORY_HOLD_MS,
   LOCKED_MEMORY_PIECES,
+  memoryProgress,
   LOCKED_MEMORY_QUIET_MS,
   lockedFacts,
 } from './locked-memories.ts';
@@ -18,6 +19,7 @@ import { addMemory, memoryContext } from './memories.ts';
 import type { ChatMessage, EmbedFn, JsonFn } from './ollama.ts';
 import { call, setupApp, signIn, TEST_LOCKED_SECRET } from './testing.ts';
 import { createUser, nameOf } from './users.ts';
+import { memoryProgressLine } from '../shared/memory-progress.ts';
 
 const PASSWORD = 'a good password';
 const PIN = '2468';
@@ -510,6 +512,62 @@ describe('the locked memory reader', () => {
   });
 });
 
+describe('how far a locked chat has been read', () => {
+  const at = (n: number) => `2026-12-31 0${n}:00:00`;
+  const body = (marks: Partial<LockedBody>, flags: boolean[] = [false, false, false, false]) =>
+    ({
+      ...emptyLockedBody(),
+      ...marks,
+      messages: flags.map((no, i) => ({ id: i + 1, role: i % 2 ? 'assistant' : 'user', content: `m${i + 1}`, created_at: at(i + 1), ...(no ? { no_extraction: 1 } : {}) })),
+    }) as LockedBody;
+
+  it('says when the last message read was sent and counts what is left, never "[no extraction]" ones', () => {
+    expect(memoryProgress(body({}), false)).toEqual({ through: null, left: 4, reading: false });
+    expect(memoryProgress(body({ memoryThrough: 2 }), true)).toEqual({ through: at(2), left: 2, reading: true });
+    expect(memoryProgress(body({ memoryThrough: 2 }, [false, false, true, true]), false)).toEqual({ through: at(2), left: 0, reading: false });
+    expect(memoryProgress(body({ memoryThrough: 4 }), false)).toEqual({ through: at(4), left: 0, reading: false });
+    expect(memoryProgress({ ...emptyLockedBody(), messages: [] } as LockedBody, false)).toEqual({ through: null, left: 0, reading: false });
+  });
+
+  it('puts it in words for the line at the end of the chat', () => {
+    const when = (t: string) => `T${t.slice(11, 13)}`;
+    expect(memoryProgressLine({ through: null, left: 0, reading: false }, when)).toBeNull();
+    expect(memoryProgressLine({ through: null, left: 1, reading: false }, when)).toBe('Memories: nothing read yet · 1 message to read');
+    expect(memoryProgressLine({ through: null, left: 30, reading: true }, when)).toBe('Memories: nothing read yet · 30 messages to read · reading soon');
+    expect(memoryProgressLine({ through: at(4), left: 0, reading: true }, when)).toBe('Memories: all read, up to T04');
+    expect(memoryProgressLine({ through: at(2), left: 2, reading: false }, when)).toBe('Memories: read up to T02 · 2 messages still to read');
+    expect(memoryProgressLine({ through: at(2), left: 2, reading: true }, when)).toBe('Memories: read up to T02 · 2 messages still to read · reading soon');
+  });
+
+  it('knows a read is pending from the reply until it is done', async () => {
+    vi.useFakeTimers();
+    const { db, store } = setup();
+    const alice = await userWithKey(db, store);
+    const chat = lockedChat(store, alice.id, alice.key, [['user', 'I keep bees.'], ['assistant', 'Lovely.']]);
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const base = scripted({});
+    const json: JsonFn = async (m, schema) => {
+      await gate;
+      return base(m, schema);
+    };
+    let clock = 0;
+    const read = createLockedMemoryReader(db, store, json, fakeEmbed(), { now: () => clock });
+    expect(read.pending(alice.id, chat)).toBe(false);
+    read(alice.id, chat, alice.key);
+    expect(read.pending(alice.id, chat)).toBe(true);
+    expect(read.pending(alice.id, chat + 1)).toBe(false);
+    clock += LOCKED_MEMORY_QUIET_MS;
+    await vi.advanceTimersByTimeAsync(LOCKED_MEMORY_QUIET_MS);
+    expect(read.waiting()).toBe(0);
+    expect(read.pending(alice.id, chat)).toBe(true); // under way
+    release();
+    await read.idle();
+    expect(read.pending(alice.id, chat)).toBe(false);
+    expect(store.read(alice.id, chat, alice.key)!.memoryThrough).toBe(2);
+  });
+});
+
 describe('locked memories through the app', () => {
   const json = async (res: Response) => ({ status: res.status, body: await res.json() });
   async function ready(ctx: ReturnType<typeof setupApp>, name = 'alice') {
@@ -607,6 +665,29 @@ describe('locked memories through the app', () => {
     ]);
   });
 
+  it('tells the page how far a locked chat has been read, only with the key, and nothing without a reader', async () => {
+    let pending = true;
+    const ctx = setupApp({ lockedMemories: Object.assign(() => {}, { pending: () => pending }) });
+    const alice = await ready(ctx);
+    const bob = await ready(ctx, 'bob');
+    const chat = (await json(await call(ctx.app, alice.cookie, 'POST', '/locked', { key: alice.key }))).body.id as number;
+    await (await call(ctx.app, alice.cookie, 'POST', `/locked/${chat}/messages`, { key: alice.key, content: 'Hello there.' })).text();
+    const opened = await json(await call(ctx.app, alice.cookie, 'POST', `/locked/${chat}/open`, { key: alice.key }));
+    expect(opened.body.memories).toEqual({ through: null, left: 2, reading: true });
+    ctx.locked.update(alice.id, chat, keyFromText(alice.key)!, (b) => ({ ...b, memoryThrough: b.messages[0]!.id }));
+    pending = false;
+    const asked = await json(await call(ctx.app, alice.cookie, 'POST', `/locked/${chat}/memory-progress`, { key: alice.key }));
+    expect(asked).toEqual({ status: 200, body: { memories: { through: opened.body.messages[0].created_at, left: 1, reading: false } } });
+    expect((await call(ctx.app, alice.cookie, 'POST', `/locked/${chat}/memory-progress`, {})).status).toBe(403);
+    expect((await call(ctx.app, alice.cookie, 'POST', `/locked/${chat}/memory-progress`, { key: bob.key })).status).toBe(403);
+    expect((await call(ctx.app, bob.cookie, 'POST', `/locked/${chat}/memory-progress`, { key: bob.key })).status).toBe(404);
+    // Without a reader (locked memories off), there's no line.
+    const off = setupApp();
+    const carol = await ready(off, 'carol');
+    const offChat = (await json(await call(off.app, carol.cookie, 'POST', '/locked', { key: carol.key }))).body.id as number;
+    expect((await json(await call(off.app, carol.cookie, 'POST', `/locked/${offChat}/open`, { key: carol.key }))).body.memories).toBeNull();
+  });
+
   it('lists, changes and forgets locked memories only with the key', async () => {
     const embedded: string[][] = [];
     const ctx = setupApp({ embed: fakeEmbed(embedded) });
@@ -630,7 +711,8 @@ describe('locked memories through the app', () => {
       [2, 'assistant', 'Juniper grew up in Lyon.'],
       [1, 'user', 'Alice keeps bees.'],
     ]);
-    // No vectors reach the page.
+    // Each names the chat it came from, for the page to name; no vectors reach the page.
+    expect(listed.body.memories.map((m: { chat: number | null }) => m.chat)).toEqual([1, 1]);
     expect(JSON.stringify(listed.body)).not.toMatch(/vector|recall/);
 
     expect((await call(ctx.app, alice.cookie, 'POST', '/locked-memories/1', { key: alice.key, content: '  ' })).status).toBe(400);

@@ -662,7 +662,12 @@ request, 2026-12-31; the in-app release notes must never name it), which leaving
   owner's call: a chat from before this would otherwise give only its newest ~4,500 tokens and mark the rest read):
   each piece what extraction reads at once (`TRANSCRIPT_BUDGET_TOKENS`), marked read once written, up to
   `LOCKED_MEMORY_PIECES` (10) a read; a newer reply, a pause or a preemption stops it between pieces (4 tests, 6
-  sabotages caught). `[no extraction]` now works in
+  sabotages caught). **How far it has read** (v0.22.0, owner's request: there was no way to see it): a line at the
+  end of a locked chat (`memoryProgress` from the sealed body, `shared/memory-progress.ts` for the words; on `/open`
+  and `POST /locked/:id/memory-progress`, asked again after a reply and every 20 s while `reading`, which is the
+  reader's `pending`: waiting or under way), and each locked memory names its chat from the list's titles (`forPage`
+  now carries `chat`). 4 tests, 9 sabotages (one survivor, a redundant check, removed); Chrome desktop light and phone
+  dark, 10 checks. `[no extraction]` now works in
   locked chats (`no_extraction` on the sealed message and its reply). Recall: `memoryContext(..., locked)` ranks them with
   the normal facts on the same query vector (embedding any without one), marked `locked: true` (their ids are their own:
   a riding normal memory with the same id doesn't hide one, tested), a locked "for now" one recalled as "(until X)" and

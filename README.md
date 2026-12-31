@@ -1059,7 +1059,11 @@ never (a correction to one becomes a new locked memory). A message starting with
 left out. A locked "for now" memory is recalled when relevant, not on every reply. The "Remembered" line under a
 reply marks them 🔐. Once unlocked, **Locked memories** above the list of locked chats shows them, about you and about
 the assistant, to edit or forget (`POST /api/locked-memories`, `/api/locked-memories/:id`,
-`/api/locked-memories/:id/forget`, each with the key); it goes with the key, like a locked chat. Nothing moves a
+`/api/locked-memories/:id/forget`, each with the key); it goes with the key, like a locked chat. Each names the
+locked chat it came from (a link that opens it; "since deleted" when that chat is gone), and the end of a locked chat
+says how far it has been read ("read up to 9:42 PM · 30 messages still to read", "all read", "reading soon" while a
+read is waiting or under way; `memories` on `POST /api/locked/:id/open` and `POST /api/locked/:id/memory-progress`,
+which the page asks again after each reply and every 20 s while a read is pending). Nothing moves a
 locked memory into your normal ones. If
 an admin resets your password, only your PIN opens them until you next change the PIN (which then asks for the
 current one too). Forget both your PIN and your password and they can't be opened by anyone. The limits: it guards

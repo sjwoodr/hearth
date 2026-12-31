@@ -62,7 +62,7 @@ import type { ModelInfo } from './ollama.ts';
 import { isEffort, type Effort } from '../shared/think-effort.ts';
 import type { DB } from './db.ts';
 import { MAX_MEMORY_CHARS, type LockedFact, type MemorySections } from './memories.ts';
-import { cleanMemoryText, forPage, lockedFacts, rewritten } from './locked-memories.ts';
+import { cleanMemoryText, forPage, lockedFacts, memoryProgress, rewritten } from './locked-memories.ts';
 import type { ChatFn, ChatMessage, EmbedFn, ReplyStats, ToolCall } from './ollama.ts';
 import type { SlotInfo } from './busy.ts';
 import { parsePrivateHistory, PRIVATE_CHAT_ID, PrivateSearches, privateTimes } from './private-chat.ts';
@@ -141,7 +141,7 @@ export type ChatDeps = {
   /** Folds a long locked chat into its summary after a reply, with a copy of the key that came with it. */
   lockedSummaries?: (userId: number, chatId: number, key: Buffer) => void;
   /** Reads a locked chat for locked memories a little after a reply, with a copy of the key (locked-memories.ts). */
-  lockedMemories?: (userId: number, chatId: number, key: Buffer) => void;
+  lockedMemories?: ((userId: number, chatId: number, key: Buffer) => void) & { pending?: (userId: number, chatId: number) => boolean };
   /** Embeddings, for a locked memory changed on the page (its vectors); without it, recall embeds it each time. */
   embed?: EmbedFn;
 };
@@ -1225,7 +1225,19 @@ export function registerChatRoutes(api: Hono<Env>, deps: ChatDeps): void {
       context: lockedContextUse(chat, contextBudget),
       replying: replying.running(k, u.user.id),
       pendingSearch: query ? { query } : null,
+      memories: progressOf(u.user.id, id, chat),
     });
+  });
+
+  // How far it's been read for memories; the page asks again while a read is waiting or under way.
+  const progressOf = (userId: number, id: number, chat: LockedBody) =>
+    deps.lockedMemories ? memoryProgress(chat, !!deps.lockedMemories.pending?.(userId, id)) : null;
+  api.post('/locked/:id/memory-progress', async (c) => {
+    const u = await unlocked(c);
+    if (u instanceof Response) return u;
+    const found = lockedChat(c, u.user, u.key);
+    if (found instanceof Response) return found;
+    return c.json({ memories: progressOf(u.user.id, found.id, found.chat) });
   });
 
   api.post('/locked/:id/messages', async (c) => {

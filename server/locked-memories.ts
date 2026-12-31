@@ -52,12 +52,26 @@ export type LockedMemories = { memories: LockedMemory[]; nextId: number };
 export const emptyLockedMemories = (): LockedMemories => ({ memories: [], nextId: 1 });
 
 /** A locked memory as the page lists it: no vectors. */
-export type LockedMemoryItem = Pick<LockedMemory, 'id' | 'subject' | 'content' | 'created_at' | 'updated_at'> & { until: string | null };
+export type LockedMemoryItem = Pick<LockedMemory, 'id' | 'subject' | 'content' | 'created_at' | 'updated_at' | 'chat'> & { until: string | null };
+
+/**
+ * How far a locked chat has been read for memories, for the line in the chat: when the last message read was sent
+ * (null: none yet), how many messages are left to read ("[no extraction]" ones aren't counted, as they're never read),
+ * and whether a read is waiting or under way.
+ */
+export type LockedMemoryProgress = { through: string | null; left: number; reading: boolean };
+
+export function memoryProgress(body: LockedBody, reading: boolean): LockedMemoryProgress {
+  const mark = body.memoryThrough ?? 0;
+  const last = mark ? body.messages.filter((m) => m.id <= mark).at(-1) : undefined;
+  const left = body.messages.filter((m) => m.id > mark && !m.no_extraction).length;
+  return { through: last?.created_at ?? null, left, reading };
+}
 
 export const forPage = (set: LockedMemories): LockedMemoryItem[] =>
   [...set.memories]
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
-    .map(({ id, subject, content, created_at, updated_at, until }) => ({ id, subject, content, created_at, updated_at, until: until ?? null }));
+    .map(({ id, subject, content, created_at, updated_at, chat, until }) => ({ id, subject, content, created_at, updated_at, chat: chat ?? null, until: until ?? null }));
 
 const encode = (v: ArrayLike<number>) => Buffer.from(new Float32Array(v).buffer).toString('base64');
 const decode = (text: string) => {
@@ -295,6 +309,8 @@ export function createLockedMemoryReader(
   const holdMs = opts.holdMs ?? LOCKED_MEMORY_HOLD_MS;
   const now = opts.now ?? Date.now;
   const waiting = new Map<string, Waiting>();
+  /** Reads taken off the wait and queued or under way, by chat. */
+  const going = new Map<string, number>();
   let chain = Promise.resolve();
 
   const drop = (id: string, entry: Waiting) => {
@@ -323,6 +339,7 @@ export function createLockedMemoryReader(
     if (waiting.get(id) !== entry) return;
     if (opts.paused?.()) return again(id, userId, chatId, entry);
     waiting.delete(id);
+    going.set(id, (going.get(id) ?? 0) + 1);
     chain = chain.then(async () => {
       const started = Date.now();
       let retry = false;
@@ -356,6 +373,9 @@ export function createLockedMemoryReader(
           console.error(`memory: locked chat ${chatId} failed:`, err instanceof Error ? err.message : err);
         }
       } finally {
+        const n = (going.get(id) ?? 1) - 1;
+        if (n > 0) going.set(id, n);
+        else going.delete(id);
         if (retry && now() - entry.firstAt + quietMs <= holdMs) {
           arm(id, userId, chatId, entry.key, entry.firstAt, quietMs);
         } else entry.key.fill(0);
@@ -379,6 +399,8 @@ export function createLockedMemoryReader(
   };
   /** The reads still waiting (tests). */
   read.waiting = () => waiting.size;
+  /** Whether a read of this chat is waiting, queued or under way (the line in the chat). */
+  read.pending = (userId: number, chatId: number) => waiting.has(`${userId}:${chatId}`) || going.has(`${userId}:${chatId}`);
   /** Resolves when every read started so far is done (tests). */
   read.idle = () => chain;
   return read;

@@ -21,6 +21,13 @@ How to add a release (CLAUDE.md, "Release notes", is the rule):
   from 2026-11-17 (hearth was 0.1.0, untouched, until then). Their entries were written from the commits.
 -->
 
+## [0.22.0] - 2026-12-31
+
+- **See how far a locked chat has been read for memories.** The end of a locked chat now says how far it has been
+  read, for example "read up to 9:42 PM · 30 messages still to read", or "all read" once it's caught up.
+- **Locked memories name the chat they came from.** Each one now shows its chat's title in place of "from a locked
+  chat", and tapping the title opens that chat.
+
 ## [0.21.1] - 2026-12-31
 
 - **Long locked chats are read whole.** The first time you add to a locked chat from before locked memories, or after a

@@ -779,7 +779,14 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
         {showMemories ? (
           <MemoriesView onOpenChat={open} onError={handleError} onAssistantName={setAssistantName} />
         ) : lockedChat !== null && !lockedKey ? null : lockedChat === 'memories' && lockedKey ? (
-          <LockedMemoriesView lockedKey={lockedKey} assistant={assistantName} onLockedAgain={dropLockedKey} onError={handleError} />
+          <LockedMemoriesView
+            lockedKey={lockedKey}
+            assistant={assistantName}
+            chats={lockedItems}
+            onOpenChat={openLocked}
+            onLockedAgain={dropLockedKey}
+            onError={handleError}
+          />
         ) : (
           <ConversationView
             key={privateChat !== null ? `private-${privateChat}` : lockedChat !== null ? 'locked' : 'stored'}

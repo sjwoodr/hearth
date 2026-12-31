@@ -635,3 +635,9 @@ button.danger { background: var(--error); border-color: var(--error); color: var
 .model-pause { border-bottom: 1px solid var(--border); margin: 0.75rem 0; padding-bottom: 0.25rem; }
 .model-pause h4 { margin: 0 0 0.25rem; font-size: 0.95rem; }
 .pause-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+
+/* A locked chat's line saying how far it has been read for memories. */
+.memory-progress {
+  text-align: center;
+  margin: 0.25rem 0 0;
+}
