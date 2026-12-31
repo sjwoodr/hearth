@@ -995,8 +995,9 @@ order or ahead of the server's clock and the chat goes without them). It still r
 about you (recall and always-remembered memories), so it knows who "my boss" is, but learns nothing
 new. The view is greyer, with a lock in the title bar and a note at the top. Leaving it (or reloading
 or closing the tab) ends it, and the page asks first once it has messages. The ↻ in the title bar, always shown in a
-private or locked chat, is the quick way out: it reloads hearth into a new normal chat, without asking, instead of
-reopening this one (a locked chat would ask for the PIN again). A long private chat drops
+private or locked chat, is the quick way out: it reloads hearth without asking, into a new normal chat from a private
+chat and into your newest normal chat from a locked one (a new chat if you have none), instead of reopening this one (a
+locked chat would ask for the PIN again). A long private chat drops
 its oldest messages to fit, since there's no summary. A reply stops when its connection closes,
 because nobody could come back for it. An image works on its own message (and a Regenerate) but isn't
 described, so later turns only know one was there. Web search works as usual (asked for, then

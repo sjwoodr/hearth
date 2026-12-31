@@ -47,12 +47,16 @@ const readLocked = (): number | 'new' | 'memories' | null => {
   const match = /^#\/locked\/(\d+|new|memories)$/.exec(location.hash);
   return match ? (match[1] === 'new' || match[1] === 'memories' ? match[1] : Number(match[1])) : null;
 };
+/** The address a reload from a locked chat comes back to: their newest normal chat opens once the list is here. */
+const LATEST_HASH = '#/latest';
 /**
- * Reloads hearth. From a private or locked chat it comes back to a new normal chat instead of reopening that one (which
- * would ask for the PIN again, or start an empty private chat): the chat leaves the address first (owner's call, 2026-12-30).
+ * Reloads hearth. From a private chat it comes back to a new normal chat instead of starting an empty private chat
+ * (owner's call, 2026-12-30); from a locked chat, to their newest normal chat instead of asking for the PIN again
+ * (owner's call, 2026-12-31: a locked chat that locks does the same): the chat leaves the address first.
  */
 function reloadApp() {
-  if (onPrivatePage() || readLocked() !== null) history.replaceState(null, '', location.pathname + location.search);
+  if (onPrivatePage()) history.replaceState(null, '', location.pathname + location.search);
+  else if (readLocked() !== null) history.replaceState(null, '', location.pathname + location.search + LATEST_HASH);
   location.reload();
 }
 
@@ -97,7 +101,10 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   // The list has arrived at least once (an empty list and one not loaded yet look alike).
   const [listLoaded, setListLoaded] = useState(false);
   // Leaving a locked chat: their newest normal chat opens once the list is here.
-  const [wantLatest, setWantLatest] = useState(false);
+  const [wantLatest, setWantLatest] = useState(() => location.hash === LATEST_HASH);
+  useEffect(() => {
+    if (location.hash === LATEST_HASH) history.replaceState(null, '', location.pathname + location.search);
+  }, []);
   const [activeId, setActiveId] = useState(readHash);
   const [showMemories, setShowMemories] = useState(onMemoriesPage);
   // A private chat in progress: a fresh number per private chat, so starting another starts clean.
@@ -513,9 +520,14 @@ export function ChatApp({ me, onSignedOut }: { me: Me; onSignedOut: () => void }
   const active = conversations.find((c) => c.id === activeId);
   const spanText = span ? chatSpan(span.first, span.last) : '';
 
-  // In a private or locked chat, reloading is the way out to a new chat (reloadApp), and the ↻ always shows.
+  // In a private or locked chat, reloading is the way out (reloadApp: a new chat, or the newest normal one from a locked
+  // chat), and the ↻ always shows.
   const leavesChat = !showMemories && (privateChat !== null || lockedChat !== null);
-  const reloadLabel = leavesChat ? 'Reload and start a new chat' : 'Reload hearth';
+  const reloadLabel = !leavesChat
+    ? 'Reload hearth'
+    : privateChat !== null
+      ? 'Reload and start a new chat'
+      : 'Reload and open your latest chat';
 
   return (
     <div className={`chat-app${sidebarOpen ? ' sidebar-open' : ''}`}>

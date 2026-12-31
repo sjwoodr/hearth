@@ -173,7 +173,7 @@ button.icon:hover, button.link:hover { color: var(--accent); }
 /* Reload: only as a Home Screen app, where there's no browser toolbar (CSS display-mode). */
 .reload { display: none; padding: 0.2rem 0.5rem; font-size: 1.3rem; line-height: 1; color: var(--muted); }
 @media (display-mode: standalone) { .reload { display: inline-block; } }
-/* In a private or locked chat it's always there: a quick way out to a new normal chat (reloadApp). */
+/* In a private or locked chat it's always there: the quick way out (reloadApp). */
 .chat-main.private .reload, .chat-main.locked .reload { display: inline-block; }
 /* The chat's context use, at the right of the title bar; the detail shows on hover or tap. */
 .context-meter { position: relative; flex: none; padding: 0.15rem 0.45rem; border: 1px solid var(--border); border-radius: 999px; background: none; color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; cursor: help; }
